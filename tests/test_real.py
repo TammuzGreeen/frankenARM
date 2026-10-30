@@ -1,0 +1,73 @@
+import asyncio
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from uarm.real import run_real
+from uarm.scan import Title
+from uarm.store import Store
+
+
+STATE = Path(__file__).resolve().parents[1] / 'state'
+STATE.mkdir(exist_ok=True)
+
+
+class FakeRealExtractor:
+    enabled = True
+
+    async def extract(self, disc_index, source, cycle, folder, *, on_progress, expected_duration):
+        folder.mkdir(parents=True, exist_ok=False)
+        out = folder / f'DETAINED_{cycle}_source{source}.mkv'
+        out.write_bytes(b'test fixture, not real media')
+        on_progress({'percent': 50})
+        await asyncio.sleep(.01)
+        return out, {'verified': True, 'process_exit': 0, 'duration': expected_duration}
+
+
+class RealCoordinatorTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(dir=STATE)
+        self.root = Path(self.tmp.name)
+        self.store = Store(self.root / 'uarm.db')
+
+    def tearDown(self):
+        self.store.close()
+        self.tmp.cleanup()
+
+    def test_disabled_adapter_creates_no_job(self):
+        extractor = FakeRealExtractor()
+        extractor.enabled = False
+        with self.assertRaises(PermissionError):
+            asyncio.run(run_real(self.store, self.root, 'movie', [Title(2, 7200)],
+                                extractor, lambda _: None, drive='/dev/sr0'))
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM cycles').fetchone()[0], 0)
+
+    def test_verified_real_stays_detained_for_manual_review(self):
+        async def recognize(_):
+            await asyncio.sleep(.002)
+            return {'fields': {'title': 'Fixture'}, 'attribution': {'title': ['test']}}
+        cycle, plan = asyncio.run(run_real(self.store, self.root, 'movie',
+                                           [Title(2, 7200)], FakeRealExtractor(), recognize,
+                                           drive='/dev/sr0'))
+        self.assertEqual(plan.selected, (2,))
+        self.assertEqual(self.store.cycle(cycle)['state'], 'review')
+        source = self.store.source(cycle, 2)
+        self.assertEqual(source['state'], 'complete')
+        self.assertTrue(Path(source['path']).exists())
+        self.assertIn('progress_source_2', json.loads(self.store.cycle(cycle)['evidence']))
+
+    def test_failure_preserves_partial(self):
+        class Broken(FakeRealExtractor):
+            async def extract(self, disc_index, source, cycle, folder, **kwargs):
+                folder.mkdir(parents=True, exist_ok=False)
+                (folder / f'DETAINED_{cycle}_source{source}.mkv').write_bytes(b'partial')
+                raise RuntimeError('reader failed')
+        async def recognize(_):
+            return {}
+        cycle, _ = asyncio.run(run_real(self.store, self.root, 'movie',
+                                        [Title(2, 7200)], Broken(), recognize, drive='/dev/sr0'))
+        row = self.store.source(cycle, 2)
+        self.assertEqual(row['state'], 'failed')
+        self.assertTrue(Path(row['path']).exists())
+        self.assertEqual(self.store.cycle(cycle)['state'], 'review')

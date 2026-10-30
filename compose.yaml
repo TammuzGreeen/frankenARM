@@ -22,3 +22,29 @@ services:
     # The app binds only 192.168.9.119 with per-request LAN authentication.
     # No Docker socket or device is mounted.
     # No ARM mounts, camera, optical or production media mapping.
+  engram:
+    profiles: [engram]
+    image: ghcr.io/jsakkos/engram:v0.44.0@sha256:6f9e2f42de4bfbaf9118e205ff71dffca18e906c8cb53fdeea96f60ed363d901
+    network_mode: host
+    # The upstream image's CMD hardcodes 0.0.0.0:8000 and ignores HOST/PORT.
+    command: ["uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "18737"]
+    environment:
+      PUID: "1000"
+      PGID: "1000"
+      MAKEMKV_SKIP_INSTALL: "1"
+      DEBUG: "false"
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, SETUID, SETGID]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 4g
+    cpus: 2
+    volumes:
+      - ./state/engram/config:/config
+      - ./state/engram/staging:/staging
+      - ./state/engram/watch:/watch
+      - ./state/engram/library/movies:/media/movies
+      - ./state/engram/library/tv:/media/tv
+    restart: unless-stopped
+    # Deliberately no devices, UARM originals, ARM paths or shared photo mounts.
+    # Fingerprint contribution defaults ON upstream: disable in Engram settings
+    # before submitting any copied media; verify persisted value via API.
