@@ -1,0 +1,23 @@
+name: uarm-local
+services:
+  web:
+    build:
+      context: .
+      network: host
+    image: uarm-local:dev
+    network_mode: host
+    command: ["python", "-m", "uarm.web", "--state", "/state", "--host", "127.0.0.1"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    user: "1000:1000"
+    environment:
+      UARM_OLLAMA_URL: ${UARM_OLLAMA_URL:-}
+      UARM_VISION_MODEL_1: ${UARM_VISION_MODEL_1:-}
+      UARM_VISION_MODEL_2: ${UARM_VISION_MODEL_2:-}
+    volumes:
+      - ./state:/state
+    restart: unless-stopped
+    # Docker bridge on this host is unavailable; host networking is a local-only
+    # workaround. The app binds loopback; no Docker socket or device is mounted.
+    # No ARM mounts, camera, optical or production media mapping.

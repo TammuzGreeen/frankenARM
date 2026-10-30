@@ -1,0 +1,231 @@
+"""Local-only API and replaceable first UI. Does not own hardware."""
+import asyncio
+import fcntl
+import json
+import os
+import threading
+import time
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+from .scan import Title
+from .store import Store
+from .workflow import SimulatedExtractor, destination, release, run_simulated
+
+
+class App(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, address, state):
+        self.state_root = Path(state).resolve()
+        self.state_root.mkdir(parents=True, exist_ok=True)
+        self._lock_file = (self.state_root / '.uarm-web.lock').open('a+')
+        try:
+            fcntl.flock(self._lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            self._lock_file.close()
+            raise RuntimeError('another UARM server owns this state')
+        with Store(self.state_root / 'uarm.db') as store:
+            store.reconcile()
+        self.active = set()
+        self.lock = threading.Lock()
+        self._model_checked = 0
+        self._model_status = 'not configured'
+        super().__init__(address, Handler)
+
+    def model_status(self):
+        url = os.environ.get('UARM_OLLAMA_URL', '').rstrip('/')
+        models = (os.environ.get('UARM_VISION_MODEL_1', ''),
+                  os.environ.get('UARM_VISION_MODEL_2', ''))
+        if not url or not all(models) or models[0] == models[1]:
+            return 'not configured'
+        with self.lock:
+            if time.monotonic() - self._model_checked > 60:
+                try:
+                    with urllib.request.urlopen(url + '/api/tags', timeout=2) as response:
+                        names = {m['name'] for m in json.load(response)['models']}
+                    self._model_status = 'available: ' + ', '.join(models) if set(models) <= names else 'model missing'
+                except (OSError, ValueError, KeyError):
+                    self._model_status = 'unavailable'
+                self._model_checked = time.monotonic()
+            return self._model_status
+
+    def server_close(self):
+        super().server_close()
+        fcntl.flock(self._lock_file.fileno(), fcntl.LOCK_UN)
+        self._lock_file.close()
+
+
+class Handler(BaseHTTPRequestHandler):
+    def _store(self):
+        return Store(self.server.state_root / 'uarm.db')
+
+    def _send(self, value, status=200):
+        data = json.dumps(value).encode()
+        self.send_response(status)
+        self.send_header('Content-Type', 'application/json; charset=utf-8')
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'")
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        route = urlsplit(self.path)
+        if route.path == '/':
+            data = (Path(__file__).parent / 'static' / 'index.html').read_bytes()
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/html; charset=utf-8')
+            self.send_header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'")
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        if route.path in ('/app.js', '/style.css'):
+            data = (Path(__file__).parent / 'static' / route.path[1:]).read_bytes()
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/css; charset=utf-8' if route.path == '/style.css'
+                             else 'text/javascript; charset=utf-8')
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        if route.path == '/api/status':
+            with self._store() as store:
+                rows = [dict(r) for r in store.db.execute(
+                    "SELECT id,category,state,created_at FROM cycles ORDER BY created_at DESC,id DESC LIMIT 5")]
+            self._send({'mode': 'software-only', 'drive': 'DISABLED', 'camera': 'DISABLED',
+                        'makemkv': 'not connected', 'audio': 'not connected',
+                        'vision': self.server.model_status(), 'engram': 'not configured',
+                        'recent': rows, 'simulations_active': len(self.server.active)})
+            return
+        if route.path == '/api/history':
+            args = parse_qs(route.query)
+            try:
+                limit = min(max(int(args.get('limit', ['20'])[0]), 1), 50)
+                offset = min(max(int(args.get('offset', ['0'])[0]), 0), 100000)
+            except ValueError:
+                self._send({'error': 'invalid pagination'}, 400)
+                return
+            with self._store() as store:
+                rows = [dict(r) for r in store.db.execute(
+                    'SELECT id,category,state,created_at FROM cycles ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?',
+                    (limit, offset))]
+            self._send({'items': rows, 'limit': limit, 'offset': offset})
+            return
+        if route.path.startswith('/api/cycles/'):
+            cycle = route.path.removeprefix('/api/cycles/')
+            if len(cycle) != 32 or any(c not in '0123456789abcdef' for c in cycle):
+                self._send({'error': 'invalid cycle'}, 400)
+                return
+            with self._store() as store:
+                row = store.cycle(cycle)
+                if row:
+                    row['evidence'] = json.loads(row['evidence'])
+                    row['sources'] = store.sources(cycle)
+                    row['decisions'] = [dict(r) for r in store.db.execute(
+                        'SELECT source_id,decision,reason FROM source_decisions WHERE cycle_id=? ORDER BY source_id', (cycle,))]
+                    for source in row['sources']:
+                        source['evidence'] = json.loads(source['evidence'])
+            self._send(row if row else {'error': 'not found'}, 200 if row else 404)
+            return
+        self._send({'error': 'not found'}, 404)
+
+    def do_POST(self):
+        # A browser on another origin cannot command a localhost server.
+        origin = self.headers.get('Origin')
+        expected = f'http://127.0.0.1:{self.server.server_port}'
+        if origin and origin != expected:
+            self._send({'error': 'foreign origin'}, 403)
+            return
+        if self.headers.get('Content-Type', '').split(';')[0] != 'application/json':
+            self._send({'error': 'JSON required'}, 415)
+            return
+        try:
+            length = int(self.headers.get('Content-Length', '0'))
+            if not 0 <= length <= 16384:
+                raise ValueError('request too large')
+            body = json.loads(self.rfile.read(length))
+            if not isinstance(body, dict):
+                raise ValueError('object required')
+        except (ValueError, json.JSONDecodeError) as exc:
+            self._send({'error': str(exc)}, 400)
+            return
+        if self.path == '/api/simulate':
+            if body.get('category') not in ('movie', 'tv', 'music', 'audiobook'):
+                self._send({'error': 'invalid category'}, 400)
+                return
+            with self.server.lock:
+                if self.server.active:
+                    self._send({'error': 'simulation already active'}, 409)
+                    return
+                self.server.active.add('running')
+            def run():
+                store = self._store()
+                try:
+                    category = body['category']
+                    if category == 'tv':
+                        titles = [Title(i, 2400, segments=(i + 1,)) for i in range(4)]
+                    elif category == 'movie':
+                        titles = [Title(0, 7200)]
+                    else:
+                        titles = [Title(i, 180) for i in range(1, 4)]
+                    async def recognition(_cycle):
+                        await asyncio.sleep(1)
+                        return {}  # Intentional detention: no invented visual evidence.
+                    asyncio.run(run_simulated(store, self.server.state_root, titles,
+                                               category, recognition, SimulatedExtractor(2)))
+                finally:
+                    store.close()
+                    with self.server.lock:
+                        self.server.active.clear()
+            threading.Thread(target=run, daemon=True).start()
+            self._send({'started': True, 'simulation_only': True}, 202)
+            return
+        if self.path == '/api/preview' or self.path == '/api/release':
+            try:
+                cycle, source, facts = body['cycle'], body['source_id'], body['facts']
+                if not isinstance(cycle, str) or len(cycle) != 32 or type(source) is not int or not isinstance(facts, dict):
+                    raise ValueError('invalid cycle/source/facts')
+                with self._store() as store:
+                    row = store.cycle(cycle)
+                    if row is None:
+                        raise ValueError('cycle not found')
+                    category = body.get('category', row['category'])
+                    name = str(destination(category, facts, source))
+                    if self.path == '/api/release':
+                        if not json.loads(row['evidence']).get('simulated'):
+                            raise ValueError('real release unavailable until real verifier is connected')
+                        target = release(store, cycle, source,
+                                         self.server.state_root / 'released-simulated',
+                                         category, facts, simulation=True)
+                        store.record(cycle, 'manual_release_' + str(source),
+                                     {'category': category, 'facts': facts, 'path': str(target)})
+                        name = str(target)
+                self._send({'filename': name, 'simulation_only': True})
+            except (KeyError, ValueError, OSError) as exc:
+                self._send({'error': str(exc)}, 400)
+            return
+        self._send({'error': 'not found'}, 404)
+
+    def log_message(self, fmt, *args):
+        pass  # Do not log request bodies, credentials, or paths.
+
+
+def main():
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--state', default='state')
+    parser.add_argument('--port', type=int, default=18736)
+    parser.add_argument('--host', choices=['127.0.0.1', '0.0.0.0'], default='127.0.0.1')
+    args = parser.parse_args()
+    with App((args.host, args.port), args.state) as server:
+        print(f'UARM software-only UI http://127.0.0.1:{server.server_port}', flush=True)
+        server.serve_forever()
+
+
+if __name__ == '__main__':
+    main()

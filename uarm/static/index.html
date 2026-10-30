@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>UARM · Local Console</title>
+<link rel="stylesheet" href="/style.css"></head><body>
+<header><h1>UARM <small>Universal Autonomous Ripping Machine</small></h1><span id="mode" class="pill">Loading</span></header>
+<p class="warn" id="banner">SOFTWARE-ONLY DEVELOPMENT — no optical drive or camera connected. Outputs are synthetic, not media.</p>
+<nav><button type="button" data-tab="dashboard">Dashboard</button><button type="button" data-tab="history">History</button><button type="button" data-tab="settings">Settings</button></nav>
+<p id="message" role="status"></p>
+<main>
+<div id="dashboard"><div class="grid"><section><h2>Hardware</h2><p>Drive: <b id="drive">—</b></p><p>Camera: <b id="camera">—</b></p><p>Tray / capture preview: <span class="muted">Unavailable until device controller is qualified</span></p></section>
+<section><h2>Providers</h2><p>MakeMKV: <b id="makemkv">—</b></p><p>Audio: <b id="audio">—</b></p><p>Vision: <b id="vision">—</b></p><p>Engram: <b id="engram">—</b></p></section>
+<section><h2>Controlled simulation</h2><p class="muted">Creates short synthetic, detained outputs; does not open the drive.</p><select id="category"><option>movie</option><option>tv</option><option>music</option><option>audiobook</option></select> <button type="button" id="simulate">Run simulation</button><p id="activity">Idle</p></section></div>
+<section><h2>Recent cycles</h2><div id="recent">Loading…</div></section></div>
+<div id="history" hidden><section><h2>Job history</h2><div id="history-items"></div><button id="more" type="button">Load more</button></section></div>
+<div id="settings" hidden><section><h2>Status &amp; safety</h2><p>This prototype listens on loopback only; credentials are never shown here. Extraction, real publication, camera and Engram are disabled until independently qualified.</p><p>State directory: dedicated UARM state; not the ARM media library.</p></section></div>
+<section id="detail"><h2>Job detail / review</h2><p>Select a cycle to see its technical inventory, decisions and detained outputs.</p></section>
+</main><script src="/app.js" defer></script></body></html>

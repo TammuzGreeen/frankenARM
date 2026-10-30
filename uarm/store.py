@@ -1,0 +1,99 @@
+"""Independent durable job/source state; no ARM identifiers or database."""
+import json
+import sqlite3
+import uuid
+from pathlib import Path
+
+
+class Store:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+    def __init__(self, path):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.db = sqlite3.connect(self.path)
+        self.db.row_factory = sqlite3.Row
+        self.db.execute('PRAGMA foreign_keys=ON')
+        self.db.execute('PRAGMA journal_mode=WAL')
+        self.db.executescript('''
+            CREATE TABLE IF NOT EXISTS cycles (
+                id TEXT PRIMARY KEY, drive TEXT NOT NULL, category TEXT NOT NULL,
+                state TEXT NOT NULL, evidence TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+            CREATE TABLE IF NOT EXISTS sources (
+                cycle_id TEXT NOT NULL REFERENCES cycles(id), source_id INTEGER NOT NULL,
+                path TEXT NOT NULL UNIQUE, state TEXT NOT NULL, released_path TEXT,
+                evidence TEXT NOT NULL DEFAULT '{}', PRIMARY KEY(cycle_id, source_id));
+            CREATE TABLE IF NOT EXISTS source_decisions (
+                cycle_id TEXT NOT NULL REFERENCES cycles(id), source_id INTEGER NOT NULL,
+                decision TEXT NOT NULL, reason TEXT NOT NULL,
+                PRIMARY KEY(cycle_id, source_id));
+            CREATE UNIQUE INDEX IF NOT EXISTS active_drive ON cycles(drive)
+              WHERE state IN ('captured','scanning','extracting','recognizing');
+        ''')
+        self.db.commit()
+
+    def create(self, drive, category='unknown', evidence=None):
+        cycle = uuid.uuid4().hex
+        with self.db:
+            self.db.execute('INSERT INTO cycles(id,drive,category,state,evidence) VALUES(?,?,?,?,?)',
+                            (cycle, drive, category, 'captured', json.dumps(evidence or {})))
+        return cycle
+
+    def state(self, cycle, state):
+        with self.db:
+            if not self.db.execute('SELECT 1 FROM cycles WHERE id=?', (cycle,)).fetchone():
+                raise KeyError(cycle)
+            self.db.execute('UPDATE cycles SET state=? WHERE id=?', (state, cycle))
+
+    def record(self, cycle, key, value):
+        with self.db:
+            row = self.db.execute('SELECT evidence FROM cycles WHERE id=?', (cycle,)).fetchone()
+            if row is None:
+                raise KeyError(cycle)
+            evidence = json.loads(row['evidence'])
+            evidence[key] = value
+            self.db.execute('UPDATE cycles SET evidence=? WHERE id=?', (json.dumps(evidence), cycle))
+
+    def cycle(self, cycle):
+        row = self.db.execute('SELECT * FROM cycles WHERE id=?', (cycle,)).fetchone()
+        return dict(row) if row else None
+
+    def reserve(self, cycle, source, path):
+        with self.db:
+            self.db.execute('INSERT INTO sources(cycle_id,source_id,path,state) VALUES(?,?,?,?)',
+                            (cycle, source, str(path), 'queued'))
+
+    def decisions(self, cycle, plan):
+        with self.db:
+            for decision in ('selected', 'deferred', 'skipped'):
+                for source in plan.get(decision, []):
+                    self.db.execute('INSERT INTO source_decisions VALUES (?,?,?,?)',
+                                    (cycle, source, decision, plan['reason']))
+
+    def source_state(self, cycle, source, state, evidence=None):
+        with self.db:
+            cur = self.db.execute('UPDATE sources SET state=?, evidence=? WHERE cycle_id=? AND source_id=?',
+                                  (state, json.dumps(evidence or {}), cycle, source))
+            if cur.rowcount != 1:
+                raise KeyError((cycle, source))
+
+    def source(self, cycle, source):
+        row = self.db.execute('SELECT * FROM sources WHERE cycle_id=? AND source_id=?', (cycle, source)).fetchone()
+        return dict(row) if row else None
+
+    def sources(self, cycle):
+        return [dict(r) for r in self.db.execute('SELECT * FROM sources WHERE cycle_id=? ORDER BY source_id', (cycle,))]
+
+    def reconcile(self):
+        """Never infer a successful rip from an orphaned file after restart."""
+        with self.db:
+            self.db.execute("UPDATE sources SET state='interrupted' WHERE state IN ('queued','writing')")
+            self.db.execute("UPDATE cycles SET state='interrupted' WHERE state IN ('captured','scanning','extracting','recognizing')")
+
+    def close(self):
+        self.db.close()

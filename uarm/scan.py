@@ -1,0 +1,64 @@
+"""Parse MakeMKV robot output without conflating source and stream IDs.
+
+MakeMKV emits CSV records with quoted commas; retain unknown attributes verbatim.
+Input is a completed `makemkvcon -r info disc:<n>` transcript, never a device call.
+"""
+import csv
+from dataclasses import dataclass, field
+
+
+@dataclass
+class Title:
+    source_id: int
+    duration: int = 0
+    chapters: int | None = None
+    playlist: str | None = None
+    segments: tuple[int, ...] = ()
+    attributes: dict[int, str] = field(default_factory=dict)
+    streams: dict[int, dict[int, str]] = field(default_factory=dict)
+
+
+def duration_seconds(value):
+    try:
+        hours, minutes, seconds = map(int, value.split(':'))
+        if not 0 <= minutes < 60 or not 0 <= seconds < 60 or hours < 0:
+            raise ValueError(value)
+        return hours * 3600 + minutes * 60 + seconds
+    except (ValueError, AttributeError):
+        return 0
+
+
+def parse_info(text):
+    """Return (disc attributes, titles, messages); malformed records remain messages."""
+    disc, titles, messages = {}, {}, []
+    for line in text.splitlines():
+        prefix, sep, payload = line.partition(':')
+        if not sep or prefix not in ('CINFO', 'TINFO', 'SINFO'):
+            messages.append(line)
+            continue
+        try:
+            row = next(csv.reader([payload], strict=True))
+            if prefix == 'CINFO':
+                attr, _flags, value = row[:3]
+                disc[int(attr)] = value
+            elif prefix == 'TINFO':
+                source, attr, _flags, value = row[:4]
+                title = titles.setdefault(int(source), Title(int(source)))
+                title.attributes[int(attr)] = value
+            else:
+                source, stream, attr, _flags, value = row[:5]
+                title = titles.setdefault(int(source), Title(int(source)))
+                title.streams.setdefault(int(stream), {})[int(attr)] = value
+        except (ValueError, IndexError, csv.Error):
+            messages.append(line)
+    for title in titles.values():
+        title.duration = duration_seconds(title.attributes.get(9, ''))
+        try:
+            title.chapters = int(title.attributes[8])
+        except (KeyError, ValueError):
+            pass
+        title.playlist = title.attributes.get(16)
+        raw = title.attributes.get(26, '')
+        if raw and all(part.isdecimal() for part in raw.split(',')):
+            title.segments = tuple(map(int, raw.split(',')))
+    return disc, sorted(titles.values(), key=lambda t: t.source_id), messages

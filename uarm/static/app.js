@@ -1,0 +1,122 @@
+'use strict';
+const $ = id => document.getElementById(id);
+let activeCycle = null, offset = 0, activeTab = 'dashboard', editing = false;
+const notice = (text, bad = false) => { $('message').textContent = text; $('message').className = bad ? 'bad' : 'good'; };
+async function api(path, options) {
+  const r = await fetch(path, options);
+  const data = await r.json();
+  if (!r.ok) throw Error(data.error || `HTTP ${r.status}`);
+  return data;
+}
+function element(tag, text, parent) {
+  const node = document.createElement(tag);
+  node.textContent = String(text ?? '—');
+  parent.appendChild(node);
+  return node;
+}
+function cycleList(rows, node, append = false) {
+  if (!append) node.replaceChildren();
+  if (!rows.length && !append) element('p', 'No cycles yet.', node);
+  for (const row of rows) {
+    const button = element('button', `${row.created_at} · ${row.category} · ${row.state} · ${row.id.slice(0, 8)}`, node);
+    button.type = 'button';
+    button.addEventListener('click', () => detail(row.id));
+    node.appendChild(document.createTextNode(' '));
+  }
+}
+async function refresh() {
+  try {
+    const status = await api('/api/status');
+    for (const id of ['mode', 'drive', 'camera', 'makemkv', 'audio', 'vision', 'engram']) $(id).textContent = status[id];
+    $('activity').textContent = status.simulations_active ? 'Synthetic cycle running…' : 'Idle';
+    cycleList(status.recent, $('recent'));
+    if (activeCycle && activeTab === 'dashboard' && !editing) await detail(activeCycle, true);
+  } catch (err) { notice(`Cannot reach UARM: ${err.message}`, true); }
+}
+async function detail(id, quiet = false) {
+  try {
+    if (!quiet) editing = false;
+    const job = await api(`/api/cycles/${encodeURIComponent(id)}`);
+    if (quiet && (editing || activeCycle !== id)) return;
+    activeCycle = id;
+    const panel = $('detail'); panel.replaceChildren();
+    element('h2', `Cycle ${id.slice(0, 12)} · ${job.category} · ${job.state}`, panel);
+    const facts = job.evidence || {};
+    element('p', `Source plan: ${facts.source_plan?.reason ?? 'unavailable'}`, panel);
+    if (facts.source_plan) element('p', `Selected: ${facts.source_plan.selected.join(', ') || 'none'} · Deferred: ${facts.source_plan.deferred.join(', ') || 'none'} · Skipped: ${facts.source_plan.skipped.join(', ') || 'none'}`, panel);
+    if (facts.simulated) element('p', 'Synthetic cycle: no physical media or camera photographs', panel);
+    for (const row of job.sources) {
+      const wrap = element('div', '', panel); wrap.className = 'source';
+      element('h3', `Source ${row.source_id} · ${row.state}`, wrap);
+      element('p', `Detention: ${row.path}`, wrap);
+      if (row.released_path) element('p', `Released: ${row.released_path}`, wrap);
+      if (row.evidence.error) element('p', `Error: ${row.evidence.error}`, wrap);
+      if (row.state !== 'complete') continue;
+      const button = element('button', 'Review / assign this source', wrap);
+      button.type = 'button'; button.addEventListener('click', () => review(job, row, wrap));
+    }
+    if (!quiet) panel.scrollIntoView({behavior:'smooth'});
+  } catch (err) { notice(err.message, true); }
+}
+function review(job, row, wrap) {
+  editing = true;
+  const old = wrap.querySelector('form'); if (old) old.remove();
+  const form = document.createElement('form'); wrap.appendChild(form);
+  element('p', 'Manual correction · only a technically complete output may be released', form);
+  const select = document.createElement('select');
+  for (const category of ['movie','tv','music','audiobook']) {
+    const option = element('option', category, select); option.value = category;
+  }
+  select.value = job.category === 'unknown' ? 'movie' : job.category;
+  form.appendChild(select);
+  const fields = document.createElement('div'); form.appendChild(fields);
+  const message = element('p', '', form);
+  const preview = element('button', 'Preview filename', form); preview.type = 'button';
+  const submit = element('button', 'Release selected source', form); submit.type = 'submit';
+  function render() {
+    fields.replaceChildren();
+    const names = {movie:['title','version'], tv:['series','season','episode','version'],
+      music:['artist','album','track','track_title'], audiobook:['author','book','part','track','track_title']}[select.value];
+    for (const name of names) {
+      const label = element('label', name.replaceAll('_', ' '), fields);
+      const input = document.createElement('input'); input.name = name; input.autocomplete = 'off'; label.appendChild(input);
+    }
+    message.textContent = '';
+  }
+  select.addEventListener('change', render); render();
+  function payload() {
+    const facts = {source_id: row.source_id};
+    for (const input of fields.querySelectorAll('input')) {
+      const value = input.value.trim(); if (!value) continue;
+      facts[input.name] = ['season','episode','track','part'].includes(input.name) ? Number(value) : value;
+    }
+    return {cycle:job.id, source_id:row.source_id, category:select.value, facts};
+  }
+  async function send(path) {
+    try {
+      const result = await api(path, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload())});
+      message.textContent = result.filename;
+      if (path === '/api/release') { editing = false; await detail(job.id, true); }
+    } catch (err) { message.textContent = err.message; }
+  }
+  preview.addEventListener('click', () => send('/api/preview'));
+  form.addEventListener('submit', e => {e.preventDefault(); send('/api/release');});
+}
+async function history(append = false) {
+  try { const data = await api(`/api/history?limit=20&offset=${offset}`);
+    cycleList(data.items, $('history-items'), append); offset += data.items.length;
+    $('more').disabled = data.items.length < 20;
+  } catch (err) {notice(err.message, true);}
+}
+for (const button of document.querySelectorAll('[data-tab]')) button.addEventListener('click', () => {
+  activeTab = button.dataset.tab;
+  for (const id of ['dashboard','history','settings']) $(id).hidden = id !== activeTab;
+  if (activeTab === 'history') {offset = 0; history();}
+});
+$('more').addEventListener('click', () => history(true));
+$('simulate').addEventListener('click', async () => {
+  try {await api('/api/simulate', {method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({category:$('category').value})}); notice('Synthetic cycle started.'); refresh();}
+  catch (err) {notice(err.message,true);}
+});
+refresh(); setInterval(() => {if (activeTab === 'dashboard') refresh();}, 3000);
