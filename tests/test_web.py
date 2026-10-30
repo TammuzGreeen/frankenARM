@@ -1,3 +1,4 @@
+import base64
 import json
 import tempfile
 import threading
@@ -82,6 +83,33 @@ class WebTests(unittest.TestCase):
         self.base = f'http://127.0.0.1:{self.server.server_port}'
         self.assertEqual(self.get('/api/cycles/' + cycle)['state'], 'interrupted')
         self.post('/api/simulate', {'category': 'movie'})
+
+    def test_lan_requires_password_for_pages_static_and_api(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+        self.server = App(('127.0.0.2', 0), self.tmp.name)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.base = f'http://127.0.0.2:{self.server.server_port}'
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        for route in ('/', '/app.js', '/api/status'):
+            with self.subTest(route=route), self.assertRaises(urllib.error.HTTPError) as error:
+                opener.open(self.base + route)
+            self.assertEqual(error.exception.code, 401)
+            error.exception.close()
+        password_file = Path(self.tmp.name) / '.web-password'
+        self.assertEqual(password_file.stat().st_mode & 0o077, 0)
+        token = base64.b64encode(('uarm:' + password_file.read_text().strip()).encode()).decode()
+        request = urllib.request.Request(self.base + '/api/status', headers={'Authorization': 'Basic ' + token})
+        with opener.open(request) as response:
+            self.assertEqual(json.load(response)['drive'], 'DISABLED')
+        request = urllib.request.Request(self.base + '/api/status', headers={
+            'Authorization': 'Basic ' + token, 'Host': 'attacker.example'})
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            opener.open(request)
+        self.assertEqual(error.exception.code, 403)
+        error.exception.close()
 
 
 if __name__ == '__main__':

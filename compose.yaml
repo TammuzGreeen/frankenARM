@@ -6,7 +6,7 @@ services:
       network: host
     image: uarm-local:dev
     network_mode: host
-    command: ["python", "-m", "uarm.web", "--state", "/state", "--host", "127.0.0.1"]
+    command: ["python", "-m", "uarm.web", "--state", "/state", "--host", "192.168.9.119"]
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
@@ -18,6 +18,7 @@ services:
     volumes:
       - ./state:/state
     restart: unless-stopped
-    # Docker bridge on this host is unavailable; host networking is a local-only
-    # workaround. The app binds loopback; no Docker socket or device is mounted.
+    # Docker bridge on this host is unavailable; host networking is a workaround.
+    # The app binds only 192.168.9.119 with per-request LAN authentication.
+    # No Docker socket or device is mounted.
     # No ARM mounts, camera, optical or production media mapping.

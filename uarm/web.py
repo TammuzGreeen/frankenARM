@@ -1,8 +1,12 @@
-"""Local-only API and replaceable first UI. Does not own hardware."""
+"""LAN-capable API and replaceable first UI. Does not own hardware."""
 import asyncio
+import base64
+import binascii
 import fcntl
 import json
 import os
+import secrets
+import stat
 import threading
 import time
 import urllib.request
@@ -19,6 +23,8 @@ class App(ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(self, address, state):
+        if address[0] == '0.0.0.0':
+            raise ValueError('bind an explicit interface instead of every interface')
         self.state_root = Path(state).resolve()
         self.state_root.mkdir(parents=True, exist_ok=True)
         self._lock_file = (self.state_root / '.uarm-web.lock').open('a+')
@@ -33,6 +39,21 @@ class App(ThreadingHTTPServer):
         self.lock = threading.Lock()
         self._model_checked = 0
         self._model_status = 'not configured'
+        self.password = None
+        if address[0] != '127.0.0.1':
+            password_file = self.state_root / '.web-password'
+            try:
+                descriptor = os.open(password_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            except FileExistsError:
+                metadata = password_file.lstat()
+                if not stat.S_ISREG(metadata.st_mode) or metadata.st_mode & 0o077:
+                    raise ValueError('LAN password file must be a private regular file')
+            else:
+                with os.fdopen(descriptor, 'w') as handle:
+                    handle.write(secrets.token_urlsafe(32) + '\n')
+            self.password = password_file.read_text().strip()
+            if len(self.password) < 32:
+                raise ValueError('LAN password must be at least 32 characters')
         super().__init__(address, Handler)
 
     def model_status(self):
@@ -59,6 +80,28 @@ class App(ThreadingHTTPServer):
 
 
 class Handler(BaseHTTPRequestHandler):
+    def _authorized(self):
+        expected = f'{self.server.server_address[0]}:{self.server.server_port}'
+        if self.headers.get('Host') != expected:
+            self._send({'error': 'invalid host'}, 403)
+            return False
+        if self.server.password is None:
+            return True
+        header = self.headers.get('Authorization', '')
+        try:
+            scheme, encoded = header.split(' ', 1)
+            user, password = base64.b64decode(encoded, validate=True).decode().split(':', 1)
+        except (ValueError, UnicodeError, binascii.Error):
+            user, password, scheme = '', '', ''
+        if scheme == 'Basic' and user == 'uarm' and secrets.compare_digest(password, self.server.password):
+            return True
+        self.send_response(401)
+        self.send_header('WWW-Authenticate', 'Basic realm="UARM LAN"')
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('Content-Length', '0')
+        self.end_headers()
+        return False
+
     def _store(self):
         return Store(self.server.state_root / 'uarm.db')
 
@@ -74,6 +117,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
+        if not self._authorized():
+            return
         route = urlsplit(self.path)
         if route.path == '/':
             data = (Path(__file__).parent / 'static' / 'index.html').read_bytes()
@@ -135,9 +180,11 @@ class Handler(BaseHTTPRequestHandler):
         self._send({'error': 'not found'}, 404)
 
     def do_POST(self):
-        # A browser on another origin cannot command a localhost server.
+        if not self._authorized():
+            return
+        # A browser on another origin cannot command this server.
         origin = self.headers.get('Origin')
-        expected = f'http://127.0.0.1:{self.server.server_port}'
+        expected = f'http://{self.server.server_address[0]}:{self.server.server_port}'
         if origin and origin != expected:
             self._send({'error': 'foreign origin'}, 403)
             return
@@ -220,10 +267,10 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--state', default='state')
     parser.add_argument('--port', type=int, default=18736)
-    parser.add_argument('--host', choices=['127.0.0.1', '0.0.0.0'], default='127.0.0.1')
+    parser.add_argument('--host', default='127.0.0.1')
     args = parser.parse_args()
     with App((args.host, args.port), args.state) as server:
-        print(f'UARM software-only UI http://127.0.0.1:{server.server_port}', flush=True)
+        print(f'UARM software-only UI http://{args.host}:{server.server_port}', flush=True)
         server.serve_forever()
 
 

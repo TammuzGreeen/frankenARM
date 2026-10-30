@@ -82,6 +82,10 @@ async def run_process(argv, *, cwd, env=None, timeout=7200, stall=600, on_line=N
         except ProcessLookupError:
             pass
         await proc.wait()
+        try:
+            await asyncio.wait_for(proc.stdout.read(), timeout=2)
+        except asyncio.TimeoutError:
+            pass
         raise
     finally:
         if error is not None and proc.stdout:
