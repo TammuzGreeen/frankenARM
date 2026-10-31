@@ -153,9 +153,11 @@ def makemkv_title_command(executable, disc_index, source_id, folder):
 
 
 class MakeMKV:
-    def __init__(self, executable='makemkvcon', enabled=False, library_path=None):
+    def __init__(self, executable='makemkvcon', enabled=False, library_path=None,
+                 settings_path=None):
         self.executable, self.enabled = executable, enabled
         self.library_path = library_path
+        self.settings_path = settings_path
 
     def environment(self, home=None):
         env = dict(os.environ)
@@ -189,7 +191,8 @@ class MakeMKV:
         home = folder / '.makemkv-home'
         prefs = home / '.MakeMKV' / 'settings.conf'
         prefs.parent.mkdir(parents=True, exist_ok=False)
-        base = Path(private_settings).read_text() if private_settings else ''
+        settings = private_settings or self.settings_path
+        base = Path(settings).read_text() if settings else ''
         # Only a dedicated UARM key/configuration, never ARM's shared HOME.
         prefs.write_text(base + '\napp_DefaultSelectionString = "+sel:all"\n'
                          f'app_DefaultOutputFileName = "DETAINED_{cycle_id}_source{source_id}"\n')

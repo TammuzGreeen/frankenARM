@@ -122,6 +122,31 @@ class WebTests(unittest.TestCase):
         self.assertIn('released/movies/Fixture/Fixture.mkv',
                       self.post('/api/release', body)['filename'])
 
+    def test_real_audio_release_is_blocked_pending_tagging(self):
+        with Store(Path(self.tmp.name) / 'uarm.db') as store:
+            scan = Path(self.tmp.name) / 'scans' / 'audio-fixture'
+            scan.mkdir(parents=True)
+            (scan / 'toc.json').write_text('{}')
+            cycle = store.create('/dev/sr0', 'music',
+                                 {'simulated': False, 'scan_reference': str(scan)})
+            path = Path(self.tmp.name) / 'detention' / cycle / 'source-1' / f'DETAINED_{cycle}_source1.flac'
+            path.parent.mkdir(parents=True)
+            content = b'fixture only'
+            path.write_bytes(content)
+            store.reserve(cycle, 1, path)
+            store.source_state(cycle, 1, 'complete', {'verified': True, 'process_exit': 0,
+                'bytes': len(content), 'duration': 100, 'streams': [{'codec_type':'audio'}],
+                'sha256': hashlib.sha256(content).hexdigest()})
+            store.state(cycle, 'review')
+        body = {'cycle': cycle, 'source_id': 1, 'category': 'music',
+                'facts': {'artist': 'Fixture', 'album': 'Fixture', 'track': 1, 'source_id': 1}}
+        body['preview_token'] = self.post('/api/preview', body)['preview_token']
+        with self.assertRaises(urllib.error.HTTPError) as err:
+            self.post('/api/release', body)
+        self.assertEqual(err.exception.code, 400)
+        err.exception.close()
+        self.assertTrue(path.is_file())
+
     def test_explicitly_armed_endpoint_uses_configured_device_not_http_path(self):
         self.server.shutdown()
         self.server.server_close()

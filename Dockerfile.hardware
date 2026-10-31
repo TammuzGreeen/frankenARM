@@ -1,0 +1,17 @@
+# Opt-in TEST image. Never used by the default Compose service; no devices,
+# private MakeMKV binary, license, credentials or production media are baked in.
+FROM python:3.12.7-slim-bookworm
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ffmpeg flac cd-discid cdparanoia eject psmisc sudo procps ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd -u 1000 -m -s /usr/sbin/nologin uarm \
+    && printf 'uarm ALL=(root) NOPASSWD: /usr/bin/true, /usr/bin/fuser -s /dev/sr*, /usr/bin/fuser -s /dev/video*\n' \
+       >/etc/sudoers.d/uarm-device-owners \
+    && chmod 0440 /etc/sudoers.d/uarm-device-owners \
+    && visudo -cf /etc/sudoers.d/uarm-device-owners
+WORKDIR /app
+COPY uarm/ /app/uarm/
+USER uarm:uarm
+# An operator must provide every drive, state, and --enable-hardware argument
+# explicitly after a separately approved hardware handoff.
+ENTRYPOINT ["python", "-m", "uarm.hardware"]

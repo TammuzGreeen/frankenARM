@@ -25,6 +25,14 @@ class HardwareTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def video_settings(self):
+        folder = self.root / 'private'
+        folder.mkdir(exist_ok=True)
+        settings = folder / 'makemkv-settings.conf'
+        settings.write_text('synthetic fixture only')
+        settings.chmod(0o600)
+        return settings
+
     def test_lease_rejects_simultaneous_jobs(self):
         with DriveLease(self.root):
             with self.assertRaises(QualificationError):
@@ -155,6 +163,7 @@ class HardwareTests(unittest.TestCase):
              patch('uarm.hardware.shutil.which', return_value='/mock/tool'):
             cycle, _ = asyncio.run(rip_once(store, self.root, category='movie',
                 drive='/dev/sr0', generic='/dev/sg0', makemkv=str(executable),
+                makemkv_settings=self.video_settings(),
                 snapshot=photo.name, ollama='http://127.0.0.1:11434', models=('one', 'two'),
                 qualify=lambda *_: {'drive':'/dev/sr0', 'generic':'/dev/sg0', 'disc_index':0}))
             self.assertEqual(called, [('http://127.0.0.1:11434', ('one', 'two'), [photo])])
@@ -206,7 +215,7 @@ class HardwareTests(unittest.TestCase):
         calls = []
         class FakeMaker:
             enabled = True
-            def __init__(self, binary, enabled, library_path):
+            def __init__(self, binary, enabled, library_path, settings_path):
                 self.binary = binary
                 self.library_path = library_path
             async def scan(self, disc_index, work):
@@ -231,11 +240,28 @@ class HardwareTests(unittest.TestCase):
              patch('uarm.hardware.require_space'), \
              patch('uarm.hardware.shutil.which', return_value='/test/tool'):
             cycle, plan = asyncio.run(rip_once(store, self.root, category='movie',
-                drive='/dev/sr0', generic='/dev/sg0', makemkv=str(executable), qualify=qualify))
+                drive='/dev/sr0', generic='/dev/sg0', makemkv=str(executable),
+                makemkv_settings=self.video_settings(), qualify=qualify))
             self.assertEqual(plan.selected, (7,))
             self.assertEqual(calls, ['qualified', 'scan', 'qualified', ('extract', 7, 7200)])
             self.assertEqual(store.source(cycle, 7)['state'], 'complete')
             self.assertEqual(store.cycle(cycle)['state'], 'review')
+
+    def test_video_refuses_missing_private_settings_before_drive_or_binary(self):
+        with Store(self.root / 'uarm.db') as store, \
+             patch('uarm.hardware.require_space'), \
+             patch('uarm.hardware.shutil.which', return_value='/mock/tool'):
+            with self.assertRaisesRegex(QualificationError, 'UARM-only MakeMKV settings'):
+                asyncio.run(rip_once(store, self.root, category='movie',
+                    drive='/dev/sr0', generic='/dev/sg0', makemkv='/fake/makemkv',
+                    qualify=lambda *_: self.fail('drive qualification reached before private settings')))
+            settings = self.video_settings()
+            settings.chmod(0o644)
+            with self.assertRaises(QualificationError):
+                asyncio.run(rip_once(store, self.root, category='movie',
+                    drive='/dev/sr0', generic='/dev/sg0', makemkv='/fake/makemkv',
+                    makemkv_settings=settings,
+                    qualify=lambda *_: self.fail('drive qualification reached before private settings')))
 
 
 if __name__ == '__main__':

@@ -21,8 +21,10 @@ The LAN login username is `uarm`; the generated password is stored only in `stat
 
 An opt-in foreground hardware supervisor and gated Web photo/rip controls are
 under development (`uarm/hardware.py`, `uarm/real.py`). **Do not enable hardware
-yet**: the current host lacks required runtime tools/libraries, photo-to-disc
-custody, tray integration and restart-time helper custody; real audio release
+yet**: host CD/probe tools and a separate compatible test image are installed,
+but image device access has not been qualified, and photo-to-disc custody,
+tray integration and restart-time helper custody are incomplete; real audio release
 also lacks tagging. No physical disc test has occurred. See
-`docs/hardware-test.md` for prerequisites and conditional commands; the default
+`docs/dependencies.md` and `docs/hardware-test.md` for prerequisites and
+conditional commands; the default
 Compose service is still device-free.

@@ -158,7 +158,7 @@ class DriveLease:
 
 async def rip_once(store, state_root, *, category, drive, generic, makemkv,
                    recognize=None, qualify=qualify_drive, snapshot=None,
-                   ollama=None, models=()):
+                   ollama=None, models=(), makemkv_settings=None):
     """Scan once, then detain selected titles/tracks; no automatic publication."""
     if category not in ('movie', 'tv', 'music', 'audiobook'):
         raise ValueError('explicit media category required')
@@ -177,6 +177,13 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
         photo = checked_snapshot(state_root, snapshot) if snapshot else None
         if photo and (not ollama or len(models) != 2 or models[0] == models[1]):
             raise QualificationError('two distinct local vision models required for photo')
+        settings = None
+        if category in ('movie', 'tv'):
+            settings = Path(makemkv_settings) if makemkv_settings else None
+            if (settings is None or settings.is_symlink() or not settings.is_file() or
+                    settings.parent.resolve() != state_root / 'private' or
+                    settings.stat().st_mode & 0o077 or settings.stat().st_uid != os.geteuid()):
+                raise QualificationError('private UARM-only MakeMKV settings (mode 0600) required')
         qualified = qualify(drive, generic)
         if qualified['drive'] != str(drive) or qualified['generic'] != str(generic):
             raise QualificationError('qualified device identity changed')
@@ -191,7 +198,8 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
                                      capture_output=True, text=True, timeout=15, check=False)
             if linkage.returncode != 0 or 'not found' in linkage.stdout:
                 raise QualificationError('MakeMKV runtime linkage incomplete')
-            extractor = MakeMKV(str(makemkv), enabled=True, library_path=libs)
+            extractor = MakeMKV(str(makemkv), enabled=True, library_path=libs,
+                                settings_path=settings)
             scan = state_root / 'scans' / os.urandom(16).hex()
             _, inventory, _ = await extractor.scan(qualified['disc_index'], scan)
             if not inventory:
@@ -224,6 +232,7 @@ def main():
     parser.add_argument('--generic', required=True)
     parser.add_argument('--category', required=True, choices=('movie', 'tv', 'music', 'audiobook'))
     parser.add_argument('--makemkv', default='')
+    parser.add_argument('--makemkv-settings', help='private UARM-only settings.conf under state/private')
     parser.add_argument('--snapshot', help='basename of fresh photo under state/snapshots')
     parser.add_argument('--enable-hardware', action='store_true')
     args = parser.parse_args()
@@ -233,7 +242,8 @@ def main():
     with Store(state / 'uarm.db') as store:
         cycle, plan = asyncio.run(rip_once(store, state, category=args.category,
                                            drive=args.drive, generic=args.generic,
-                                           makemkv=args.makemkv, snapshot=args.snapshot,
+                                           makemkv=args.makemkv, makemkv_settings=args.makemkv_settings,
+                                           snapshot=args.snapshot,
                                            ollama=os.environ.get('UARM_OLLAMA_URL'),
                                            models=(os.environ.get('UARM_VISION_MODEL_1'),
                                                    os.environ.get('UARM_VISION_MODEL_2'))))

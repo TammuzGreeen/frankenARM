@@ -57,6 +57,7 @@ class App(ThreadingHTTPServer):
         self.hardware_drive = os.environ.get('UARM_DRIVE', '')
         self.hardware_generic = os.environ.get('UARM_GENERIC', '')
         self.hardware_makemkv = os.environ.get('UARM_MAKEMKV_PATH', '')
+        self.hardware_makemkv_settings = os.environ.get('UARM_MAKEMKV_SETTINGS', '')
         self.hardware_camera = os.environ.get('UARM_CAMERA', '')
         self.captured_snapshots = set()
         self.hardware_task = None
@@ -129,7 +130,8 @@ class App(ThreadingHTTPServer):
                 loop = asyncio.get_running_loop()
                 task = asyncio.create_task(rip_once(store, self.state_root,
                     category=category, drive=self.hardware_drive, generic=self.hardware_generic,
-                    makemkv=self.hardware_makemkv, snapshot=snapshot,
+                    makemkv=self.hardware_makemkv,
+                    makemkv_settings=self.hardware_makemkv_settings, snapshot=snapshot,
                     ollama=os.environ.get('UARM_OLLAMA_URL'),
                     models=(os.environ.get('UARM_VISION_MODEL_1'),
                             os.environ.get('UARM_VISION_MODEL_2'))))

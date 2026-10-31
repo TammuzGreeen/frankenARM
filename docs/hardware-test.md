@@ -8,13 +8,14 @@ are required. Do not use existing media or ARM paths.
 
 ## Current deployment blockers (as observed during software development)
 
-- The host does not have `ffprobe`, `flac`, `cd-discid`, or `cdparanoia` installed.
-- Host linkage of the private Debian-built MakeMKV binary reports missing
-  `libavcodec.so.59` and `libavutil.so.57`; the host's current package index does
-  not offer those versions. **Do not execute the video command until a qualified
-  compatible runtime has been supplied.** The UARM image has the compatible
-  FFmpeg runtime but the device-free Web image cannot use hardware, and its
-  default container lacks the supervisor's host-visible privileged owner check.
+- `ffprobe`, `ffmpeg`, `flac`, `cd-discid`, and `cdparanoia` are now installed on
+  Ubuntu 26.04. See `docs/dependencies.md` for the host package list and script.
+- The host cannot link the private MakeMKV binary: it lacks Debian's
+  `libavcodec.so.59` and `libavutil.so.57`. An opt-in Debian Bookworm test image
+  (`uarm-rip-test:bookworm`) was built and its binary linkage checked in a
+  **no-device, no-network** container. Device mapping, licensing and the
+  privileged ownership check in this image have not been qualified. The image
+  is not a running service; default Compose services were not changed.
 - An explicitly armed Web service can take an operator-requested photo, show it
   for review, and send it to two configured distinct local models during the
   rip. The foreground runner can use an already captured snapshot by basename.
@@ -44,9 +45,11 @@ are required. Do not use existing media or ARM paths.
      ldd "$PWD/state/tools/makemkv-2.0.0/bin/makemkvcon"
    ```
 
-   Every dependency must resolve; this check does not read a disc. Never use
-   ARM's MakeMKV installation/key. Confirm an independently licensed UARM key
-   through private settings, not a chat message or Git file.
+   The host check above **currently fails**; use the isolated image linker
+   check in `docs/dependencies.md` instead. Never use ARM's MakeMKV key.
+   Before authorized video use, supply an independently licensed UARM settings
+   file under the chosen state root's `private/makemkv-settings.conf`, owned by
+   the runner UID (1000) with mode `0600`. Do not put a key in chat or Git.
 3. Check that the host has **exactly one** `/dev/srN` and its matching `/dev/sgN`.
    The first qualified run uses `disc:0`; the supervisor rejects multiple
    optical drives and rejects an existing optical process or a `fuser` owner.
@@ -67,15 +70,30 @@ are required. Do not use existing media or ARM paths.
    The process output identifies the cycle ID. Audio publication (including
    manual real release) remains blocked until tagging is implemented and
    independently verified; these FLACs must remain detained.
-5. For the **first supervised DVD/Blu-ray**, *only after* the MakeMKV runtime,
-   dedicated key and device mappings are qualified:
+5. For the **first supervised DVD/Blu-ray**, *only after* the Bookworm image,
+   dedicated key, legacy-stack handoff and device mappings are qualified, use a
+   new, empty, operator-owned `state/hardware-test/` tree (not the current
+   Web/Engram state) with `private/makemkv-settings.conf` mode `0600`:
 
    ```sh
-   UARM_HARDWARE_ENABLED=1 python3 -m uarm.hardware \
-     --state "$PWD/state" --drive /dev/sr0 --generic /dev/sg0 \
+   sudo docker run --rm --network none --pid host --read-only \
+     --cap-drop ALL --cap-add SETUID --cap-add SETGID \
+     --cap-add DAC_READ_SEARCH --cap-add SYS_PTRACE \
+     --device /dev/sr0 --device /dev/sg0 \
+     --mount type=bind,src="$PWD/state/hardware-test",dst=/state \
+     --mount type=bind,src="$PWD/state/tools/makemkv-2.0.0",dst=/uarm-tools,readonly \
+     -e UARM_HARDWARE_ENABLED=1 uarm-rip-test:bookworm \
+     --state /state --drive /dev/sr0 --generic /dev/sg0 \
      --category movie --enable-hardware \
-     --makemkv "$PWD/state/tools/makemkv-2.0.0/bin/makemkvcon"
+     --makemkv /uarm-tools/bin/makemkvcon \
+     --makemkv-settings /state/private/makemkv-settings.conf
    ```
+
+   This is a **privileged, host-PID device process**, not a normal Web service.
+   `sudo -n fuser` inside it needs its narrowly scoped sudoers rule and the
+   listed capabilities to inspect all owners; if inspection fails, the rip must
+   fail closed. Do not run the command or create device mappings without a new
+   explicit authorization. Never enable hardware in default Compose.
 
    For TV, change `--category movie` to `--category tv`. The scan transcript
    is retained under `state/scans/`, and its path and selected/deferred titles
@@ -99,6 +117,7 @@ are required. Do not use existing media or ARM paths.
    ephemeral shell setting: `unset UARM_HARDWARE_ENABLED`. The normal Compose
    Web configuration has no enabled hardware setting or device mounts.
 
-The current host fails step 2, so these commands are **procedures, not claims of
-readiness or successful physical extraction**. Do not install packages, modify
-working Docker services or access a device without the appropriate approval.
+The host video linker check in step 2 **still fails**; only the separate image
+links. The image has not been exercised with a physical drive, a licensed key,
+or host process ownership. Do not mount existing media or Engram/ARM paths.
+These commands are **conditional procedures, not proof of physical readiness**.
