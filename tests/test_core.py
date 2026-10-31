@@ -83,6 +83,19 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(self.store.source(cycle, 0)['state'], 'interrupted')
         self.assertTrue(path.exists())
 
+    def test_drive_scoped_recovery_does_not_interrupt_other_jobs(self):
+        one = self.store.create('/dev/sr0', 'movie')
+        two = self.store.create('simulated-drive', 'movie')
+        self.store.state(one, 'extracting')
+        self.store.state(two, 'extracting')
+        self.store.reserve(one, 1, self.root / 'one')
+        self.store.reserve(two, 2, self.root / 'two')
+        self.store.reconcile('/dev/sr0')
+        self.assertEqual(self.store.cycle(one)['state'], 'interrupted')
+        self.assertEqual(self.store.source(one, 1)['state'], 'interrupted')
+        self.assertEqual(self.store.cycle(two)['state'], 'extracting')
+        self.assertEqual(self.store.source(two, 2)['state'], 'queued')
+
     def test_parallel_recognition_first_and_extraction_first(self):
         for index, (vision_delay, rip_delay) in enumerate(((0, .05), (.05, 0))):
             async def identify(cycle):
@@ -123,8 +136,8 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(destination('tv', {'series': 'Voyager', 'season': 2, 'episode': 3, 'source_id': 7}, 7).suffix, '.mkv')
         self.assertEqual(destination('music', {'artist': 'Artist', 'album': 'Album', 'track': 1, 'source_id': 1}, 1).suffix, '.flac')
         self.assertEqual(destination('audiobook', {'author': 'Author', 'book': 'Book', 'part': 1, 'track': 1, 'source_id': 1}, 1).suffix, '.flac')
-        with self.assertRaises(KeyError):
-            destination('audiobook', {'performer': 'Someone', 'book': 'Book', 'part': 1, 'track': 1, 'source_id': 1}, 1)
+        self.assertEqual(destination('audiobook', {'performer': 'Someone', 'book': 'Book', 'track': 1, 'source_id': 1}, 1),
+                         Path('audiobooks/Book/01 - Track.flac'))
 
     def test_four_categories_simulated_end_to_end(self):
         samples = (

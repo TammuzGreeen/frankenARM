@@ -6,7 +6,7 @@ import time
 import unittest
 from pathlib import Path
 
-from uarm.extract import (AudioCD, ExtractionError, MakeMKV, makemkv_scan_command,
+from uarm.extract import (AudioCD, ExtractionError, MakeMKV, audio_inventory, makemkv_scan_command,
                           makemkv_title_command, parse_cd_discid, progress, run_process)
 
 STATE = Path(__file__).resolve().parents[1] / 'state'
@@ -39,6 +39,12 @@ class ExtractionTests(unittest.TestCase):
         self.assertEqual(toc['tracks'][0]['duration_frames'], 15000)
         with self.assertRaises(ValueError):
             parse_cd_discid('abcd1234 2 300 150 602')
+
+    def test_audio_inventory_converts_frames_to_seconds(self):
+        toc = parse_cd_discid('abcd1234 2 150 15150 302')
+        self.assertEqual([t.duration for t in audio_inventory(toc)], [200, 100])
+        with self.assertRaises(ValueError):
+            audio_inventory({'track_count': 2, 'tracks': toc['tracks'][:1]})
 
     def test_process_success_error_stall_and_cancel(self):
         with tempfile.TemporaryDirectory(dir=STATE) as tmp:

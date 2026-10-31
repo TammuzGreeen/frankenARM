@@ -17,4 +17,12 @@ sudo docker compose up -d --build web
 
 The LAN login username is `uarm`; the generated password is stored only in `state/.web-password` (mode `0600`). Read it locally with `cat state/.web-password` and do not paste it into chat or Git. HTTP Basic authentication is **not encrypted**; use only on a trusted LAN. See `docs/deployment.md` for network/security limits. State is ignored by Git. The prototype is **not** ready to manage a physical drive. No device is mounted into this UI container.
 
-`released-simulated/` contains synthetic bytes and is never a real media library. Real release requires separate verified process/probe evidence; no real extractor is connected to the Web UI yet. Direct MakeMKV and CDDA/FLAC **adapters** are present, but device access is disabled and MakeMKV is not in the image. See `docs/deployment.md`.
+`released-simulated/` contains synthetic bytes and is never a real media library. Real release requires recorded probe/scan evidence and a deliberate source-bound filename preview. The Web UI can start a real worker only when explicitly armed in a qualified runtime; **the default Compose service has no devices**. Direct MakeMKV and CDDA/FLAC adapters are present, but MakeMKV is not in the Web image. See `docs/deployment.md`.
+
+An opt-in foreground hardware supervisor and gated Web photo/rip controls are
+under development (`uarm/hardware.py`, `uarm/real.py`). **Do not enable hardware
+yet**: the current host lacks required runtime tools/libraries, photo-to-disc
+custody, tray integration and restart-time helper custody; real audio release
+also lacks tagging. No physical disc test has occurred. See
+`docs/hardware-test.md` for prerequisites and conditional commands; the default
+Compose service is still device-free.

@@ -153,8 +153,17 @@ def makemkv_title_command(executable, disc_index, source_id, folder):
 
 
 class MakeMKV:
-    def __init__(self, executable='makemkvcon', enabled=False):
+    def __init__(self, executable='makemkvcon', enabled=False, library_path=None):
         self.executable, self.enabled = executable, enabled
+        self.library_path = library_path
+
+    def environment(self, home=None):
+        env = dict(os.environ)
+        if self.library_path:
+            env['LD_LIBRARY_PATH'] = str(self.library_path)
+        if home:
+            env['HOME'] = str(home)
+        return env
 
     def require_device(self):
         if not self.enabled:
@@ -165,7 +174,7 @@ class MakeMKV:
         work = Path(work)
         work.mkdir(parents=True, exist_ok=False)
         result = await run_process(makemkv_scan_command(self.executable, disc_index), cwd=work,
-                                   timeout=1200, stall=240)
+                                   env=self.environment(), timeout=1200, stall=240)
         transcript = '\n'.join(result['lines'])
         (work / 'scan.txt').write_text(transcript)
         return parse_info(transcript)
@@ -194,7 +203,7 @@ class MakeMKV:
                     on_progress(event)
         try:
             result = await run_process(makemkv_title_command(self.executable, disc_index, source_id, folder),
-                                       cwd=folder, env={**os.environ, 'HOME': str(home)},
+                                       cwd=folder, env=self.environment(home),
                                        timeout=21600, stall=900, on_line=on_line)
             files = [p for p in folder.iterdir() if p.is_file() and p.suffix.lower() == '.mkv']
             if len(files) != 1 or not files[0].name.startswith(f'DETAINED_{cycle_id}_source{source_id}'):
@@ -224,10 +233,24 @@ def parse_cd_discid(text):
     if end <= offsets[-1]:
         raise ValueError('invalid leadout')
     return {'cddb_id': fields[0], 'track_count': count, 'offsets_frames': offsets,
-            'length_seconds': leadout_seconds,
-            'tracks': [{'source_id': i + 1, 'start_frame': off,
-                        'duration_frames': (offsets + [end])[i + 1] - off}
-                       for i, off in enumerate(offsets)]}
+             'length_seconds': leadout_seconds,
+             'tracks': [{'source_id': i + 1, 'start_frame': off,
+                         'duration_frames': (offsets + [end])[i + 1] - off}
+                        for i, off in enumerate(offsets)]}
+
+
+def audio_inventory(toc):
+    """Convert physical TOC frames to the seconds expected by media probes."""
+    from .scan import Title
+    tracks = toc['tracks']
+    if toc['track_count'] != len(tracks) or not tracks:
+        raise ValueError('incomplete physical TOC')
+    numbers = [t['source_id'] for t in tracks]
+    if numbers != list(range(1, len(numbers) + 1)):
+        raise ValueError('non-sequential physical track IDs')
+    if any(type(t['duration_frames']) is not int or t['duration_frames'] <= 0 for t in tracks):
+        raise ValueError('invalid physical track duration')
+    return [Title(t['source_id'], t['duration_frames'] / 75) for t in tracks]
 
 
 class AudioCD:

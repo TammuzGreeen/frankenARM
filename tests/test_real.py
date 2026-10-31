@@ -22,7 +22,8 @@ class FakeRealExtractor:
         out.write_bytes(b'test fixture, not real media')
         on_progress({'percent': 50})
         await asyncio.sleep(.01)
-        return out, {'verified': True, 'process_exit': 0, 'duration': expected_duration}
+        return out, {'verified': True, 'process_exit': 0, 'duration': expected_duration,
+                     'bytes': out.stat().st_size, 'streams': [{'codec_type': 'video'}]}
 
 
 class RealCoordinatorTests(unittest.TestCase):
@@ -71,3 +72,29 @@ class RealCoordinatorTests(unittest.TestCase):
         self.assertEqual(row['state'], 'failed')
         self.assertTrue(Path(row['path']).exists())
         self.assertEqual(self.store.cycle(cycle)['state'], 'review')
+
+    def test_cancel_marks_interrupted_and_keeps_partial(self):
+        class Paused(FakeRealExtractor):
+            def __init__(self, ready):
+                self.ready = ready
+            async def extract(self, disc_index, source, cycle, folder, **kwargs):
+                folder.mkdir(parents=True, exist_ok=False)
+                (folder / f'DETAINED_{cycle}_source{source}.mkv').write_bytes(b'partial')
+                self.ready.set()
+                await asyncio.sleep(60)
+        async def recognize(_):
+            await asyncio.sleep(60)
+        async def check():
+            ready = asyncio.Event()
+            task = asyncio.create_task(run_real(self.store, self.root, 'movie',
+                [Title(2, 7200)], Paused(ready), recognize, drive='/dev/sr0'))
+            await ready.wait()
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        asyncio.run(check())
+        row = self.store.db.execute('SELECT id,state FROM cycles').fetchone()
+        self.assertEqual(row['state'], 'interrupted')
+        source = self.store.source(row['id'], 2)
+        self.assertEqual(source['state'], 'interrupted')
+        self.assertTrue(Path(source['path']).exists())

@@ -89,11 +89,17 @@ class Store:
     def sources(self, cycle):
         return [dict(r) for r in self.db.execute('SELECT * FROM sources WHERE cycle_id=? ORDER BY source_id', (cycle,))]
 
-    def reconcile(self):
+    def reconcile(self, drive=None):
         """Never infer a successful rip from an orphaned file after restart."""
         with self.db:
-            self.db.execute("UPDATE sources SET state='interrupted' WHERE state IN ('queued','writing')")
-            self.db.execute("UPDATE cycles SET state='interrupted' WHERE state IN ('captured','scanning','extracting','recognizing')")
+            if drive is None:
+                self.db.execute("UPDATE sources SET state='interrupted' WHERE state IN ('queued','writing')")
+                self.db.execute("UPDATE cycles SET state='interrupted' WHERE state IN ('captured','scanning','extracting','recognizing')")
+            else:
+                self.db.execute("UPDATE sources SET state='interrupted' WHERE state IN ('queued','writing') "
+                                "AND cycle_id IN (SELECT id FROM cycles WHERE drive=?)", (drive,))
+                self.db.execute("UPDATE cycles SET state='interrupted' WHERE drive=? "
+                                "AND state IN ('captured','scanning','extracting','recognizing')", (drive,))
 
     def close(self):
         self.db.close()

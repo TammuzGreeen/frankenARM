@@ -1,5 +1,6 @@
 """Software-only cycle executor. Hardware adapters are deliberately absent."""
 import asyncio
+import hashlib
 import os
 import re
 from pathlib import Path
@@ -38,11 +39,17 @@ def destination(category, facts, source_id):
             raise ValueError('music track mapping missing')
         return Path('music') / artist / album / f'{track:02d} - {safe_name(facts.get("track_title") or "Track")}.flac'
     if category == 'audiobook':
-        author, book = safe_name(facts['author']), safe_name(facts['book'])
-        part, track = facts['part'], facts['track']
-        if any(type(n) is not int or n < 1 for n in (part, track)) or facts.get('source_id') != source_id:
+        book = safe_name(facts['book'])
+        author = safe_name(facts['author']) if facts.get('author') else None
+        part, track = facts.get('part'), facts['track']
+        if (type(track) is not int or track < 1 or
+                (part is not None and (type(part) is not int or part < 1)) or
+                facts.get('source_id') != source_id):
             raise ValueError('audiobook disc/track mapping missing')
-        return Path('audiobooks') / author / book / f'Disc {part:02d}' / f'{track:02d} - {safe_name(facts.get("track_title") or "Track")}.flac'
+        folder = Path('audiobooks') / author / book if author else Path('audiobooks') / book
+        if part is not None:
+            folder /= f'Disc {part:02d}'
+        return folder / f'{track:02d} - {safe_name(facts.get("track_title") or "Track")}.flac'
     raise ValueError('unsupported category')
 
 
@@ -52,18 +59,58 @@ def release(store, cycle, source, root, category, facts, *, simulation=False):
         raise ValueError('only technically completed sources can be released')
     import json
     evidence = json.loads(row['evidence'])
+    cycle_row = store.cycle(cycle)
+    if cycle_row is None or cycle_row['state'] not in (('extracting', 'review', 'done')
+                                                      if simulation else ('review', 'done')):
+        raise ValueError('cycle is not ready for release')
+    cycle_evidence = json.loads(cycle_row['evidence'])
+    if category != cycle_row['category']:
+        raise ValueError('release category differs from scanned cycle')
     if simulation:
-        if not evidence.get('simulated'):
+        if not evidence.get('simulated') or not cycle_evidence.get('simulated'):
             raise ValueError('simulation cannot release non-simulated output')
     elif not (evidence.get('process_exit') == 0 and evidence.get('verified') is True and
-              not evidence.get('simulated')):
+               not evidence.get('simulated') and cycle_evidence.get('simulated') is False and
+               cycle_evidence.get('scan_reference') and isinstance(evidence.get('bytes'), int) and
+               isinstance(evidence.get('duration'), (int, float)) and evidence['duration'] > 0 and
+               isinstance(evidence.get('sha256'), str) and len(evidence['sha256']) == 64 and
+               isinstance(evidence.get('streams'), list)):
         raise ValueError('missing real technical verification')
+    if not simulation and category in ('music', 'audiobook'):
+        raise ValueError('real audio release requires verified tagging, not yet implemented')
+    if not simulation:
+        scan = Path(cycle_evidence['scan_reference'])
+        expected_scans = store.path.parent.resolve() / 'scans'
+        if (scan.parent.resolve() != expected_scans or scan.is_symlink() or
+                not scan.is_dir() or not any((scan / name).is_file()
+                                                 for name in ('scan.txt', 'toc.json'))):
+            raise ValueError('physical scan evidence unavailable')
     original = Path(row['path'])
     root = Path(root).resolve()
-    if not original.is_file() or original.is_symlink() or not original.name.startswith('DETAINED_'):
+    expected_parent = store.path.parent.resolve() / 'detention' / cycle / f'source-{source}'
+    if original.parent != expected_parent or original.parent.resolve() != expected_parent:
+        raise ValueError('source is outside its detained cycle')
+    if (not original.is_file() or original.is_symlink() or
+            not original.name.startswith(f'DETAINED_{cycle}_source{source}.')):
         raise ValueError('detained file missing or unsafe')
+    if original.suffix.lower() != ('.mkv' if category in ('movie', 'tv') else '.flac'):
+        raise ValueError('detained media category mismatch')
     if original.stat().st_size == 0:
         raise ValueError('empty file')
+    if not simulation and evidence['bytes'] != original.stat().st_size:
+        raise ValueError('detained output changed after verification')
+    if not simulation:
+        required = 'video' if category in ('movie', 'tv') else 'audio'
+        if not any(stream.get('codec_type') == required for stream in evidence['streams']):
+            raise ValueError('required media stream missing')
+        digest = hashlib.sha256()
+        with original.open('rb') as handle:
+            for block in iter(lambda: handle.read(1024 * 1024), b''):
+                digest.update(block)
+        if digest.hexdigest() != evidence['sha256']:
+            raise ValueError('detained output changed after verification')
+        if category in ('music', 'audiobook') and facts.get('track') != source:
+            raise ValueError('physical TOC track number differs from source')
     relative = destination(category, facts, source)
     target = root / relative
     target.parent.mkdir(parents=True, exist_ok=True)

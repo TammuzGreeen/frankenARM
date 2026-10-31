@@ -1,0 +1,242 @@
+import asyncio
+import stat
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from uarm.extract import parse_cd_discid
+from uarm.hardware import (DriveLease, QualificationError, capture_snapshot,
+                           checked_snapshot, owner_free, qualify_drive, require_space, rip_once)
+from uarm.scan import Title
+from uarm.store import Store
+
+
+STATE = Path(__file__).resolve().parents[1] / 'state'
+STATE.mkdir(exist_ok=True)
+
+
+class HardwareTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(dir=STATE)
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_lease_rejects_simultaneous_jobs(self):
+        with DriveLease(self.root):
+            with self.assertRaises(QualificationError):
+                with DriveLease(self.root):
+                    pass
+        with DriveLease(self.root):
+            pass
+
+    def test_storage_capacity_fails_before_scanning(self):
+        with patch('uarm.hardware.shutil.disk_usage', return_value=SimpleNamespace(free=100)):
+            with self.assertRaises(QualificationError):
+                require_space(self.root, minimum_bytes=101)
+
+    def test_drive_identity_and_owner_checks_with_fake_nodes(self):
+        sysroot = self.root / 'sys'
+        device = sysroot / 'sr0' / 'device'
+        device.mkdir(parents=True)
+        (device / 'sg0').touch()
+        # sysfs generic is a symlink to the generic device; no device is opened.
+        (device / 'generic').symlink_to('sg0')
+        init = self.root / 'comm'
+        init.write_text('systemd\n')
+        dev = self.root / 'dev'
+        dev.mkdir()
+        for name in ('sr0', 'sg0'):
+            (dev / name).touch()
+        original = Path.lstat
+        def pretend_node(path):
+            info = original(path)
+            if path.parent == dev and path.name in ('sr0', 'sg0'):
+                mode = stat.S_IFBLK if path.name == 'sr0' else stat.S_IFCHR
+                return SimpleNamespace(st_mode=mode)
+            return info
+        def no_owners(argv, **kwargs):
+            self.assertEqual(argv[:2], ['sudo', '-n'])
+            return SimpleNamespace(returncode=0 if argv[-1] == 'true' else 1)
+        with patch.object(Path, 'lstat', pretend_node):
+            self.assertEqual(qualify_drive(dev / 'sr0', dev / 'sg0', root=sysroot,
+                             dev_root=dev, pid1=init, fuser=no_owners,
+                             processes=lambda: None)['disc_index'], 0)
+            with self.assertRaises(QualificationError):
+                qualify_drive(dev / 'sr0', dev / 'sg0', root=sysroot, dev_root=dev,
+                               pid1=init, fuser=lambda *a, **k: SimpleNamespace(returncode=0),
+                               processes=lambda: None)
+            (sysroot / 'sr1').mkdir()
+            with self.assertRaises(QualificationError):
+                qualify_drive(dev / 'sr0', dev / 'sg0', root=sysroot, dev_root=dev,
+                              pid1=init, fuser=no_owners, processes=lambda: None)
+
+    def test_privilege_failure_is_not_an_empty_owner_list(self):
+        with self.assertRaises(QualificationError):
+            owner_free(['/dev/fake'], runner=lambda *a, **k: SimpleNamespace(returncode=1))
+        def sudo_denied(argv, **kwargs):
+            return (SimpleNamespace(returncode=0) if argv[-1] == 'true' else
+                    SimpleNamespace(returncode=1, stderr=b'sudo: not authorized'))
+        with self.assertRaises(QualificationError):
+            owner_free(['/dev/fake'], runner=sudo_denied)
+
+    def test_mock_camera_capture_and_retained_photo_validation(self):
+        dev = self.root / 'dev'
+        dev.mkdir()
+        camera = dev / 'video0'
+        camera.touch()
+        pid1 = self.root / 'comm'
+        pid1.write_text('systemd\n')
+        original = Path.lstat
+        def pretend_camera(path):
+            return (SimpleNamespace(st_mode=stat.S_IFCHR) if path == camera
+                    else original(path))
+        class FakeWebcam:
+            def __init__(self, device, enabled):
+                self.asserted = enabled and device == str(camera)
+            async def capture(self):
+                assert self.asserted
+                return b'\xff\xd8' + b'x' * 500 + b'\xff\xd9', bytes(64 * 64)
+            @staticmethod
+            def save(frame, folder, name):
+                folder.mkdir(parents=True)
+                path = folder / name
+                path.write_bytes(frame)
+                return path
+        def no_owners(argv, **kwargs):
+            return SimpleNamespace(returncode=0 if argv[-1] == 'true' else 1)
+        with patch.object(Path, 'lstat', pretend_camera), \
+             patch('uarm.hardware.shutil.which', return_value='/mock/ffmpeg'):
+            photo = asyncio.run(capture_snapshot(self.root, camera, fuser=no_owners,
+                pid1=pid1, webcam=FakeWebcam, dev_root=dev))
+        self.assertEqual(checked_snapshot(self.root, photo.name), photo)
+        with self.assertRaises(QualificationError):
+            checked_snapshot(self.root, '../disc-fake.jpg')
+        photo.write_bytes(b'not a jpeg' * 60)
+        with self.assertRaises(QualificationError):
+            checked_snapshot(self.root, photo.name)
+
+    def test_two_photo_models_are_called_but_do_not_auto_publish_unbound_disc(self):
+        photo = self.root / 'snapshots' / ('disc-' + 'a' * 32 + '.jpg')
+        photo.parent.mkdir()
+        photo.write_bytes(b'\xff\xd8' + b'x' * 500 + b'\xff\xd9')
+        class FakeMaker:
+            enabled = True
+            def __init__(self, *a, **k):
+                pass
+            async def scan(self, disc, scan):
+                scan.mkdir(parents=True)
+                (scan / 'scan.txt').write_text('fixture')
+                return {}, [Title(2, 7200)], []
+            async def extract(self, disc, source, cycle, folder, **kw):
+                folder.mkdir(parents=True)
+                path = folder / f'DETAINED_{cycle}_source{source}.mkv'
+                path.write_bytes(b'fixture')
+                return path, {'process_exit': 0, 'verified': True, 'bytes': path.stat().st_size,
+                              'duration': 7200, 'streams': [{'codec_type': 'video'}]}
+        executable = self.root / 'bin' / 'makemkvcon'
+        executable.parent.mkdir()
+        (self.root / 'lib').mkdir()
+        executable.write_text('fixture')
+        executable.chmod(0o700)
+        called = []
+        async def fake_models(endpoint, models, images):
+            called.append((endpoint, models, images))
+            return [{'model': model, 'fields': {'category': 'movie', 'title': 'Film'}}
+                    for model in models]
+        with Store(self.root / 'uarm.db') as store, \
+             patch('uarm.hardware.MakeMKV', FakeMaker), \
+             patch('uarm.hardware.two_local', fake_models), \
+             patch('uarm.hardware.subprocess.run', return_value=SimpleNamespace(returncode=0, stdout='ok')), \
+             patch('uarm.hardware.require_space'), \
+             patch('uarm.hardware.shutil.which', return_value='/mock/tool'):
+            cycle, _ = asyncio.run(rip_once(store, self.root, category='movie',
+                drive='/dev/sr0', generic='/dev/sg0', makemkv=str(executable),
+                snapshot=photo.name, ollama='http://127.0.0.1:11434', models=('one', 'two'),
+                qualify=lambda *_: {'drive':'/dev/sr0', 'generic':'/dev/sg0', 'disc_index':0}))
+            self.assertEqual(called, [('http://127.0.0.1:11434', ('one', 'two'), [photo])])
+            self.assertEqual(store.source(cycle, 2)['state'], 'complete')
+            self.assertFalse((self.root / 'released').exists())
+
+    def test_audio_scan_to_detention_uses_seconds_and_serial_tracks(self):
+        class FakeCD:
+            enabled = True
+            active = False
+            seen = []
+            def __init__(self, device, enabled=False):
+                self.device = device
+            async def toc(self, path):
+                return parse_cd_discid('abcd1234 2 150 15150 302')
+            async def extract(self, source, cycle, folder, *, expected_duration):
+                if self.active:
+                    raise AssertionError('two commands accessed one drive concurrently')
+                self.active = True
+                try:
+                    self.seen.append(expected_duration)
+                    folder.mkdir(parents=True, exist_ok=False)
+                    out = folder / f'DETAINED_{cycle}_source{source}.flac'
+                    out.write_bytes(b'fixture only')
+                    await asyncio.sleep(.002)
+                    return out, {'verified': True, 'process_exit': 0, 'duration': expected_duration,
+                                 'bytes': out.stat().st_size, 'streams': [{'codec_type': 'audio'}]}
+                finally:
+                    self.active = False
+        async def recognize(_):
+            return {}
+        with Store(self.root / 'uarm.db') as store, \
+             patch('uarm.hardware.AudioCD', FakeCD), \
+             patch('uarm.hardware.require_space'), \
+             patch('uarm.hardware.shutil.which', return_value='/test/tool'):
+            cycle, _ = asyncio.run(rip_once(store, self.root, category='music',
+                drive='/dev/sr0', generic='/dev/sg0', makemkv='', recognize=recognize,
+                qualify=lambda *_: {'drive':'/dev/sr0','generic':'/dev/sg0','disc_index':0}))
+            self.assertEqual(FakeCD.seen, [200, 100])
+            self.assertEqual([s['state'] for s in store.sources(cycle)], ['complete', 'complete'])
+            self.assertEqual(store.cycle(cycle)['state'], 'review')
+
+    def test_video_scan_and_title_rip_with_fake_binary(self):
+        executable = self.root / 'private' / 'bin' / 'makemkvcon'
+        executable.parent.mkdir(parents=True)
+        (executable.parent.parent / 'lib').mkdir()
+        executable.write_text('fixture only')
+        executable.chmod(0o700)
+        calls = []
+        class FakeMaker:
+            enabled = True
+            def __init__(self, binary, enabled, library_path):
+                self.binary = binary
+                self.library_path = library_path
+            async def scan(self, disc_index, work):
+                calls.append('scan')
+                work.mkdir(parents=True)
+                (work / 'scan.txt').write_text('synthetic fixture')
+                return {}, [Title(7, 7200)], []
+            async def extract(self, disc_index, source, cycle, folder, *, on_progress, expected_duration):
+                calls.append(('extract', source, expected_duration))
+                folder.mkdir(parents=True, exist_ok=False)
+                out = folder / f'DETAINED_{cycle}_source{source}.mkv'
+                out.write_bytes(b'not a real rip')
+                on_progress({'percent': 100})
+                return out, {'process_exit': 0, 'verified': True, 'duration': expected_duration,
+                             'bytes': out.stat().st_size, 'streams': [{'codec_type': 'video'}]}
+        def qualify(*_):
+            calls.append('qualified')
+            return {'drive': '/dev/sr0', 'generic': '/dev/sg0', 'disc_index': 0}
+        with Store(self.root / 'uarm.db') as store, \
+             patch('uarm.hardware.MakeMKV', FakeMaker), \
+             patch('uarm.hardware.subprocess.run', return_value=SimpleNamespace(returncode=0, stdout='ok')), \
+             patch('uarm.hardware.require_space'), \
+             patch('uarm.hardware.shutil.which', return_value='/test/tool'):
+            cycle, plan = asyncio.run(rip_once(store, self.root, category='movie',
+                drive='/dev/sr0', generic='/dev/sg0', makemkv=str(executable), qualify=qualify))
+            self.assertEqual(plan.selected, (7,))
+            self.assertEqual(calls, ['qualified', 'scan', 'qualified', ('extract', 7, 7200)])
+            self.assertEqual(store.source(cycle, 7)['state'], 'complete')
+            self.assertEqual(store.cycle(cycle)['state'], 'review')
+
+
+if __name__ == '__main__':
+    unittest.main()

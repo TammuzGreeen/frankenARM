@@ -1,0 +1,245 @@
+"""Opt-in, host-side single-drive runner. Importing this module never opens devices.
+
+The existing Docker Web service deliberately has no device mappings. This runner
+is a separate, foreground operation: it must not be launched from that Web UI.
+"""
+import argparse
+import asyncio
+import fcntl
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import time
+from pathlib import Path
+
+from .camera import Webcam
+from .extract import AudioCD, MakeMKV, audio_inventory
+from .real import run_real
+from .store import Store
+from .vision import two_local
+
+
+class QualificationError(RuntimeError):
+    pass
+
+
+def optical_processes(proc=Path('/proc')):
+    """Detect orphaned readers before starting; never infer a dead job is done."""
+    names = {'makemkvcon', 'mmgplsrv', 'cdparanoia', 'abcde'}
+    for entry in proc.iterdir():
+        if not entry.name.isdecimal():
+            continue
+        try:
+            name = (entry / 'comm').read_text().strip()
+        except FileNotFoundError:
+            continue  # Process exited while listing.
+        except OSError as exc:
+            raise QualificationError('unable to inspect host process ownership') from exc
+        if name in names:
+            raise QualificationError('optical extraction process already running')
+
+
+def owner_free(devices, *, runner=subprocess.run):
+    """A missing sudo grant must never look like an owner-free device."""
+    try:
+        privilege = runner(['sudo', '-n', 'true'], timeout=10, check=False)
+        if privilege.returncode != 0:
+            raise QualificationError('privileged ownership inspection unavailable')
+        owners = runner(['sudo', '-n', 'fuser', '-s', *map(str, devices)],
+                        timeout=10, check=False, capture_output=True)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise QualificationError('unable to inspect device owners') from exc
+    if owners.returncode != 1 or getattr(owners, 'stderr', b''):
+        raise QualificationError('device owner detected or ownership check failed')
+
+
+def qualify_drive(drive, generic, *, root='/sys/class/block', dev_root='/dev',
+                  fuser=subprocess.run, pid1=Path('/proc/1/comm'), processes=optical_processes):
+    """Fail closed on mismatched nodes, multiple drives or uninspectable owners.
+
+    fuser needs host visibility and root's ability to see other processes. The
+    runner itself stays unprivileged and writes UARM state as its own user.
+    This check is a preflight, not an OS-enforced reservation against legacy ARM.
+    """
+    drive, generic = Path(drive), Path(generic)
+    if not re.fullmatch(r'sr\d+', drive.name) or not re.fullmatch(r'sg\d+', generic.name):
+        raise QualificationError('only explicit /dev/srN and matching /dev/sgN accepted')
+    if drive.parent != Path(dev_root) or generic.parent != Path(dev_root):
+        raise QualificationError('device must be a direct node under /dev')
+    if not stat.S_ISBLK(drive.lstat().st_mode) or not stat.S_ISCHR(generic.lstat().st_mode):
+        raise QualificationError('invalid device node type or symlink')
+    sysroot = Path(root)
+    available = [p for p in sysroot.glob('sr*') if re.fullmatch(r'sr\d+', p.name)]
+    if len(available) != 1 or available[0].name != drive.name:
+        raise QualificationError('MakeMKV disc:0 requires exactly one optical drive')
+    resolved = (sysroot / drive.name / 'device' / 'generic').resolve(strict=True)
+    if resolved.name != generic.name or not (sysroot / drive.name / 'device' / 'generic').exists():
+        raise QualificationError('SCSI generic node does not belong to optical drive')
+    # In a container this would only inspect its own PID namespace: require the
+    # host's real init as PID 1. No host PID sharing is added to Compose.
+    if Path(pid1).read_text().strip() not in ('systemd', 'init'):
+        raise QualificationError('host process namespace required for owner inspection')
+    processes()
+    owner_free((drive, generic), runner=fuser)
+    return {'drive': str(drive), 'generic': str(generic), 'disc_index': 0}
+
+
+def require_space(root, *, minimum_bytes):
+    root = Path(root)
+    root.mkdir(parents=True, exist_ok=True)
+    if root.is_symlink() or not root.is_dir():
+        raise QualificationError('unsafe detention root')
+    if shutil.disk_usage(root).free < minimum_bytes:
+        raise QualificationError('insufficient detention space')
+
+
+async def capture_snapshot(state_root, camera, *, fuser=subprocess.run,
+                           pid1=Path('/proc/1/comm'), webcam=Webcam, dev_root='/dev'):
+    """One operator-triggered photo; no drive/tray operation and no auto-close."""
+    camera = Path(camera)
+    if (camera.parent != Path(dev_root) or not re.fullmatch(r'video\d+', camera.name) or
+            not stat.S_ISCHR(camera.lstat().st_mode) or
+            Path(pid1).read_text().strip() not in ('systemd', 'init')):
+        raise QualificationError('unqualified host camera device')
+    if not shutil.which('ffmpeg'):
+        raise QualificationError('camera encoder unavailable')
+    owner_free((camera,), runner=fuser)
+    folder = Path(state_root).resolve() / 'snapshots'
+    if folder.is_symlink():
+        raise QualificationError('unsafe snapshot directory')
+    frame, _ = await webcam(str(camera), enabled=True).capture()
+    return webcam.save(frame, folder,
+                       'disc-' + os.urandom(16).hex() + '.jpg')
+
+
+def checked_snapshot(root, filename):
+    if not isinstance(filename, str) or not re.fullmatch(r'disc-[0-9a-f]{32}\.jpg', filename):
+        raise QualificationError('invalid retained photo ID')
+    folder = Path(root).resolve() / 'snapshots'
+    snapshot = folder / filename
+    if (folder.is_symlink() or not folder.is_dir() or snapshot.is_symlink() or not snapshot.is_file() or
+            not 500 <= snapshot.stat().st_size <= 8 * 1024 * 1024 or
+            not 0 <= time.time() - snapshot.stat().st_mtime <= 900):
+        raise QualificationError('recent retained photo unavailable')
+    with snapshot.open('rb') as image:
+        if image.read(2) != b'\xff\xd8':
+            raise QualificationError('invalid retained JPEG')
+        image.seek(-2, 2)
+        if image.read(2) != b'\xff\xd9':
+            raise QualificationError('invalid retained JPEG')
+    return snapshot
+
+
+class DriveLease:
+    """Cooperating UARM processes cannot run two jobs on the same state/drive."""
+    def __init__(self, root):
+        self.path = Path(root) / '.hardware.lock'
+        self.fd = None
+
+    def __enter__(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.fd = os.open(self.path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        try:
+            fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            os.close(self.fd)
+            self.fd = None
+            raise QualificationError('another UARM hardware job is running') from exc
+        return self
+
+    def __exit__(self, *_):
+        fcntl.flock(self.fd, fcntl.LOCK_UN)
+        os.close(self.fd)
+        self.fd = None
+
+
+async def rip_once(store, state_root, *, category, drive, generic, makemkv,
+                   recognize=None, qualify=qualify_drive, snapshot=None,
+                   ollama=None, models=()):
+    """Scan once, then detain selected titles/tracks; no automatic publication."""
+    if category not in ('movie', 'tv', 'music', 'audiobook'):
+        raise ValueError('explicit media category required')
+    state_root = Path(state_root).resolve()
+    with DriveLease(state_root):
+        # Never reconcile a different in-flight process: the lease is held
+        # before changing its database state.
+        store.reconcile(str(drive))
+        require_space(state_root, minimum_bytes=50 * 1024**3 if category in ('movie', 'tv')
+                      else 2 * 1024**3)
+        tools = (('ffprobe', 'fuser', 'sudo', 'ldd') if category in ('movie', 'tv') else
+                 ('ffprobe', 'flac', 'cd-discid', 'cdparanoia', 'fuser', 'sudo'))
+        missing = [tool for tool in tools if not shutil.which(tool)]
+        if missing:
+            raise QualificationError('required runtime tools unavailable: ' + ', '.join(missing))
+        photo = checked_snapshot(state_root, snapshot) if snapshot else None
+        if photo and (not ollama or len(models) != 2 or models[0] == models[1]):
+            raise QualificationError('two distinct local vision models required for photo')
+        qualified = qualify(drive, generic)
+        if qualified['drive'] != str(drive) or qualified['generic'] != str(generic):
+            raise QualificationError('qualified device identity changed')
+        if category in ('movie', 'tv'):
+            if not Path(makemkv).is_file() or not os.access(makemkv, os.X_OK):
+                raise QualificationError('private MakeMKV executable unavailable')
+            libs = Path(makemkv).resolve().parent.parent / 'lib'
+            if not libs.is_dir():
+                raise QualificationError('private MakeMKV runtime libraries unavailable')
+            env = {**os.environ, 'LD_LIBRARY_PATH': str(libs)}
+            linkage = subprocess.run(['ldd', str(makemkv)], env=env,
+                                     capture_output=True, text=True, timeout=15, check=False)
+            if linkage.returncode != 0 or 'not found' in linkage.stdout:
+                raise QualificationError('MakeMKV runtime linkage incomplete')
+            extractor = MakeMKV(str(makemkv), enabled=True, library_path=libs)
+            scan = state_root / 'scans' / os.urandom(16).hex()
+            _, inventory, _ = await extractor.scan(qualified['disc_index'], scan)
+            if not inventory:
+                raise QualificationError('MakeMKV found no source titles')
+        else:
+            extractor = AudioCD(str(drive), enabled=True)
+            scan = state_root / 'scans' / os.urandom(16).hex()
+            scan.mkdir(parents=True, exist_ok=False)
+            inventory = audio_inventory(await extractor.toc(scan))
+        # Recheck ownership after scanning; no other process may have taken the
+        # drive in between. A cooperating UARM runner remains under the lease.
+        qualify(drive, generic)
+        async def no_identity(_cycle):
+            return {}  # Never fabricate recognition from category alone.
+        async def local_identity(_cycle):
+            return await two_local(ollama, models, [photo])
+        return await run_real(store, state_root, category, inventory, extractor,
+                              recognize or (local_identity if photo else no_identity),
+                              drive=str(drive), disc_index=qualified['disc_index'],
+                              scan_reference=str(scan), snapshot_reference=str(photo) if photo else None,
+                              # A snapshot is not yet proven to match the scanned
+                              # disc cycle. Detain rather than auto-publish.
+                              publish_root=None)
+
+
+def main():
+    parser = argparse.ArgumentParser(description='UARM opt-in host-side detained rip')
+    parser.add_argument('--state', required=True)
+    parser.add_argument('--drive', required=True)
+    parser.add_argument('--generic', required=True)
+    parser.add_argument('--category', required=True, choices=('movie', 'tv', 'music', 'audiobook'))
+    parser.add_argument('--makemkv', default='')
+    parser.add_argument('--snapshot', help='basename of fresh photo under state/snapshots')
+    parser.add_argument('--enable-hardware', action='store_true')
+    args = parser.parse_args()
+    if not args.enable_hardware or os.environ.get('UARM_HARDWARE_ENABLED') != '1':
+        parser.error('hardware disabled: both --enable-hardware and UARM_HARDWARE_ENABLED=1 required')
+    state = Path(args.state).resolve()
+    with Store(state / 'uarm.db') as store:
+        cycle, plan = asyncio.run(rip_once(store, state, category=args.category,
+                                           drive=args.drive, generic=args.generic,
+                                           makemkv=args.makemkv, snapshot=args.snapshot,
+                                           ollama=os.environ.get('UARM_OLLAMA_URL'),
+                                           models=(os.environ.get('UARM_VISION_MODEL_1'),
+                                                   os.environ.get('UARM_VISION_MODEL_2'))))
+    print(json.dumps({'cycle': cycle, 'state': 'review',
+                      'selected': list(plan.selected) if plan else 'physical TOC tracks'}))
+
+
+if __name__ == '__main__':
+    main()

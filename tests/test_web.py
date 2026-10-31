@@ -1,5 +1,8 @@
+import asyncio
 import base64
+import hashlib
 import json
+import os
 import tempfile
 import threading
 import time
@@ -7,9 +10,11 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from unittest.mock import patch
 
 from uarm.web import App
 from uarm.store import Store
+from uarm.hardware import DriveLease
 
 STATE = Path(__file__).resolve().parents[1] / 'state'
 STATE.mkdir(exist_ok=True)
@@ -56,7 +61,9 @@ class WebTests(unittest.TestCase):
         self.assertIn('DETAINED_', job['sources'][0]['path'])
         assignment = {'cycle': cycle, 'source_id': 0, 'category': 'movie',
                       'facts': {'title': 'Manual Film', 'source_id': 0}}
-        self.assertIn('Manual Film.mkv', self.post('/api/preview', assignment)['filename'])
+        preview = self.post('/api/preview', assignment)
+        self.assertIn('Manual Film.mkv', preview['filename'])
+        assignment['preview_token'] = preview['preview_token']
         self.assertIn('released-simulated', self.post('/api/release', assignment)['filename'])
         self.assertEqual(self.get('/api/cycles/' + cycle)['sources'][0]['state'], 'released')
 
@@ -68,6 +75,150 @@ class WebTests(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as err:
             self.get('/api/cycles/../not-a-cycle')
         self.assertIn(err.exception.code, (400, 404))
+        err.exception.close()
+
+    def test_hardware_endpoint_disabled_by_default(self):
+        self.assertFalse(self.get('/api/status')['hardware_armed'])
+        with self.assertRaises(urllib.error.HTTPError) as err:
+            self.post('/api/physical/start', {'category': 'movie'})
+        self.assertEqual(err.exception.code, 403)
+        err.exception.close()
+
+    def test_real_manual_release_requires_current_preview_and_verified_bytes(self):
+        with Store(Path(self.tmp.name) / 'uarm.db') as store:
+            scan = Path(self.tmp.name) / 'scans' / 'fixture'
+            scan.mkdir(parents=True)
+            (scan / 'scan.txt').write_text('fixture only')
+            cycle = store.create('/dev/sr0', 'movie',
+                                 {'simulated': False, 'scan_reference': str(scan)})
+            path = Path(self.tmp.name) / 'detention' / cycle / 'source-2' / f'DETAINED_{cycle}_source2.mkv'
+            path.parent.mkdir(parents=True)
+            content = b'not physical media; fixture only'
+            path.write_bytes(content)
+            store.reserve(cycle, 2, path)
+            store.source_state(cycle, 2, 'complete', {'verified': True, 'process_exit': 0,
+                'bytes': len(content), 'duration': 7200, 'streams': [{'codec_type':'video'}],
+                'sha256': hashlib.sha256(content).hexdigest()})
+            store.state(cycle, 'review')
+        body = {'cycle': cycle, 'source_id': 2, 'category': 'movie',
+                'facts': {'title': 'Fixture', 'source_id': 2}}
+        with self.assertRaises(urllib.error.HTTPError) as err:
+            self.post('/api/release', body)
+        self.assertEqual(err.exception.code, 400)
+        err.exception.close()
+        token = self.post('/api/preview', body)['preview_token']
+        body['preview_token'] = token
+        modified = {**body, 'facts': {'title': 'Changed', 'source_id': 2}}
+        with self.assertRaises(urllib.error.HTTPError) as err:
+            self.post('/api/release', modified)
+        self.assertEqual(err.exception.code, 400)
+        err.exception.close()
+        path.write_bytes(content + b'changed')
+        with self.assertRaises(urllib.error.HTTPError) as err:
+            self.post('/api/release', body)
+        self.assertEqual(err.exception.code, 400)
+        err.exception.close()
+        path.write_bytes(content)
+        self.assertIn('released/movies/Fixture/Fixture.mkv',
+                      self.post('/api/release', body)['filename'])
+
+    def test_explicitly_armed_endpoint_uses_configured_device_not_http_path(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+        settings = {'UARM_HARDWARE_ENABLED':'1', 'UARM_DRIVE':'/dev/sr0',
+                    'UARM_GENERIC':'/dev/sg0', 'UARM_MAKEMKV_PATH':'/private/makemkvcon'}
+        with patch.dict(os.environ, settings):
+            self.server = App(('127.0.0.1', 0), self.tmp.name)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.base = f'http://127.0.0.1:{self.server.server_port}'
+        args = []
+        async def fake_rip(store, root, **kw):
+            args.append(kw)
+        with patch('uarm.hardware.rip_once', fake_rip):
+            self.assertTrue(self.get('/api/status')['hardware_armed'])
+            with self.assertRaises(urllib.error.HTTPError) as err:
+                self.post('/api/physical/start', {'category':'music', 'drive':'/dev/sr9'})
+            self.assertEqual(err.exception.code, 400)
+            err.exception.close()
+            self.post('/api/physical/start', {'category':'music'})
+            for _ in range(30):
+                if args and not self.get('/api/status')['physical_active']:
+                    break
+                time.sleep(.01)
+        self.assertEqual(args[0]['drive'], '/dev/sr0')
+        self.assertEqual(args[0]['category'], 'music')
+
+    def test_physical_cancel_cancels_worker_without_device_access(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+        settings = {'UARM_HARDWARE_ENABLED': '1', 'UARM_DRIVE': '/dev/sr0',
+                    'UARM_GENERIC': '/dev/sg0'}
+        with patch.dict(os.environ, settings):
+            self.server = App(('127.0.0.1', 0), self.tmp.name)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.base = f'http://127.0.0.1:{self.server.server_port}'
+        started = threading.Event()
+        cancelled = threading.Event()
+        async def fake_rip(*args, **kwargs):
+            started.set()
+            try:
+                await asyncio.sleep(60)
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+        with patch('uarm.hardware.rip_once', fake_rip):
+            self.post('/api/physical/start', {'category':'music'})
+            self.assertTrue(started.wait(timeout=3))
+            self.post('/api/physical/cancel', {})
+            self.assertTrue(cancelled.wait(timeout=3))
+        self.server.hardware_thread.join(timeout=3)
+        self.assertFalse(self.get('/api/status')['physical_active'])
+        self.assertEqual(self.get('/api/status')['physical_error'], 'cancelled')
+
+    def test_armed_photo_preview_and_start_require_same_server_capture(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+        settings = {'UARM_HARDWARE_ENABLED': '1', 'UARM_DRIVE': '/dev/sr0',
+                    'UARM_GENERIC': '/dev/sg0', 'UARM_CAMERA': '/dev/video0'}
+        with patch.dict(os.environ, settings):
+            self.server = App(('127.0.0.1', 0), self.tmp.name)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.base = f'http://127.0.0.1:{self.server.server_port}'
+        photo = Path(self.tmp.name) / 'snapshots' / ('disc-' + 'c' * 32 + '.jpg')
+        photo.parent.mkdir()
+        photo.write_bytes(b'\xff\xd8' + b'x' * 500 + b'\xff\xd9')
+        with self.assertRaises(urllib.error.HTTPError) as err:
+            self.post('/api/physical/start', {'category': 'movie', 'snapshot': photo.name})
+        self.assertEqual(err.exception.code, 400)
+        err.exception.close()
+        with self.assertRaises(urllib.error.HTTPError) as err:
+            self.post('/api/physical/photo', {'device': '/dev/video1'})
+        self.assertEqual(err.exception.code, 403)
+        err.exception.close()
+        async def fake_capture(root, camera):
+            self.assertEqual(camera, '/dev/video0')
+            return photo
+        seen = []
+        async def fake_rip(store, root, **kwargs):
+            seen.append(kwargs)
+        with patch('uarm.hardware.capture_snapshot', fake_capture), \
+             patch('uarm.hardware.rip_once', fake_rip):
+            reply = self.post('/api/physical/photo', {})
+            self.assertEqual(reply['snapshot'], photo.name)
+            with urllib.request.urlopen(self.base + reply['url']) as response:
+                self.assertEqual(response.read(), photo.read_bytes())
+            self.post('/api/physical/start', {'category':'movie', 'snapshot': photo.name})
+            self.server.hardware_thread.join(timeout=3)
+        self.assertEqual(seen[0]['snapshot'], photo.name)
+        with self.assertRaises(urllib.error.HTTPError) as err:
+            self.post('/api/physical/start', {'category': 'movie', 'snapshot': photo.name})
+        self.assertEqual(err.exception.code, 400)
         err.exception.close()
 
     def test_restart_reconciles_before_accepting_new_cycle(self):
@@ -83,6 +234,25 @@ class WebTests(unittest.TestCase):
         self.base = f'http://127.0.0.1:{self.server.server_port}'
         self.assertEqual(self.get('/api/cycles/' + cycle)['state'], 'interrupted')
         self.post('/api/simulate', {'category': 'movie'})
+
+    def test_restart_never_marks_active_hardware_job_interrupted(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+        with Store(Path(self.tmp.name) / 'uarm.db') as store:
+            cycle = store.create('/dev/sr0', 'movie')
+            store.state(cycle, 'extracting')
+        with DriveLease(self.tmp.name):
+            with self.assertRaises(RuntimeError):
+                App(('127.0.0.1', 0), self.tmp.name)
+            with Store(Path(self.tmp.name) / 'uarm.db') as store:
+                self.assertEqual(store.cycle(cycle)['state'], 'extracting')
+        self.server = App(('127.0.0.1', 0), self.tmp.name)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.base = f'http://127.0.0.1:{self.server.server_port}'
+        with Store(Path(self.tmp.name) / 'uarm.db') as store:
+            self.assertEqual(store.cycle(cycle)['state'], 'interrupted')
 
     def test_lan_requires_password_for_pages_static_and_api(self):
         self.server.shutdown()

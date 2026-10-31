@@ -3,9 +3,12 @@ import asyncio
 import base64
 import binascii
 import fcntl
+import hashlib
+import hmac
 import json
 import os
 import secrets
+import signal
 import stat
 import threading
 import time
@@ -33,13 +36,38 @@ class App(ThreadingHTTPServer):
         except OSError:
             self._lock_file.close()
             raise RuntimeError('another UARM server owns this state')
-        with Store(self.state_root / 'uarm.db') as store:
-            store.reconcile()
+        try:
+            hardware_fd = os.open(self.state_root / '.hardware.lock',
+                                  os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+            try:
+                try:
+                    fcntl.flock(hardware_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError as exc:
+                    raise RuntimeError('hardware job active; cannot reconcile state') from exc
+                with Store(self.state_root / 'uarm.db') as store:
+                    store.reconcile()
+            finally:
+                os.close(hardware_fd)
+        except BaseException:
+            self._lock_file.close()
+            raise
         self.active = set()
         self.lock = threading.Lock()
+        self.hardware_enabled = os.environ.get('UARM_HARDWARE_ENABLED') == '1'
+        self.hardware_drive = os.environ.get('UARM_DRIVE', '')
+        self.hardware_generic = os.environ.get('UARM_GENERIC', '')
+        self.hardware_makemkv = os.environ.get('UARM_MAKEMKV_PATH', '')
+        self.hardware_camera = os.environ.get('UARM_CAMERA', '')
+        self.captured_snapshots = set()
+        self.hardware_task = None
+        self.hardware_loop = None
+        self.hardware_thread = None
+        self.hardware_cancel_requested = False
+        self.hardware_error = None
         self._model_checked = 0
         self._model_status = 'not configured'
         self.password = None
+        self.preview_key = secrets.token_bytes(32)
         if address[0] != '127.0.0.1':
             password_file = self.state_root / '.web-password'
             try:
@@ -73,10 +101,63 @@ class App(ThreadingHTTPServer):
                 self._model_checked = time.monotonic()
             return self._model_status
 
+    def preview_token(self, cycle, source, category, facts, evidence):
+        payload = json.dumps([cycle, source, category, facts, evidence],
+                             sort_keys=True, separators=(',', ':')).encode()
+        return hmac.new(self.preview_key, payload, hashlib.sha256).hexdigest()
+
     def server_close(self):
+        with self.lock:
+            self.hardware_cancel_requested = True
+            task, loop = self.hardware_task, self.hardware_loop
+        if task and loop and loop.is_running():
+            loop.call_soon_threadsafe(task.cancel)
+        if self.hardware_thread and self.hardware_thread is not threading.current_thread():
+            self.hardware_thread.join(timeout=20)
+            if self.hardware_thread.is_alive():
+                raise RuntimeError('hardware worker still active; refusing to release server state')
         super().server_close()
         fcntl.flock(self._lock_file.fileno(), fcntl.LOCK_UN)
         self._lock_file.close()
+
+    def start_physical(self, category, snapshot=None):
+        from .hardware import rip_once
+        from .hardware import QualificationError
+
+        def run():
+            async def execute():
+                loop = asyncio.get_running_loop()
+                task = asyncio.create_task(rip_once(store, self.state_root,
+                    category=category, drive=self.hardware_drive, generic=self.hardware_generic,
+                    makemkv=self.hardware_makemkv, snapshot=snapshot,
+                    ollama=os.environ.get('UARM_OLLAMA_URL'),
+                    models=(os.environ.get('UARM_VISION_MODEL_1'),
+                            os.environ.get('UARM_VISION_MODEL_2'))))
+                with self.lock:
+                    self.hardware_task, self.hardware_loop = task, loop
+                    if self.hardware_cancel_requested:
+                        task.cancel()
+                await task
+
+            store = None
+            try:
+                store = Store(self.state_root / 'uarm.db')
+                asyncio.run(execute())
+            except BaseException as exc:
+                # Do not print device paths or upstream tool transcripts to logs.
+                with self.lock:
+                    self.hardware_error = ('cancelled' if isinstance(exc, asyncio.CancelledError)
+                                           else str(exc)[:250] if isinstance(exc, QualificationError)
+                                           else type(exc).__name__)
+            finally:
+                if store is not None:
+                    store.close()
+                with self.lock:
+                    self.hardware_task = self.hardware_loop = None
+                    self.hardware_cancel_requested = False
+                    self.active.discard('physical')
+        self.hardware_thread = threading.Thread(target=run, name='uarm-physical', daemon=False)
+        self.hardware_thread.start()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -138,14 +219,41 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(data)
             return
+        if route.path.startswith('/api/snapshots/'):
+            import re
+            name = route.path.removeprefix('/api/snapshots/')
+            if not re.fullmatch(r'disc-[0-9a-f]{32}\.jpg', name):
+                self._send({'error': 'invalid snapshot'}, 400)
+                return
+            from .hardware import checked_snapshot, QualificationError
+            try:
+                path = checked_snapshot(self.server.state_root, name)
+            except (ValueError, OSError, QualificationError):
+                self._send({'error': 'snapshot unavailable'}, 404)
+                return
+            data = path.read_bytes()
+            self.send_response(200)
+            self.send_header('Content-Type', 'image/jpeg')
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if route.path == '/api/status':
             with self._store() as store:
                 rows = [dict(r) for r in store.db.execute(
                     "SELECT id,category,state,created_at FROM cycles ORDER BY created_at DESC,id DESC LIMIT 5")]
-            self._send({'mode': 'software-only', 'drive': 'DISABLED', 'camera': 'DISABLED',
-                        'makemkv': 'not connected', 'audio': 'not connected',
+            armed = self.server.hardware_enabled and bool(self.server.hardware_drive and self.server.hardware_generic)
+            self._send({'mode': 'hardware armed; not qualified' if armed else 'software-only',
+                        'hardware_armed': armed,
+                        'drive': self.server.hardware_drive if armed else 'DISABLED',
+                        'camera': self.server.hardware_camera if armed and self.server.hardware_camera else 'DISABLED',
+                        'makemkv': 'configured; unqualified' if armed else 'not connected',
+                        'audio': 'configured; unqualified' if armed else 'not connected',
                         'vision': self.server.model_status(), 'engram': 'not configured',
-                        'recent': rows, 'simulations_active': len(self.server.active)})
+                        'recent': rows, 'simulations_active': int('running' in self.server.active),
+                        'physical_active': 'physical' in self.server.active,
+                        'physical_error': self.server.hardware_error})
             return
         if route.path == '/api/history':
             args = parse_qs(route.query)
@@ -232,6 +340,64 @@ class Handler(BaseHTTPRequestHandler):
             threading.Thread(target=run, daemon=True).start()
             self._send({'started': True, 'simulation_only': True}, 202)
             return
+        if self.path == '/api/physical/start':
+            if not self.server.hardware_enabled or not self.server.hardware_drive or not self.server.hardware_generic:
+                self._send({'error': 'hardware disabled by configuration'}, 403)
+                return
+            if body.get('category') not in ('movie', 'tv', 'music', 'audiobook') or not set(body) <= {'category', 'snapshot'}:
+                self._send({'error': 'invalid category'}, 400)
+                return
+            snapshot = body.get('snapshot')
+            if snapshot is not None and not isinstance(snapshot, str):
+                self._send({'error': 'invalid snapshot'}, 400)
+                return
+            with self.server.lock:
+                if self.server.active:
+                    self._send({'error': 'another job is active'}, 409)
+                    return
+                if snapshot is not None and snapshot not in self.server.captured_snapshots:
+                    self._send({'error': 'capture a fresh photo on this server first'}, 400)
+                    return
+                if snapshot is not None:
+                    self.server.captured_snapshots.remove(snapshot)
+                self.server.hardware_error = None
+                self.server.hardware_cancel_requested = False
+                self.server.active.add('physical')
+            self.server.start_physical(body['category'], snapshot)
+            self._send({'started': True, 'physical': True}, 202)
+            return
+        if self.path == '/api/physical/photo':
+            if not self.server.hardware_enabled or not self.server.hardware_camera or body:
+                self._send({'error': 'camera capture unavailable'}, 403)
+                return
+            with self.server.lock:
+                if self.server.active:
+                    self._send({'error': 'another job is active'}, 409)
+                    return
+                self.server.active.add('capture')
+            try:
+                from .hardware import capture_snapshot
+                snapshot = asyncio.run(capture_snapshot(self.server.state_root, self.server.hardware_camera))
+                with self.server.lock:
+                    self.server.captured_snapshots.add(snapshot.name)
+                self._send({'snapshot': snapshot.name, 'url': '/api/snapshots/' + snapshot.name})
+            except (OSError, ValueError, PermissionError):
+                self._send({'error': 'camera capture unavailable or unqualified'}, 409)
+            finally:
+                with self.server.lock:
+                    self.server.active.discard('capture')
+            return
+        if self.path == '/api/physical/cancel':
+            with self.server.lock:
+                if 'physical' not in self.server.active:
+                    self._send({'error': 'no physical job active'}, 409)
+                    return
+                self.server.hardware_cancel_requested = True
+                task, loop = self.server.hardware_task, self.server.hardware_loop
+            if task and loop and loop.is_running():
+                loop.call_soon_threadsafe(task.cancel)
+            self._send({'cancellation_requested': True}, 202)
+            return
         if self.path == '/api/preview' or self.path == '/api/release':
             try:
                 cycle, source, facts = body['cycle'], body['source_id'], body['facts']
@@ -243,16 +409,26 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError('cycle not found')
                     category = body.get('category', row['category'])
                     name = str(destination(category, facts, source))
+                    current = store.source(cycle, source)
+                    if current is None or current['state'] != 'complete':
+                        raise ValueError('source is not technically complete')
+                    if row['state'] not in ('review', 'done'):
+                        raise ValueError('cycle is not ready for review')
+                    token = self.server.preview_token(cycle, source, category, facts,
+                                                      [current['path'], current['state'], current['evidence']])
                     if self.path == '/api/release':
-                        if not json.loads(row['evidence']).get('simulated'):
-                            raise ValueError('real release unavailable until real verifier is connected')
+                        if not isinstance(body.get('preview_token'), str) or not hmac.compare_digest(
+                                body['preview_token'], token):
+                            raise ValueError('preview current filename before deliberate release')
+                        simulation = bool(json.loads(row['evidence']).get('simulated'))
                         target = release(store, cycle, source,
-                                         self.server.state_root / 'released-simulated',
-                                         category, facts, simulation=True)
+                                         self.server.state_root / ('released-simulated' if simulation else 'released'),
+                                         category, facts, simulation=simulation)
                         store.record(cycle, 'manual_release_' + str(source),
-                                     {'category': category, 'facts': facts, 'path': str(target)})
+                                      {'category': category, 'facts': facts, 'path': str(target)})
                         name = str(target)
-                self._send({'filename': name, 'simulation_only': True})
+                self._send({'filename': name, 'preview_token': token if self.path == '/api/preview' else None,
+                            'simulation_only': bool(json.loads(row['evidence']).get('simulated'))})
             except (KeyError, ValueError, OSError) as exc:
                 self._send({'error': str(exc)}, 400)
             return
@@ -270,6 +446,11 @@ def main():
     parser.add_argument('--host', default='127.0.0.1')
     args = parser.parse_args()
     with App((args.host, args.port), args.state) as server:
+        def stop(_signal, _frame):
+            # shutdown() must run off the serve_forever() thread.
+            threading.Thread(target=server.shutdown, daemon=True).start()
+        signal.signal(signal.SIGTERM, stop)
+        signal.signal(signal.SIGINT, stop)
         print(f'UARM software-only UI http://{args.host}:{server.server_port}', flush=True)
         server.serve_forever()
 
