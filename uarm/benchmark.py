@@ -132,18 +132,19 @@ def history(state):
                 status = json.loads(cleaned.read_text()) if cleaned.is_file() else {'state': 'pending'}
                 if data.get('run_id') != folder.name:
                     continue
+                from .benchmark_summary import summarize
                 rows.append({'run_id': folder.name, 'started_at': data['started_at'],
                     'category': data['category'], 'drive': data['drive'],
                     'classification': [r.get('classification') if isinstance(r, dict) else None
                                        for r in data.get('results', [])],
                     'total_bytes': sum(f['bytes'] for f in data.get('manifest', [])),
-                    'cleanup': status})
+                     'cleanup': status, 'summary': summarize(data, status)})
             except (OSError, ValueError, KeyError, TypeError):
                 rows.append({'run_id': folder.name, 'state': 'report unreadable; inspect retained run'})
         else:
             rows.append({'run_id': folder.name, 'state': 'incomplete; inspect retained run',
                          'error_recorded': (folder / 'error.json').is_file()})
-    return rows
+    return sorted(rows, key=lambda row: (row.get('started_at', 0), row['run_id']))
 
 
 def reconcile_runs(state):

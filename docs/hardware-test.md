@@ -1,5 +1,25 @@
 # Supervised hardware test and persistent benchmark procedure
 
+## Operator confirmation and current qualification (2026-11-01)
+
+The operator physically confirmed READY FOR DISC, insertion of a real disc,
+webcam capture, **automatic tray closure after capture**, and transition to
+waiting for disc-ready status. Automatic tray-close qualification: **PASSED
+(operator-confirmed)**. This observation does not qualify automatic tray open:
+**physical tray-open qualification remains pending**. A software record of an
+eject/open command is not proof of the physical tray position. Benchmark mode
+remains enabled until the operator explicitly disables it. Preserve the current
+and historical run evidence; do not restart a live extraction to update code.
+
+Additional original ARM reference documents, including Voyager drafts and
+other TNG seasons, are discoverable under the sibling `ARM-ripper-vision`
+project. `scripts/discover-local-masterlists.py` copies valid public local
+reference documents additively, preserving original bytes and reporting
+duplicates, skipped summaries, source paths and missing scan-backed evidence
+in ignored `state/benchmark/masterlist-discovery.json`. The previously pinned
+Recognition Helper documents retain their trusted status; other historical
+documents and legacy approval flags are descriptive until separately verified.
+
 ## November 2026 physical retry and current limits
 
 The historical preflight statements below predate the physical retry. Run

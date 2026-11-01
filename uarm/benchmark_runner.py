@@ -197,8 +197,12 @@ async def run_forever(mode, *, makemkv, makemkv_settings, ollama, models, engram
             category=category, makemkv=makemkv, makemkv_settings=makemkv_settings,
             ollama=ollama, models=models, recognize=recorded, confirm_photo_disc=supervised,
             masterlist=references, config=config)
+        from .benchmark_summary import summarize
+        summary = summarize(report, cleaned)
+        print(json.dumps({'benchmark_completed': summary}), flush=True)
         return {'run_id': report['run_id'], 'classification':
-                [r['classification'] for r in report['results']], 'cleanup': cleaned}
+                [r['classification'] for r in report['results']], 'cleanup': cleaned,
+                'summary': summary}
 
     monitor = BenchmarkMonitor(LinuxTrayReader(drive), take_photo, process,
                                 samples=samples, interval=poll_seconds, sample=sample_camera,

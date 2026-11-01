@@ -308,6 +308,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(data)
             return
         if route.path == '/api/status':
+            import re
             from .benchmark import BenchmarkMode, history
             benchmark_state = self.server.config.path('benchmark_state_root')
             mode = BenchmarkMode(benchmark_state)
@@ -326,18 +327,45 @@ class Handler(BaseHTTPRequestHandler):
                 except (OSError, ValueError):
                     tray_status[label] = {'state': 'unreadable'}
             preview_recent = self._benchmark_preview() is not None
+            marker = mode.root / 'benchmark-mode.json'
+            try:
+                approved = json.loads(marker.read_text()) if benchmark_on and marker.is_file() and not marker.is_symlink() else {}
+            except (OSError, ValueError):
+                approved = {}
+            host_state = monitor_status.get('state', 'not running')
+            last_run = monitor_status.get('run_id', '')
+            if isinstance(last_run, str) and re.fullmatch('[0-9a-f]{32}', last_run):
+                insertion = benchmark_state / 'insertions' / (last_run + '.json')
+                try:
+                    if insertion.is_file() and not insertion.is_symlink():
+                        photo = json.loads(insertion.read_text()).get('photo')
+                    else:
+                        photo = None
+                except (OSError, ValueError):
+                    photo = None
+            else:
+                photo = None
+            host = {'state': host_state, 'last_reported_at': monitor_status.get('at'),
+                    'drive': approved.get('drive'), 'camera': approved.get('camera'),
+                    'drive_availability': 'not independently measured by Web',
+                    'camera_status': ('photo retained for reported run' if photo or monitor_status.get('photo') else
+                                      'no current capture reported; availability unmeasured'),
+                    'makemkv': 'host-run evidence only; Web cannot test MakeMKV',
+                    'engram': ('configured; live availability unmeasured by Web' if self.server.config.engram_enabled
+                               else 'disabled in Web configuration')}
             with self._store() as store:
                 rows = [dict(r) for r in store.db.execute(
                     "SELECT id,category,state,created_at FROM cycles ORDER BY created_at DESC,id DESC LIMIT 5")]
             armed = self.server.hardware_enabled and bool(self.server.hardware_drive and self.server.hardware_generic)
-            self._send({'mode': 'hardware armed; not qualified' if armed else 'software-only',
-                        'hardware_armed': armed,
-                        'drive': self.server.hardware_drive if armed else 'DISABLED',
-                        'camera': self.server.hardware_camera if armed and self.server.hardware_camera else 'DISABLED',
-                        'makemkv': 'configured; unqualified' if armed else 'not connected',
-                        'audio': 'configured; unqualified' if armed else 'not connected',
+            self._send({'mode': 'Web device access isolated; host benchmark ' + ('enabled' if benchmark_on else 'disabled'),
+                         'hardware_armed': armed,
+                         'host_supervisor': host,
+                         'drive': host['drive'] or 'no approved host drive reported',
+                         'camera': host['camera_status'] if host['camera'] else 'no approved host camera reported',
+                         'makemkv': host['makemkv'],
+                         'audio': 'host audio extraction not measured by Web',
                          'vision': self.server.model_status(),
-                         'engram': 'configured; privacy checked per import' if self.server.config.engram_enabled else 'disabled',
+                         'engram': host['engram'],
                          'benchmark_enabled': benchmark_on,
                          'benchmark_runs': len(history(benchmark_state)),
                          'benchmark_monitor': monitor_status.get('state', 'not running'),

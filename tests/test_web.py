@@ -134,6 +134,12 @@ class WebTests(unittest.TestCase):
         self.server.config.values['UARM_CAMERA'] = '/dev/video0'
         self.assertTrue(self.post('/api/benchmark/mode', {'enabled': True})['enabled'])
         self.assertTrue(BenchmarkMode(root).enabled())
+        status = self.get('/api/status')
+        self.assertEqual(status['host_supervisor']['drive'], '/dev/sr0')
+        self.assertEqual(status['drive'], '/dev/sr0')
+        self.assertIn('isolated', status['mode'])
+        self.assertEqual(status['host_supervisor']['drive_availability'],
+                         'not independently measured by Web')
         durable_json(root / 'monitor-status.json', {'state': 'auto_continuing'})
         with self.assertRaises(urllib.error.HTTPError) as error:
             self.post('/api/benchmark/mode', {'enabled': False})
@@ -233,7 +239,12 @@ class WebTests(unittest.TestCase):
             self.assertIn(b'Universal Autonomous Ripping Machine', html)
             self.assertIn(b'id="camera-tile"', html)
             self.assertIn(b'id="benchmark-live-preview"', html)
-        self.assertEqual(self.get('/api/status')['drive'], 'DISABLED')
+        self.assertEqual(self.get('/api/status')['drive'], 'no approved host drive reported')
+        self.assertEqual(self.get('/api/status')['host_supervisor']['drive_availability'],
+                         'not independently measured by Web')
+        self.assertIn(b'type="checkbox" id="benchmark-toggle"', html)
+        self.assertNotIn(b'SOFTWARE-ONLY DEVELOPMENT', html)
+        self.assertEqual(html.count(b'id="benchmark-toggle"'), 1)
         self.post('/api/simulate', {'category': 'movie'})
         for _ in range(40):
             rows = self.get('/api/history?limit=2')['items']
@@ -523,7 +534,7 @@ class WebTests(unittest.TestCase):
         token = base64.b64encode(('uarm:' + password_file.read_text().strip()).encode()).decode()
         request = urllib.request.Request(self.base + '/api/status', headers={'Authorization': 'Basic ' + token})
         with opener.open(request) as response:
-            self.assertEqual(json.load(response)['drive'], 'DISABLED')
+            self.assertEqual(json.load(response)['drive'], 'no approved host drive reported')
         request = urllib.request.Request(self.base + '/api/status', headers={
             'Authorization': 'Basic ' + token, 'Host': 'attacker.example'})
         with self.assertRaises(urllib.error.HTTPError) as error:

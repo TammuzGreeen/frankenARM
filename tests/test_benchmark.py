@@ -6,6 +6,7 @@ from pathlib import Path
 
 from uarm.benchmark import BenchmarkMode, cleanup, durable_json, history, manifest, reconcile_runs, run_benchmark
 from uarm.store import Store
+from uarm.benchmark_summary import summarize
 
 STATE = Path(__file__).resolve().parents[1] / 'state'
 STATE.mkdir(exist_ok=True)
@@ -131,3 +132,20 @@ class BenchmarkTests(unittest.TestCase):
         durable_json(run / 'cleanup.json', {'state': 'pending'})
         self.assertEqual(reconcile_runs(mode.root), [run_id])
         self.assertTrue(self.path.exists())
+
+    def test_summary_exposes_ambiguous_run_without_claiming_a_rip(self):
+        report = {'run_id': 'a' * 32, 'cycle': 'b' * 32, 'category': 'movie',
+                  'evidence': {'snapshot_reference': '/state/snapshots/disc.jpg',
+                               'recognition': [{'model': 'one', 'fields': {'series': 'Voyager'}},
+                                               {'model': 'two', 'error': 'invalid episodes'}],
+                               'source_plan': {'source_inventory': [{'source_id': i} for i in range(4)],
+                                               'selected': [], 'deferred': [0, 1, 2, 3],
+                                               'reason': 'ambiguous source structure'},
+                               'tray_open': {'action': 'open'}},
+                  'sources': [], 'manifest': [], 'results': []}
+        summary = summarize(report, {'removed': [], 'residual': [], 'blocked': ['no verified output']})
+        self.assertEqual(summary['detected_sources'], 4)
+        self.assertEqual(summary['extracted_sources'], 0)
+        self.assertEqual(summary['vision'][1]['error'], 'invalid episodes')
+        self.assertIn('not yet qualified', summary['tray_open'])
+        self.assertEqual(summary['detention_reason'], 'ambiguous source structure')

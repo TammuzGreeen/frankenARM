@@ -32,7 +32,12 @@ async function refresh() {
     for (const id of ['mode', 'drive', 'camera', 'makemkv', 'audio', 'vision', 'engram']) $(id).textContent = status[id];
     $('benchmark-mode').textContent = status.benchmark_enabled ? 'enabled' : 'disabled';
     benchmarkEnabled = status.benchmark_enabled;
-    $('benchmark-toggle').textContent = benchmarkEnabled ? 'Disable benchmark mode' : 'Enable benchmark mode';
+    $('benchmark-toggle').checked = benchmarkEnabled;
+    $('benchmark-toggle').disabled = ['recognizing', 'awaiting_operator', 'auto_continuing',
+      'disc_detected_settling', 'disc_photo_captured', 'tray_closing'].includes(status.benchmark_monitor);
+    $('web-hardware').textContent = 'isolated; no directly mounted drive or camera';
+    $('supervisor').textContent = `${status.host_supervisor.state} (last report: ${status.host_supervisor.last_reported_at ? new Date(status.host_supervisor.last_reported_at * 1000).toLocaleString() : 'unknown'})`;
+    $('physical-benchmark').textContent = status.benchmark_enabled ? status.host_supervisor.state.replaceAll('_', ' ') : 'disabled';
     $('benchmark-count').textContent = status.benchmark_runs;
     $('benchmark-monitor').textContent = status.benchmark_monitor;
     $('benchmark-error').textContent = status.benchmark_error || '';
@@ -77,6 +82,18 @@ async function refresh() {
     }
     const benchmarks = await api('/api/benchmark/history');
     $('benchmark-history').replaceChildren();
+    const latest = benchmarks.items.at(-1);
+    if (latest?.summary) {
+      const s = latest.summary;
+      const panel = element('div', '', $('benchmark-history')); panel.className = 'source';
+      element('h3', `Latest completed run ${s.run_id} · ${s.media_type} (${s.physical_format})`, panel);
+      element('p', `Sources detected ${s.detected_sources}, selected ${s.selected_sources}, verified ${s.extracted_sources}; deferred ${JSON.stringify(s.deferred_sources)}`, panel);
+      element('p', `Vision: ${s.vision.map(o => `${o.model}: ${JSON.stringify(o.fields || o.error)}`).join(' · ')} · trusted references: ${JSON.stringify(s.trusted_masterlists)}`, panel);
+      element('p', `Engram: ${JSON.stringify(s.engram)} · publication: ${JSON.stringify(s.policy)} · detention: ${JSON.stringify(s.detention_reason)}`, panel);
+      element('p', `Extracted bytes: ${JSON.stringify(s.file_sizes)} · extraction seconds: ${s.extraction_seconds} · verification: ${JSON.stringify(s.verification)}`, panel);
+      element('p', `Camera: ${s.camera} · close: ${s.tray_close} · open: ${s.tray_open} · problems: ${JSON.stringify(s.device_errors)}`, panel);
+      element('p', `Deleted: ${s.cleanup.removed.length} · residual: ${s.cleanup.residual.length + s.cleanup.organized_residuals.length} · blocked: ${JSON.stringify(s.cleanup.blocked)}`, panel);
+    }
     for (const run of benchmarks.items.slice(-10).reverse()) {
       const button = element('button', `${run.run_id.slice(0, 10)} · ${run.category || 'incomplete'} · ${(run.classification || []).join(', ') || run.state || 'pending'} · cleanup: ${run.cleanup?.blocked?.length ? 'blocked' : run.cleanup?.state || 'recorded'}`, $('benchmark-history'));
       button.type = 'button';
@@ -85,6 +102,7 @@ async function refresh() {
           const result = await api(`/api/benchmark/runs/${run.run_id}`);
           const panel = $('detail'); panel.replaceChildren();
           element('h2', `Benchmark ${run.run_id}`, panel);
+          if (run.summary) element('pre', JSON.stringify(run.summary, null, 2), panel);
           for (const source of result.report.results || []) {
             element('p', `Source ${source?.source_id ?? '?'}: ${source?.classification || 'unresolved'} · ${source?.blockers?.join('; ') || 'no policy blockers'}`, panel);
             element('p', `Vision 1: ${JSON.stringify(source?.vision_model_1?.fields || source?.vision_model_1?.error || 'missing')} · Vision 2: ${JSON.stringify(source?.vision_model_2?.fields || source?.vision_model_2?.error || 'missing')}`, panel);
@@ -94,7 +112,7 @@ async function refresh() {
         } catch (error) { notice(error.message, true); }
       });
     }
-    $('activity').textContent = status.simulations_active ? 'Synthetic cycle running…' : 'Idle';
+    $('activity').textContent = status.simulations_active ? 'Synthetic cycle running…' : 'No simulation running';
     $('physical-controls').hidden = !status.hardware_armed;
     $('physical-start').disabled = !!status.physical_active;
     $('physical-cancel').disabled = !status.physical_active;
@@ -285,14 +303,16 @@ $('masterlist-import').addEventListener('click', async () => {
     notice(`Imported ${result.file}: ${result.publication_status}`); masterlists();
   } catch (error) {notice(error.message, true);}
 });
-$('benchmark-toggle').addEventListener('click', async () => {
-  const enabled = !benchmarkEnabled;
-  if (!confirm(`${enabled ? 'Enable' : 'Disable'} persistent benchmark mode? This does not start or stop the host supervisor.`)) return;
+$('benchmark-toggle').addEventListener('change', async () => {
+  const enabled = $('benchmark-toggle').checked;
+  if (!confirm(`${enabled ? 'Enable' : 'Disable'} persistent benchmark mode? This does not start or stop the host supervisor.`)) {
+    $('benchmark-toggle').checked = benchmarkEnabled; return;
+  }
   try {
     const result = await api('/api/benchmark/mode', {method:'POST', headers:{'Content-Type':'application/json'},
       body:JSON.stringify({enabled})});
     notice(`Benchmark mode ${result.enabled ? 'enabled' : 'disabled'}. ${result.monitor}`); refresh();
-  } catch (error) {notice(error.message, true);}
+  } catch (error) {$('benchmark-toggle').checked = benchmarkEnabled; notice(error.message, true); refresh();}
 });
 for (const action of ['open','close']) $('benchmark-tray-' + action).addEventListener('click', async () => {
   if (!confirm(`Request ${action} on the designated UARM tray? The host supervisor will recheck ownership and readiness.`)) return;
