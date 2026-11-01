@@ -60,6 +60,9 @@ class EngramClient:
                      'fingerprint_disclosure_accepted')
             if not isinstance(config, dict) or any(config.get(flag) is not False for flag in flags):
                 return {'status': 'unavailable', 'error': 'Engram privacy settings not verified disabled'}
+            category = store.cycle(cycle)['category']
+            if category not in ('movie', 'tv'):
+                return {'status': 'ineligible', 'error': 'Engram imports only detained movie/TV files'}
             stage.mkdir(parents=True, exist_ok=False)
             copy = stage / original.name
             digest = hashlib.sha256()
@@ -69,8 +72,11 @@ class EngramClient:
                     digest.update(block)
             if digest.hexdigest() != evidence['sha256'] or copy.stat().st_size != evidence.get('bytes'):
                 return {'status': 'unavailable', 'error': 'staged copy differs from verified original'}
+            # Classification is a scan-derived hint, not an independently
+            # identified title or episode. Do not feed a vision vote back as
+            # purportedly independent Engram evidence.
             started = self.request('POST', '/api/staging/import',
-                {'staging_path': '/staging/' + stage.name, 'content_type': 'unknown'})
+                {'staging_path': '/staging/' + stage.name, 'content_type': category})
             if started.get('status') != 'created' or type(started.get('job_id')) is not int:
                 return {'status': 'unavailable', 'import_response': started,
                         'error': 'Engram import did not create a job'}
@@ -82,7 +88,10 @@ class EngramClient:
                     titles = self.request('GET', f'/api/jobs/{job_id}/titles')
                     result = {'status': 'complete' if job['state'] == 'completed' else 'unresolved',
                               'job': job, 'titles': titles, 'job_id': job_id,
-                              'staged_copy': str(copy), 'sources': {}}
+                               'staged_copy': str(copy), 'sources': {},
+                               'tmdb_configured': config.get('tmdb_configured') is True,
+                               'staging_path': '/staging/' + stage.name,
+                               'staged_sha256': evidence['sha256']}
                     # Raw responses remain available for manual comparison. Do
                     # not infer source mapping from title order or a renamed path.
                     for title in titles if isinstance(titles, list) else []:
@@ -101,9 +110,10 @@ class EngramClient:
                                 'facts': {'series': job.get('tmdb_name'), 'season': season,
                                           'episode': number, 'source_id': source},
                                 'source_mapping_verified': True,
-                                'support': {'kind': 'subtitle-match' if title.get('match_source') == 'subtitle' else 'unverified',
-                                            'confidence': title.get('match_confidence'),
-                                            'independent': title.get('match_source') == 'subtitle'}}
+                                 'support': {'kind': 'subtitle-match' if title.get('match_source') == 'subtitle' else 'unverified',
+                                             'confidence': title.get('match_confidence'),
+                                             'independent': False,
+                                             'reason': 'Engram match provenance not proven independent of disc-derived subtitles'}}
                     return result
                 self.pause(self.poll_seconds)
             return {'status': 'unavailable', 'job_id': job_id, 'error': 'Engram result deadline exceeded'}
@@ -121,9 +131,14 @@ class EngramClient:
             return {'status': 'blocked', 'reason': 'no terminal Engram result'}
         job = result.get('job', {})
         expected = f'/staging/uarm-{cycle}-source-{source}'
-        if (job.get('state') not in ('completed', 'failed') or job.get('staging_path') != expected or
+        if (job.get('state') not in ('completed', 'failed') or
+                result.get('staging_path') != expected or
                 type(result.get('job_id')) is not int or
-                Path(result.get('staged_copy', '')).parent != self.staging / Path(expected).name):
+                Path(result.get('staged_copy', '')).parent != self.staging / Path(expected).name or
+                (job.get('staging_path') is not None and job['staging_path'] != expected) or
+                any(t.get('job_id') not in (None, result['job_id']) or
+                    t.get('organized_from') != expected + '/' + Path(result['staged_copy']).name
+                    for t in result.get('titles', []) if isinstance(t, dict))):
             return {'status': 'blocked', 'reason': 'Engram staging ownership not established'}
         try:
             response = self.request('DELETE', f'/api/staging/job/{result["job_id"]}')

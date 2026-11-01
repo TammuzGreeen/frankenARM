@@ -118,7 +118,8 @@ class BenchmarkTests(unittest.TestCase):
         listed = history(mode.root)
         self.assertEqual([entry['run_id'] for entry in listed], [report['run_id']])
         self.assertEqual(listed[0]['total_bytes'], len(b'fixture'))
-        self.assertEqual(reconcile_runs(mode.root), [])
+        self.assertEqual(reconcile_runs(mode.root), [report['run_id']])
+        self.assertTrue(outcome['blocked'])  # Fixture has no proven Engram copy cleanup.
 
     def test_crash_journal_is_reported_without_deleting_media(self):
         mode = BenchmarkMode(self.root / 'isolated')

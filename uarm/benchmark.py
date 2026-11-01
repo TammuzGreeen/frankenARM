@@ -109,22 +109,9 @@ def durable_json(path, value):
 
 
 def load_masterlists(folder):
-    """Only explicit, local JSON references; never traverse into legacy/ARM."""
-    folder = Path(folder)
-    if not folder.is_dir() or folder.is_symlink():
-        return []
-    files = sorted(folder.glob('*.json'))
-    if len(files) > 100:
-        raise ValueError('too many benchmark masterlists')
-    references = []
-    for path in files:
-        if path.is_symlink() or not path.is_file() or path.stat().st_size > 1024 * 1024:
-            raise ValueError('unsafe masterlist file')
-        data = json.loads(path.read_text())
-        if not isinstance(data, dict):
-            raise ValueError('masterlist must be an object')
-        references.append({'file': path.name, **data})
-    return references
+    """Load only local bounded references; legacy approval is never a release gate."""
+    from .masterlists import load
+    return load(folder)
 
 
 def history(state):
@@ -296,6 +283,17 @@ async def run_benchmark(state, *, camera, snapshot, rip, engram, run_id=None, **
     with verified.open('rb') as src, photo.open('xb') as dst:
         for block in iter(lambda: src.read(1024 * 1024), b''):
             dst.write(block)
+    full = verified.with_name(verified.stem + '-full.jpg')
+    full_copy = None
+    if full.is_file() and not full.is_symlink() and 500 <= full.stat().st_size <= 8 * 1024 * 1024:
+        with full.open('rb') as image:
+            if image.read(2) == b'\xff\xd8':
+                image.seek(-2, 2)
+                if image.read(2) == b'\xff\xd9':
+                    full_copy = photo.with_name(full.name)
+                    with full.open('rb') as src, full_copy.open('xb') as dst:
+                        for block in iter(lambda: src.read(1024 * 1024), b''):
+                            dst.write(block)
     from .store import Store
     with Store(root / 'uarm.db') as store:
         try:
@@ -306,7 +304,8 @@ async def run_benchmark(state, *, camera, snapshot, rip, engram, run_id=None, **
             results = [records.get(f'policy_source_{r["source_id"]}') for r in store.sources(cycle)]
             entries = manifest(store, cycle, root)
             document = {'run_id': run_id, 'started_at': started, 'finished_at': time.time(),
-                        'drive': config['drive'], 'camera': config['camera'],
+                         'drive': config['drive'], 'camera': config['camera'],
+                         'full_frame_photo': full_copy.name if full_copy else None,
                         'category': evidence['category'], 'cycle': cycle,
                         'cycle_state': evidence['state'], 'evidence': records,
                         'sources': store.sources(cycle), 'manifest': entries,
@@ -334,6 +333,15 @@ async def run_benchmark(state, *, camera, snapshot, rip, engram, run_id=None, **
                 cleanup_result['unmanifested_subtitle_residuals'] = [str(p) for p in subtitle_root.glob('source-*/*.srt')
                     if str(p) not in owned and (p.exists() or p.is_symlink())]
             cleanup_result['engram_copies'] = imported_cleanup
+            cleanup_result['engram_organized_residuals'] = [
+                {'source_id': item['source_id'], 'job_id': item['engram'].get('job_id'),
+                 'path': title['organized_to'], 'ownership': 'unverified; do not delete'}
+                for item in results if isinstance(item, dict) and isinstance(item.get('engram'), dict)
+                for title in item['engram'].get('titles', []) if isinstance(title, dict) and title.get('organized_to')]
+            if any(entry['result'].get('status') != 'cleaned' for entry in imported_cleanup):
+                cleanup_result['blocked'].append('one or more Engram staging copies were not verified cleaned')
+            if cleanup_result['engram_organized_residuals']:
+                cleanup_result['blocked'].append('Engram organized-library copies require separate ownership proof')
             durable_json(root / 'cleanup.json', cleanup_result)
             store.record(cycle, 'benchmark_cleanup', cleanup_result)
             return document, cleanup_result

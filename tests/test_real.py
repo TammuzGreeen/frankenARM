@@ -58,6 +58,32 @@ class RealCoordinatorTests(unittest.TestCase):
         self.assertTrue(Path(source['path']).exists())
         self.assertIn('progress_source_2', json.loads(self.store.cycle(cycle)['evidence']))
 
+    def test_tray_hook_runs_after_extraction_before_slow_recognition(self):
+        events = []
+        async def recognize(_):
+            await asyncio.sleep(.04)
+            events.append('vision_done')
+            return []
+        async def eject(cycle):
+            self.assertEqual(self.store.source(cycle, 2)['state'], 'complete')
+            events.append('optical_reads_finished')
+        cycle, _ = asyncio.run(run_real(self.store, self.root, 'movie',
+            [Title(2, 7200)], FakeRealExtractor(), recognize, drive='/dev/sr0',
+            on_disc_reads_finished=eject))
+        self.assertEqual(events, ['optical_reads_finished', 'vision_done'])
+
+    def test_tray_hook_failure_does_not_mark_an_unsafe_eject(self):
+        async def fail(_):
+            raise OSError('device busy')
+        async def recognize(_):
+            return []
+        cycle, _ = asyncio.run(run_real(self.store, self.root, 'movie',
+            [Title(2, 7200)], FakeRealExtractor(), recognize, drive='/dev/sr0',
+            on_disc_reads_finished=fail))
+        evidence = json.loads(self.store.cycle(cycle)['evidence'])
+        self.assertNotIn('tray_open', evidence)
+        self.assertIn('tray_open_error', evidence)
+
     def test_failure_preserves_partial(self):
         class Broken(FakeRealExtractor):
             async def extract(self, disc_index, source, cycle, folder, **kwargs):

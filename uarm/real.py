@@ -14,7 +14,7 @@ from .selection import select
 async def run_real(store, state_root, category, inventory, extractor, recognize,
                    *, drive, disc_index=0, scan_reference=None,
                    snapshot_reference=None, publish_root=None, explicit_assignments=None,
-                   photo_disc_confirmed=False):
+                    photo_disc_confirmed=False, on_disc_reads_finished=None):
     """Overlap recognition and extraction, but never auto-release real output.
 
     ``extractor`` is a previously qualified MakeMKV or AudioCD instance.
@@ -121,6 +121,11 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
         # Recognition remains independent and overlaps the drive operation.
         for title in selected:
             await write(title)
+        if on_disc_reads_finished is not None:
+            try:
+                await on_disc_reads_finished(cycle)
+            except (OSError, ValueError, RuntimeError) as exc:
+                store.record(cycle, 'tray_open_error', type(exc).__name__ + ': ' + str(exc)[:160])
         await vision_task
     except BaseException:
         vision_task.cancel()

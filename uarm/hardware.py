@@ -109,7 +109,8 @@ def require_space(root, *, minimum_bytes):
 
 async def capture_snapshot(state_root, camera, *, fuser=subprocess.run,
                            pid1=Path('/proc/1/comm'), webcam=Webcam, dev_root='/dev',
-                           with_metrics=False, save=True, camera_options=None, with_frame=False):
+                            with_metrics=False, save=True, camera_options=None, with_frame=False,
+                            with_original=False):
     """One operator-triggered photo; no drive/tray operation and no auto-close."""
     camera = Path(camera)
     if (camera.parent != Path(dev_root) or not re.fullmatch(r'video\d+', camera.name) or
@@ -122,9 +123,15 @@ async def capture_snapshot(state_root, camera, *, fuser=subprocess.run,
     folder = Path(state_root).resolve() / 'snapshots'
     if folder.is_symlink():
         raise QualificationError('unsafe snapshot directory')
-    frame, gray = await webcam(str(camera), enabled=True, **(camera_options or {})).capture()
+    camera_reader = webcam(str(camera), enabled=True, **(camera_options or {}))
+    if with_original:
+        frame, gray, original = await camera_reader.capture(with_original=True)
+    else:
+        frame, gray = await camera_reader.capture()
     saved = (webcam.save(frame, folder, 'disc-' + os.urandom(16).hex() + '.jpg')
              if save else None)
+    if with_original and saved is not None:
+        webcam.save(original, folder, saved.stem + '-full.jpg')
     return (saved, gray, frame) if with_frame else (saved, gray) if with_metrics else saved
 
 
@@ -173,7 +180,7 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
                    recognize=None, qualify=qualify_drive, snapshot=None,
                    ollama=None, models=(), makemkv_settings=None,
                    mode='production', confirm_photo_disc=False, masterlist=None,
-                    engram=None, config=None):
+                     engram=None, config=None, on_disc_reads_finished=None):
     """Scan once, then detain selected titles/tracks; no automatic publication."""
     if category not in ('movie', 'tv', 'music', 'audiobook'):
         raise ValueError('explicit media category required')
@@ -271,13 +278,25 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
             return {}  # Never fabricate recognition from category alone.
         async def local_identity(_cycle):
             return await two_local(ollama, models, [photo], timeout=config.model_timeout,
-                                   prompt_file=config.path('prompt_file'),
-                                   max_image_bytes=config.image_max_bytes)
+                                    prompt_file=config.path('prompt_file'),
+                                    max_image_bytes=config.image_max_bytes)
+        async def safe_eject(cycle_id):
+            if not config.tray_auto or mode != 'benchmark':
+                return
+            from .tray import LinuxTrayReader
+            # Extractors have returned and their subprocesses have exited.
+            # Never eject if the device is busy, identity changed or status is
+            # not a ready disc. DriveLease is still held by this run.
+            qualify(drive, generic)
+            action = LinuxTrayReader(drive).command('open')
+            store.record(cycle_id, 'tray_open', {**action, 'at': time.time(),
+                         'drive': str(drive), 'after': 'all selected optical reads stopped'})
         cycle, plan = await run_real(store, state_root, category, inventory, extractor,
                               recognize or (local_identity if photo else no_identity),
                               drive=str(drive), disc_index=qualified['disc_index'],
-                              scan_reference=str(scan), snapshot_reference=str(photo) if photo else None,
-                              publish_root=None, photo_disc_confirmed=confirm_photo_disc)
+                               scan_reference=str(scan), snapshot_reference=str(photo) if photo else None,
+                               publish_root=None, photo_disc_confirmed=confirm_photo_disc,
+                               on_disc_reads_finished=on_disc_reads_finished or safe_eject)
         store.record(cycle, 'seconds_scan_and_preflight', round(time.monotonic() - scan_started, 3))
         if category in ('movie', 'tv'):
             from .subtitles import analyze_subtitles

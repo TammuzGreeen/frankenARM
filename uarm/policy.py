@@ -129,18 +129,24 @@ def evaluate(store, cycle, source, observations, *, masterlist=None, engram=None
             candidates.append((LABELS[0], 'RULE_1', vision[source]))
     else:
         report['blockers'].append('confirmed photo-to-scan association missing')
-    if not conflict and any(claim(o) for o in (a, b)) and scope.get('photo_disc_confirmed') is True:
+    if any(claim(o) for o in (a, b)) and scope.get('photo_disc_confirmed') is True:
+        from .masterlists import compare
         references = masterlist if isinstance(masterlist, list) else [masterlist]
         fitting = []
         for reference in references:
+            if not isinstance(reference, dict):
+                continue
             try:
                 facts = masterlist_facts(reference, category=category, source=source,
                     scan=scope.get('scan_reference') and Path(scope['scan_reference']) / 'scan.txt',
                     snapshot=snapshot)
             except (OSError, ValueError):
                 facts = None
-            if facts and all(identity(category, {**facts, 'category': category}) == identity(category, c)
-                             for c in (claim(a), claim(b)) if identity(category, c)):
+            ref_facts = reference.get('facts') or (dict(facts, media_type=category) if facts else {})
+            comparison = compare({**reference, 'facts': ref_facts}, (a, b))
+            if (facts and comparison.get('status') == 'compatible' and
+                    identity(category, {**facts, 'category': category}) ==
+                    identity(category, {**ref_facts, 'category': category})):
                 fitting.append((reference, facts))
         if len(fitting) == 1:
             report['masterlist_match'] = fitting[0][0]

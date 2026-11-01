@@ -1,5 +1,36 @@
 # Supervised hardware test and persistent benchmark procedure
 
+## November 2026 physical retry and current limits
+
+The historical preflight statements below predate the physical retry. Run
+`1b863a49766149eb9cb446fd4844ea38` completed four verified TV MKVs and
+Engram jobs 1–4, then removed its four detained MKVs. All four Engram imports
+had unknown identities and organized copies under `/config/engram/movies`;
+their present contents have **not** been verified or removed. Staging cleanup
+was blocked and is not a clean benchmark outcome. The report retains the two
+Vision observations and Recognition Helper camera comparison.
+
+Engram's supported `/api/config` reports no TMDB credential (`tmdb_configured`
+false). Configure its private TMDB Read Access Token in Engram's own Settings;
+never add it to UARM source or reports. A supported `PUT /api/config` request
+to move future output to the separate `/media/movies` and `/media/tv` mounts
+returned HTTP 422 and left its original library paths unchanged. **Do not
+delete** existing organized copies or claim isolation of future organized
+outputs until the supported configuration succeeds and is verified. Engram
+video category is now passed as a scan-derived hint, not an independent
+title/episode match. Disc subtitles alone never qualify independent matching.
+
+`UARM_TRAY_AUTO=1` is an optional **host-supervisor-only** opt-in. When active,
+the monitor validates the retained disc JPEG and drive ownership before one
+automatic close. After all selected extractor subprocesses return, the host
+runner rechecks ownership before one eject, without waiting for Engram. If
+either check fails it records an error and leaves manual intervention available.
+Web manual commands queue for the host supervisor; a Web container never
+opens a device. Leave the setting off until host device/ownership qualification
+and a simulated-to-physical operator check have been reviewed. The supervisor
+must be restarted while idle to load a new setting; restarting it loses
+empty-tray calibration and never reuses a closed disc as a fresh cycle.
+
 ## Persistent benchmark status (software-only; not physically qualified)
 
 The designated `/dev/sr0`, `/dev/sg0`, and `/dev/video0` nodes were found,

@@ -36,6 +36,7 @@ FIELDS = {
     'UARM_BENCHMARK_ENABLED': ('bool', '0'),
     'UARM_BENCHMARK_AUTORUN': ('bool', '0'),
     'UARM_BENCHMARK_SUPERVISED': ('bool', '1'),
+    'UARM_TRAY_AUTO': ('bool', '0'),
     'UARM_DRIVE': ('device', ''),
     'UARM_GENERIC': ('device', ''),
     'UARM_CAMERA': ('device', ''),

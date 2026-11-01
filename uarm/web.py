@@ -264,13 +264,21 @@ class Handler(BaseHTTPRequestHandler):
         if route.path.startswith('/api/benchmark/snapshots/'):
             import re
             name = route.path.removeprefix('/api/benchmark/snapshots/')
-            if not re.fullmatch(r'disc-[0-9a-f]{32}\.jpg', name):
+            if not re.fullmatch(r'disc-[0-9a-f]{32}(?:-full)?\.jpg', name):
                 self._send({'error': 'invalid benchmark photo'}, 400)
                 return
             try:
                 from .hardware import checked_snapshot
-                path = checked_snapshot(self.server.config.path('benchmark_state_root'), name)
+                if name.endswith('-full.jpg'):
+                    root = self.server.config.path('benchmark_state_root') / 'snapshots'
+                    path = root / name
+                    if root.is_symlink() or path.is_symlink() or not path.is_file() or not 500 <= path.stat().st_size <= 8 * 1024 * 1024:
+                        raise ValueError('full frame unavailable')
+                else:
+                    path = checked_snapshot(self.server.config.path('benchmark_state_root'), name)
                 data = path.read_bytes()
+                if not (data.startswith(b'\xff\xd8') and data.endswith(b'\xff\xd9')):
+                    raise ValueError('invalid photo')
             except (OSError, ValueError):
                 self._send({'error': 'benchmark photo unavailable'}, 404)
                 return
@@ -309,6 +317,14 @@ class Handler(BaseHTTPRequestHandler):
                 monitor_status = json.loads(monitor.read_text()) if monitor.is_file() and not monitor.is_symlink() else {}
             except (OSError, ValueError):
                 monitor_status = {'state': 'unreadable monitor status'}
+            tray_status = {}
+            for filename, label in (('tray-last-action.json', 'automatic'), ('tray-request.json', 'manual')):
+                path = benchmark_state / filename
+                try:
+                    if path.is_file() and not path.is_symlink():
+                        tray_status[label] = json.loads(path.read_text())
+                except (OSError, ValueError):
+                    tray_status[label] = {'state': 'unreadable'}
             preview_recent = self._benchmark_preview() is not None
             with self._store() as store:
                 rows = [dict(r) for r in store.db.execute(
@@ -332,7 +348,9 @@ class Handler(BaseHTTPRequestHandler):
                               monitor_status.get('state') in ('auto_continuing', 'completed_or_blocked') else None,
                          'benchmark_calibration': monitor_status.get('calibration', ''),
                          'benchmark_operator_action': monitor_status.get('operator_action', ''),
-                         'benchmark_preview_available': preview_recent,
+                          'benchmark_preview_available': preview_recent,
+                          'benchmark_tray': tray_status,
+                          'benchmark_tray_auto_configured': self.server.config.tray_auto,
                         'recent': rows, 'simulations_active': int('running' in self.server.active),
                         'physical_active': 'physical' in self.server.active,
                         'physical_error': self.server.hardware_error})
@@ -355,6 +373,18 @@ class Handler(BaseHTTPRequestHandler):
             from .benchmark import history
             self._send({'items': history(self.server.config.path('benchmark_state_root'))[-50:]})
             return
+        if route.path == '/api/benchmark/masterlists':
+            from .benchmark import load_masterlists
+            root = self.server.config.path('benchmark_state_root')
+            folder = self.server.config.path('masterlist_dir') or root / 'masterlists'
+            if not folder.resolve().is_relative_to(root.resolve()):
+                self._send({'error': 'masterlist directory is outside benchmark state'}, 403)
+                return
+            try:
+                self._send({'items': load_masterlists(folder)})
+            except (OSError, ValueError):
+                self._send({'error': 'masterlists unavailable'}, 409)
+            return
         if route.path.startswith('/api/benchmark/live/'):
             from .benchmark_view import inventory
             try:
@@ -369,7 +399,8 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 pending = inspect(self.server.config.path('benchmark_state_root'), run_id)
                 self._send({'run_id': run_id, 'state': pending['state'],
-                            'photo_url': '/api/benchmark/snapshots/' + pending['photo'],
+                             'photo_url': '/api/benchmark/snapshots/' + pending['photo'],
+                             'full_photo_url': '/api/benchmark/snapshots/' + pending['photo'].removesuffix('.jpg') + '-full.jpg',
                             'vision': pending.get('vision'),
                             'masterlist_candidates': pending.get('masterlist_candidates'),
                             'disc_readiness': pending.get('disc_readiness'),
@@ -541,6 +572,32 @@ class Handler(BaseHTTPRequestHandler):
                 except (ValueError, OSError, KeyError) as exc:
                     self._send({'error': str(exc)}, 409)
             return
+        if self.path == '/api/benchmark/tray':
+            from .benchmark import BenchmarkMode, durable_json
+            import uuid
+            if set(body) != {'action'} or body['action'] not in ('open', 'close'):
+                self._send({'error': 'explicit open or close required'}, 400)
+                return
+            mode = BenchmarkMode(self.server.config.path('benchmark_state_root'))
+            status_file, request_file = mode.root / 'monitor-status.json', mode.root / 'tray-request.json'
+            try:
+                with self.server.lock:
+                    if not mode.enabled() or status_file.is_symlink() or request_file.is_symlink():
+                        raise ValueError('benchmark mode or monitor unavailable')
+                    status = json.loads(status_file.read_text())
+                    if status.get('state') not in ('monitoring', 'blocked', 'ready_for_disc',
+                                                   'disc_photo_captured', 'completed_or_blocked'):
+                        raise ValueError('active disc operation; manual tray command refused')
+                    if request_file.is_file() and json.loads(request_file.read_text()).get('state') == 'requested':
+                        raise ValueError('tray command already pending')
+                    request = {'state': 'requested', 'action': body['action'],
+                               'id': uuid.uuid4().hex, 'at': time.time()}
+                    durable_json(request_file, request)
+                self._send({'requested': request['id'], 'action': request['action'],
+                            'status': 'queued for qualified host supervisor; not yet executed'}, 202)
+            except (ValueError, OSError, KeyError):
+                self._send({'error': 'manual tray request blocked'}, 409)
+            return
         if self.path == '/api/benchmark/review':
             from .benchmark_view import save_review
             if set(body) != {'run_id', 'source_id', 'facts'}:
@@ -553,6 +610,36 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(result)
             except (ValueError, OSError, KeyError, TypeError, json.JSONDecodeError):
                 self._send({'error': 'invalid run-scoped metadata review'}, 400)
+            return
+        if self.path == '/api/benchmark/masterlists/import':
+            from .masterlists import expand
+            from .benchmark import durable_json
+            if set(body) != {'document'} or not isinstance(body['document'], dict):
+                self._send({'error': 'JSON masterlist document required'}, 400)
+                return
+            root = self.server.config.path('benchmark_state_root')
+            folder = self.server.config.path('masterlist_dir') or root / 'masterlists'
+            if folder.is_symlink() or not folder.resolve().is_relative_to(root.resolve()):
+                self._send({'error': 'unsafe masterlist directory'}, 403)
+                return
+            try:
+                refs = expand(body['document'], 'web-import')
+                if not refs or len(refs) > 100:
+                    raise ValueError('empty or oversized masterlist')
+                # A Web upload is descriptive until separately scoped and
+                # confirmed; imported approval/provenance flags are not trusted.
+                record = dict(body['document'])
+                record['provenance'] = 'imported-unverified'
+                record.pop('scan_sha256', None)
+                record.pop('snapshot_sha256', None)
+                import uuid
+                folder.mkdir(parents=True, exist_ok=True)
+                name = 'import-' + uuid.uuid4().hex + '.json'
+                durable_json(folder / name, record)
+                self._send({'file': name, 'references': len(refs),
+                            'publication_status': 'unverified; no publication authority'}, 201)
+            except (ValueError, OSError, TypeError):
+                self._send({'error': 'invalid masterlist'}, 400)
             return
         if self.path == '/api/physical/photo':
             if not self.server.hardware_enabled or not self.server.hardware_camera or body:

@@ -51,6 +51,7 @@ class EngramTests(unittest.TestCase):
                      'discdb_contributions_enabled', 'fingerprint_disclosure_accepted'), False)
             if route == '/api/staging/import':
                 self.assertEqual(body['staging_path'], path)
+                self.assertEqual(body['content_type'], 'tv')
                 self.assertEqual((self.stage / Path(path).name / self.media.name).read_bytes(), self.media.read_bytes())
                 return {'status': 'created', 'job_id': 17}
             if route == '/api/jobs/17':
@@ -67,11 +68,37 @@ class EngramTests(unittest.TestCase):
         result = client.analyze(self.store, self.cycle, 3)
         self.assertEqual(result['status'], 'complete')
         self.assertEqual(result['sources']['3']['facts']['episode'], 2)
+        self.assertFalse(result['sources']['3']['support']['independent'])
+        self.assertFalse(result['tmdb_configured'])
         self.assertTrue(self.media.is_file())
         cleaned = client.cleanup_job_copy(self.cycle, 3, result)
         self.assertEqual(cleaned['status'], 'cleaned')
         self.assertEqual(cleaned['organized_residual'], ['/media/tv/Series.mkv'])
         self.assertEqual(calls[-1], ('DELETE', '/api/staging/job/17'))
+
+    def test_unknown_result_keeps_source_unresolved_and_reports_tmdb_absence(self):
+        path = '/staging/uarm-' + self.cycle + '-source-3'
+        def request(method, route, body=None):
+            if route == '/api/config':
+                return dict.fromkeys(('enable_fingerprint_contributions',
+                    'discdb_contributions_enabled', 'fingerprint_disclosure_accepted'), False)
+            if route == '/api/staging/import':
+                return {'status': 'created', 'job_id': 5}
+            if route == '/api/jobs/5':
+                return {'state': 'completed', 'content_type': 'unknown', 'tmdb_name': None}
+            if route == '/api/jobs/5/titles':
+                return [{'job_id': 5, 'organized_from': path + '/' + self.media.name,
+                         'organized_to': '/config/engram/movies/placeholder.mkv',
+                         'match_confidence': 0}]
+            if route == '/api/staging/job/5':
+                return {'reason': 'Staging directory already removed'}
+            raise AssertionError(route)
+        client = EngramClient('http://127.0.0.1:18737', self.stage, request=request)
+        result = client.analyze(self.store, self.cycle, 3)
+        self.assertEqual(result['sources'], {})
+        self.assertFalse(result['tmdb_configured'])
+        self.assertEqual(client.cleanup_job_copy(self.cycle, 3, result)['status'], 'cleaned')
+        self.assertEqual(client.cleanup_job_copy(self.cycle, 2, result)['status'], 'blocked')
 
     def test_unverified_or_missing_source_never_imports(self):
         self.store.source_state(self.cycle, 3, 'failed', {'verified': False})

@@ -69,7 +69,7 @@ class Webcam:
         self.rotation, self.roi = rotation, (x1, y1, x2, y2)
         self.width, self.height, self.fps, self.input_format = width, height, fps, input_format
 
-    async def capture(self):
+    async def capture(self, *, with_original=False):
         if not self.enabled:
             raise PermissionError('camera unavailable until verified exclusive ownership')
         if not Path(self.device).is_char_device():
@@ -90,8 +90,9 @@ class Webcam:
             await process.wait()
             raise
         if process.returncode != 0 or not 500 <= len(frame) <= 8 * 1024 * 1024 or not (
-                frame.startswith(b'\xff\xd8') and frame.endswith(b'\xff\xd9')):
+                 frame.startswith(b'\xff\xd8') and frame.endswith(b'\xff\xd9')):
             raise ValueError('camera failed to return a usable JPEG')
+        original = frame if with_original else None
         x1, y1, x2, y2 = self.roi
         if self.rotation or self.roi != (0.0, 0.0, 1.0, 1.0):
             transform = ('hflip,vflip,' if self.rotation == 180 else '') + (
@@ -129,7 +130,7 @@ class Webcam:
             raise
         if convert.returncode != 0 or len(gray) != WIDTH * HEIGHT:
             raise ValueError('unable to analyze webcam frame')
-        return frame, gray
+        return (frame, gray, original) if with_original else (frame, gray)
 
     @staticmethod
     def save(snapshot, folder, name):

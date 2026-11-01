@@ -38,6 +38,7 @@ async function refresh() {
     $('benchmark-error').textContent = status.benchmark_error || '';
     $('benchmark-calibration').textContent = status.benchmark_calibration || '';
     $('benchmark-action').textContent = status.benchmark_operator_action || '';
+    $('benchmark-tray-status').textContent = JSON.stringify(status.benchmark_tray || {});
     const live = $('benchmark-live-preview');
     live.hidden = !status.benchmark_preview_available;
     $('camera-tile-status').textContent = live.hidden ? 'Waiting for a fresh open-tray image.' : 'Live open-tray sample; inspect the retained checkpoint photo before continuing.';
@@ -52,6 +53,7 @@ async function refresh() {
         $('benchmark-photo').src = pending.photo_url;
         $('benchmark-attest').checked = false;
       }
+      $('benchmark-full-link').href = pending.full_photo_url;
       $('benchmark-vision').textContent = JSON.stringify(pending.vision, null, 2);
       $('benchmark-masterlist').textContent = JSON.stringify(pending.masterlist_candidates, null, 2);
     }
@@ -74,6 +76,8 @@ async function refresh() {
           element('h2', `Benchmark ${run.run_id}`, panel);
           for (const source of result.report.results || []) {
             element('p', `Source ${source?.source_id ?? '?'}: ${source?.classification || 'unresolved'} · ${source?.blockers?.join('; ') || 'no policy blockers'}`, panel);
+            element('p', `Vision 1: ${JSON.stringify(source?.vision_model_1?.fields || source?.vision_model_1?.error || 'missing')} · Vision 2: ${JSON.stringify(source?.vision_model_2?.fields || source?.vision_model_2?.error || 'missing')}`, panel);
+            element('p', `Masterlist: ${source?.masterlist_match?.id || 'unresolved'} · Engram job: ${source?.engram?.job_id ?? 'none'} · ${source?.engram?.status || 'not used'} · TMDB: ${source?.engram?.tmdb_configured === true ? 'configured' : 'unconfigured/unknown'} · source mapping: ${JSON.stringify(source?.engram?.sources || {})}`, panel);
           }
           element('p', `Cleanup: ${JSON.stringify(result.cleanup)}`, panel);
         } catch (error) { notice(error.message, true); }
@@ -222,6 +226,22 @@ for (const button of document.querySelectorAll('[data-tab]')) button.addEventLis
   if (activeTab === 'history') {offset = 0; history();}
 });
 $('more').addEventListener('click', () => history(true));
+async function masterlists() {
+  try {
+    const data = await api('/api/benchmark/masterlists');
+    $('masterlist-list').textContent = JSON.stringify(data.items.map(ref => ({id:ref.id, file:ref.file,
+      facts:ref.facts, aliases:ref.aliases, sources:ref.sources, expected_count:ref.expected_count})), null, 2);
+  } catch (error) {notice(error.message, true);}
+}
+$('masterlist-refresh').addEventListener('click', masterlists);
+$('masterlist-import').addEventListener('click', async () => {
+  try {
+    const document = JSON.parse($('masterlist-json').value);
+    const result = await api('/api/benchmark/masterlists/import', {method:'POST',
+      headers:{'Content-Type':'application/json'}, body:JSON.stringify({document})});
+    notice(`Imported ${result.file}: ${result.publication_status}`); masterlists();
+  } catch (error) {notice(error.message, true);}
+});
 $('benchmark-toggle').addEventListener('click', async () => {
   const enabled = !benchmarkEnabled;
   if (!confirm(`${enabled ? 'Enable' : 'Disable'} persistent benchmark mode? This does not start or stop the host supervisor.`)) return;
@@ -229,6 +249,13 @@ $('benchmark-toggle').addEventListener('click', async () => {
     const result = await api('/api/benchmark/mode', {method:'POST', headers:{'Content-Type':'application/json'},
       body:JSON.stringify({enabled})});
     notice(`Benchmark mode ${result.enabled ? 'enabled' : 'disabled'}. ${result.monitor}`); refresh();
+  } catch (error) {notice(error.message, true);}
+});
+for (const action of ['open','close']) $('benchmark-tray-' + action).addEventListener('click', async () => {
+  if (!confirm(`Request ${action} on the designated UARM tray? The host supervisor will recheck ownership and readiness.`)) return;
+  try {
+    const result = await api('/api/benchmark/tray', {method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({action})}); notice(`Tray ${action} queued (${result.requested}); not yet executed.`); refresh();
   } catch (error) {notice(error.message, true);}
 });
 $('benchmark-continue').addEventListener('click', async () => {

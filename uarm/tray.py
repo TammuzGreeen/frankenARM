@@ -24,6 +24,22 @@ class LinuxTrayReader:
         finally:
             os.close(fd)
 
+    def command(self, action):
+        """One checked Linux optical command; caller holds supervisor lease."""
+        if action not in ('close', 'open'):
+            raise ValueError('invalid tray action')
+        current = self()
+        if action == 'close' and current != 2:
+            raise ValueError('tray is not confirmed open')
+        if action == 'open' and current != 4:
+            raise ValueError('disc is not confirmed ready for eject')
+        fd = os.open(self.device, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        try:
+            fcntl.ioctl(fd, 0x5319 if action == 'close' else 0x5309, 0)
+        finally:
+            os.close(fd)
+        return {'action': action, 'previous_status': current}
+
 
 class TrayCycle:
     """Track confirmed physical transitions; never mistake a post-rip eject for a new cycle."""

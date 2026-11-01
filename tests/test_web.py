@@ -132,6 +132,35 @@ class WebTests(unittest.TestCase):
         self.assertEqual(error.exception.code, 403); error.exception.close()
         self.assertTrue(BenchmarkMode(root).enabled())
 
+    def test_manual_tray_request_never_opens_hardware_from_web(self):
+        root = Path(self.tmp.name) / 'benchmark'
+        BenchmarkMode(root).enable(drive='/dev/sr0', generic='/dev/sg0', camera='/dev/video0')
+        durable_json(root / 'monitor-status.json', {'state': 'auto_continuing'})
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self.post('/api/benchmark/tray', {'action': 'open'})
+        self.assertEqual(error.exception.code, 409); error.exception.close()
+        durable_json(root / 'monitor-status.json', {'state': 'completed_or_blocked'})
+        request = self.post('/api/benchmark/tray', {'action': 'open'})
+        self.assertEqual(request['status'], 'queued for qualified host supervisor; not yet executed')
+        self.assertEqual(json.loads((root / 'tray-request.json').read_text())['state'], 'requested')
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self.post('/api/benchmark/tray', {'action': 'close'})
+        self.assertEqual(error.exception.code, 409); error.exception.close()
+
+    def test_masterlist_import_never_inherits_approval_or_scope(self):
+        document = {'id': 'fixture', 'series': 'Star Trek: Voyager', 'season': 1,
+                    'approved': True, 'provenance': 'operator-confirmed',
+                    'scan_sha256': 'x' * 64,
+                    'discs': [{'number': 1, 'episodes': [{'number': 1, 'title': 'Caretaker'}]}]}
+        result = self.post('/api/benchmark/masterlists/import', {'document': document})
+        self.assertEqual(result['publication_status'], 'unverified; no publication authority')
+        saved = json.loads((Path(self.tmp.name) / 'benchmark' / 'masterlists' / result['file']).read_text())
+        self.assertEqual(saved['provenance'], 'imported-unverified')
+        self.assertNotIn('scan_sha256', saved)
+        refs = self.get('/api/benchmark/masterlists')['items']
+        self.assertEqual(refs[0]['facts']['series'], 'Star Trek: Voyager')
+        self.assertEqual(refs[0]['episode_names']['1'], 'Caretaker')
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(dir=STATE)
         self.server = App(('127.0.0.1', 0), self.tmp.name)

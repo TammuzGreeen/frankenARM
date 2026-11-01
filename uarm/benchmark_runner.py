@@ -16,7 +16,7 @@ from .config import load
 from .engram import EngramClient
 from .extract import AudioCD
 from .camera import Baseline, difference
-from .hardware import DriveLease, capture_snapshot, qualify_drive, rip_once
+from .hardware import DriveLease, capture_snapshot, checked_snapshot, qualify_drive, rip_once
 from .tray import LinuxTrayReader
 from .supervision import await_continue, continue_run, inspect, process_start
 from .vision import two_local
@@ -122,12 +122,14 @@ async def run_forever(mode, *, makemkv, makemkv_settings, ollama, models, engram
     drive, generic, camera = (marker[key] for key in ('drive', 'generic', 'camera'))
     state = mode.root
     status = state / 'monitor-status.json'
+    tray_request = state / 'tray-request.json'
     preview = state / 'preview.jpg'
     outstanding = reconcile_runs(state)
     if outstanding:
         durable_json(status, {'state': 'reconciliation_required', 'outstanding_run_ids': outstanding})
     async def take_photo():
         return await capture_snapshot(state, camera, with_metrics=True,
+            with_original=True,
             camera_options={'rotation': int(config.camera_rotation), 'roi': config.camera_roi,
                 'width': config.camera_width, 'height': config.camera_height,
                 'fps': config.camera_fps, 'input_format': config.camera_input_format})
@@ -218,6 +220,29 @@ async def run_forever(mode, *, makemkv, makemkv_settings, ollama, models, engram
                         for flag in ('enable_fingerprint_contributions',
                                      'discdb_contributions_enabled', 'fingerprint_disclosure_accepted'))):
                     raise ValueError('Engram privacy settings unavailable or enabled')
+                if tray_request.is_symlink():
+                    raise ValueError('unsafe manual tray request')
+                if tray_request.is_file():
+                    request = json.loads(tray_request.read_text())
+                    if request.get('state') == 'requested':
+                        action = request.get('action')
+                        if action not in ('open', 'close'):
+                            raise ValueError('invalid manual tray request')
+                        # Acknowledging before command prevents replay on restart.
+                        durable_json(tray_request, {**request, 'state': 'attempting'})
+                        try:
+                            if action == 'close':
+                                if monitor.gate.photo is None:
+                                    raise ValueError('cannot close without this cycle’s retained photo')
+                                checked_snapshot(state, monitor.gate.photo.name)
+                            result = LinuxTrayReader(drive).command(action)
+                            durable_json(tray_request, {**request, **result, 'state': 'completed',
+                                                        'finished_at': time.time(), 'drive': drive})
+                        except (OSError, ValueError) as exc:
+                            durable_json(tray_request, {**request, 'state': 'failed',
+                                'error': type(exc).__name__ + ': ' + str(exc)[:160],
+                                'finished_at': time.time()})
+                        continue
                 event = await monitor.step()
                 if isinstance(event, dict):
                     durable_json(status, {'state': 'completed_or_blocked', 'at': time.time(), **event})
@@ -235,13 +260,25 @@ async def run_forever(mode, *, makemkv, makemkv_settings, ollama, models, engram
                         'calibration': 'disc detected; leave tray open while image stabilizes'})
                 elif event == 'disc_photo_captured':
                     durable_json(status, {'state': 'disc_photo_captured', 'at': time.time(),
-                        'operator_action': 'photograph retained; close tray to run both vision models'})
+                        'operator_action': 'photograph retained; automatic close pending' if config.tray_auto
+                                           else 'photograph retained; close tray to run both vision models'})
+                    if config.tray_auto:
+                        # No camera process remains after capture returned. Bind
+                        # the exact retained JPEG before touching the drive.
+                        checked_snapshot(state, monitor.gate.photo.name)
+                        qualify_drive(drive, generic)
+                        action = LinuxTrayReader(drive).command('close')
+                        durable_json(state / 'tray-last-action.json', {**action, 'at': time.time(),
+                            'photo': monitor.gate.photo.name, 'drive': drive})
+                        durable_json(status, {'state': 'tray_closing', 'at': time.time(),
+                            'photo': monitor.gate.photo.name, 'tray_action': 'close',
+                            'operator_action': 'waiting for ready disc before recognition'})
                 elif event == 'closed_without_photo':
                     durable_json(status, {'state': 'blocked', 'at': time.time(),
                                           'error': 'tray closed without a qualified photo'})
             except Exception as exc:
                 durable_json(status, {'state': 'blocked', 'at': time.time(),
-                                      'error': type(exc).__name__ + ': ' + str(exc)[:160]})
+                                       'error': type(exc).__name__ + ': ' + str(exc)[:160]})
             await asyncio.sleep(poll_seconds)
 
 
