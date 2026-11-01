@@ -71,6 +71,67 @@ class WebTests(unittest.TestCase):
         durable_json(root / 'preview-session.json', {'started_at': time.time() + 1})
         self.assertFalse(self.get('/api/status')['benchmark_preview_available'])
 
+    def test_benchmark_live_inventory_and_scoped_review_never_release(self):
+        root = Path(self.tmp.name) / 'benchmark'
+        run = 'c' * 32
+        folder = root / 'runs' / run
+        folder.mkdir(parents=True)
+        with Store(folder / 'uarm.db') as store:
+            cycle = store.create('/dev/fixture', 'tv', {'execution_mode': 'benchmark'})
+            store.record(cycle, 'source_plan', {'selected': [0], 'deferred': [1], 'skipped': [],
+                         'source_inventory': [{'source_id': 0, 'duration': 2400},
+                                              {'source_id': 1, 'duration': 60}]})
+            store.record(cycle, 'progress_source_0', {'percent': 40})
+            store.state(cycle, 'extracting')
+        durable_json(root / 'monitor-status.json', {'state': 'auto_continuing', 'run_id': run})
+        self.assertEqual(self.get('/api/status')['benchmark_live_run_id'], run)
+        rows = self.get('/api/benchmark/live/' + run)['sources']
+        self.assertEqual([r['selection'] for r in rows], ['selected', 'deferred'])
+        self.assertEqual(rows[0]['progress_percent'], 40)
+        self.assertEqual(rows[0]['detained_filename'], f'DETAINED_{cycle}_source0.mkv')
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self.post('/api/benchmark/review', {'run_id': 'd' * 32, 'source_id': 0,
+                'facts': {'series': 'Fixture', 'season': 1, 'episode': 1}})
+        self.assertEqual(error.exception.code, 400); error.exception.close()
+        suggestion = self.post('/api/benchmark/review', {'run_id': run, 'source_id': 0,
+            'facts': {'series': 'Fixture', 'season': 1, 'episode': 1}})
+        self.assertEqual(suggestion['suggested_filename'], 'DETAINED_Fixture - S01E01.mkv')
+        self.assertIsNotNone(self.get('/api/benchmark/live/' + run)['sources'][0]['review'])
+        with Store(folder / 'uarm.db') as store:
+            self.assertNotIn('metadata', store.cycle(cycle)['evidence'])
+        self.assertFalse((folder / 'released').exists())
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self.get('/api/benchmark/live/' + '../' + run)
+        self.assertIn(error.exception.code, (400, 404)); error.exception.close()
+
+    def test_benchmark_web_toggle_persists_without_opening_devices(self):
+        root = Path(self.tmp.name) / 'benchmark'
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self.post('/api/benchmark/mode', {'enabled': True})
+        self.assertEqual(error.exception.code, 409); error.exception.close()
+        self.server.config.values['UARM_HARDWARE_ENABLED'] = True
+        self.server.config.values['UARM_ENGRAM_ENABLED'] = True
+        self.server.config.values['UARM_DRIVE'] = '/dev/sr0'
+        self.server.config.values['UARM_GENERIC'] = '/dev/sg0'
+        self.server.config.values['UARM_CAMERA'] = '/dev/video0'
+        self.assertTrue(self.post('/api/benchmark/mode', {'enabled': True})['enabled'])
+        self.assertTrue(BenchmarkMode(root).enabled())
+        durable_json(root / 'monitor-status.json', {'state': 'auto_continuing'})
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self.post('/api/benchmark/mode', {'enabled': False})
+        self.assertEqual(error.exception.code, 409); error.exception.close()
+        durable_json(root / 'monitor-status.json', {'state': 'completed_or_blocked'})
+        self.assertFalse(self.post('/api/benchmark/mode', {'enabled': False})['enabled'])
+        self.assertFalse(BenchmarkMode(root).enabled())
+        self.server.config.values['UARM_HARDWARE_ENABLED'] = False
+        self.server.config.values['UARM_ENGRAM_ENABLED'] = False
+        self.assertTrue(self.post('/api/benchmark/mode', {'enabled': True})['enabled'])
+        self.assertEqual(json.loads((root / 'benchmark-mode.json').read_text())['drive'], '/dev/sr0')
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self.post('/api/benchmark/mode', {'enabled': False}, origin='https://foreign.example')
+        self.assertEqual(error.exception.code, 403); error.exception.close()
+        self.assertTrue(BenchmarkMode(root).enabled())
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(dir=STATE)
         self.server = App(('127.0.0.1', 0), self.tmp.name)

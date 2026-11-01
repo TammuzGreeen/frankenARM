@@ -326,8 +326,10 @@ class Handler(BaseHTTPRequestHandler):
                          'benchmark_runs': len(history(benchmark_state)),
                          'benchmark_monitor': monitor_status.get('state', 'not running'),
                          'benchmark_error': monitor_status.get('error', ''),
-                         'benchmark_run_id': monitor_status.get('run_id') if
-                             monitor_status.get('state') == 'awaiting_operator' else None,
+                          'benchmark_run_id': monitor_status.get('run_id') if
+                              monitor_status.get('state') == 'awaiting_operator' else None,
+                          'benchmark_live_run_id': monitor_status.get('run_id') if
+                              monitor_status.get('state') in ('auto_continuing', 'completed_or_blocked') else None,
                          'benchmark_calibration': monitor_status.get('calibration', ''),
                          'benchmark_operator_action': monitor_status.get('operator_action', ''),
                          'benchmark_preview_available': preview_recent,
@@ -352,6 +354,14 @@ class Handler(BaseHTTPRequestHandler):
         if route.path == '/api/benchmark/history':
             from .benchmark import history
             self._send({'items': history(self.server.config.path('benchmark_state_root'))[-50:]})
+            return
+        if route.path.startswith('/api/benchmark/live/'):
+            from .benchmark_view import inventory
+            try:
+                self._send(inventory(self.server.config.path('benchmark_state_root'),
+                                     route.path.removeprefix('/api/benchmark/live/')))
+            except (ValueError, OSError, json.JSONDecodeError):
+                self._send({'error': 'run inventory unavailable'}, 404)
             return
         if route.path.startswith('/api/benchmark/pending/'):
             from .supervision import inspect
@@ -497,6 +507,52 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(continue_run(self.server.config.path('benchmark_state_root'), body['run_id']), 202)
             except (ValueError, OSError):
                 self._send({'error': 'run is not awaiting an operator'}, 409)
+            return
+        if self.path == '/api/benchmark/mode':
+            from .benchmark import BenchmarkMode
+            if set(body) != {'enabled'} or type(body['enabled']) is not bool:
+                self._send({'error': 'explicit enabled boolean required'}, 400)
+                return
+            mode = BenchmarkMode(self.server.config.path('benchmark_state_root'))
+            with self.server.lock:
+                if self.server.active:
+                    self._send({'error': 'Web job active'}, 409)
+                    return
+                monitor = mode.root / 'monitor-status.json'
+                try:
+                    status = json.loads(monitor.read_text()) if monitor.is_file() and not monitor.is_symlink() else {}
+                    if not body['enabled'] and status.get('state') in ('recognizing', 'auto_continuing', 'awaiting_operator'):
+                        raise ValueError('wait for the active benchmark to finish before disabling mode')
+                    if body['enabled'] and not mode.enabled():
+                        if self.server.config.engram_enabled and self.server.config.hardware_enabled:
+                            devices = {key: getattr(self.server.config, key) for key in ('drive', 'generic', 'camera')}
+                        elif mode.path.is_file() and not mode.path.is_symlink():
+                            # Re-enable only the same, previously approved devices;
+                            # Web may have no hardware access while the host monitor does.
+                            saved = json.loads(mode.path.read_text())
+                            devices = {key: saved[key] for key in ('drive', 'generic', 'camera')}
+                        else:
+                            raise ValueError('no previously approved benchmark devices; configure qualified host first')
+                        mode.enable(**devices)
+                    elif not body['enabled'] and mode.enabled():
+                        mode.disable()
+                    self._send({'enabled': mode.enabled(),
+                                'monitor': 'mode persisted; a separately qualified host supervisor must run'})
+                except (ValueError, OSError, KeyError) as exc:
+                    self._send({'error': str(exc)}, 409)
+            return
+        if self.path == '/api/benchmark/review':
+            from .benchmark_view import save_review
+            if set(body) != {'run_id', 'source_id', 'facts'}:
+                self._send({'error': 'exact run, source and facts required'}, 400)
+                return
+            try:
+                with self.server.lock:
+                    result = save_review(self.server.config.path('benchmark_state_root'),
+                                         body['run_id'], body['source_id'], body['facts'])
+                self._send(result)
+            except (ValueError, OSError, KeyError, TypeError, json.JSONDecodeError):
+                self._send({'error': 'invalid run-scoped metadata review'}, 400)
             return
         if self.path == '/api/physical/photo':
             if not self.server.hardware_enabled or not self.server.hardware_camera or body:

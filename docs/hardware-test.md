@@ -56,6 +56,18 @@ removes the per-run CONTINUE checkpoint for **subsequent fresh cycles**. Auto
 continuation still requires disc-ready status, host ownership checks, Vision,
 benchmark detention and Engram; it never claims an operator-confirmed photo.
 Production A/B classifications requiring that attestation remain blocked.
+
+The authenticated Web dashboard has a persistent benchmark-mode toggle. It
+only changes the mode marker; it does not start a host monitor or open devices.
+Start the separately qualified host supervisor as described above. Disabling
+mode while a recognized run is active is refused; a stopped monitor will observe
+the disabled marker before starting another run. The benchmark inventory panel
+reads the active run's scan plan and progress without opening media: it labels
+selected, deferred and skipped sources and displays the fixed `DETAINED_` output
+name. An operator can save a run/source-scoped **review-only** filename suggestion
+after entering complete metadata. This annotation is not used by Vision,
+Engram, extraction, the publication policy or cleanup; it never renames or
+publishes a benchmark file. Missing source-mapped identity is not guessed.
 Engram's staging-cleanup API does not
 remove copies already organized into its library. Audio imports are presently
 ineligible in the adapter. In both cases, retain files unless terminal results

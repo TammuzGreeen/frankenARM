@@ -2,6 +2,7 @@
 const $ = id => document.getElementById(id);
 let activeCycle = null, offset = 0, activeTab = 'dashboard', editing = false;
 let pendingSnapshot = null;
+let benchmarkEnabled = false, inventoryRun = null, inventoryEditing = false;
 const notice = (text, bad = false) => { $('message').textContent = text; $('message').className = bad ? 'bad' : 'good'; };
 async function api(path, options) {
   const r = await fetch(path, options);
@@ -30,6 +31,8 @@ async function refresh() {
     const status = await api('/api/status');
     for (const id of ['mode', 'drive', 'camera', 'makemkv', 'audio', 'vision', 'engram']) $(id).textContent = status[id];
     $('benchmark-mode').textContent = status.benchmark_enabled ? 'enabled' : 'disabled';
+    benchmarkEnabled = status.benchmark_enabled;
+    $('benchmark-toggle').textContent = benchmarkEnabled ? 'Disable benchmark mode' : 'Enable benchmark mode';
     $('benchmark-count').textContent = status.benchmark_runs;
     $('benchmark-monitor').textContent = status.benchmark_monitor;
     $('benchmark-error').textContent = status.benchmark_error || '';
@@ -51,6 +54,13 @@ async function refresh() {
       }
       $('benchmark-vision').textContent = JSON.stringify(pending.vision, null, 2);
       $('benchmark-masterlist').textContent = JSON.stringify(pending.masterlist_candidates, null, 2);
+    }
+    if (status.benchmark_live_run_id && !inventoryEditing) {
+      const liveRun = status.benchmark_live_run_id;
+      const inventory = await api(`/api/benchmark/live/${liveRun}`);
+      if (!inventoryEditing && liveRun === status.benchmark_live_run_id) renderBenchmark(inventory);
+    } else if (!status.benchmark_live_run_id && !inventoryEditing) {
+      $('benchmark-inventory').replaceChildren(); inventoryRun = null;
     }
     const benchmarks = await api('/api/benchmark/history');
     $('benchmark-history').replaceChildren();
@@ -77,6 +87,50 @@ async function refresh() {
     cycleList(status.recent, $('recent'));
     if (activeCycle && activeTab === 'dashboard' && !editing) await detail(activeCycle, true);
   } catch (err) { notice(`Cannot reach UARM: ${err.message}`, true); }
+}
+function renderBenchmark(data) {
+  inventoryRun = data.run_id;
+  const panel = $('benchmark-inventory'); panel.replaceChildren();
+  element('h3', `Live benchmark ${data.run_id.slice(0, 12)} · ${data.state}`, panel);
+  element('p', `${data.reason || 'Scan pending'} · Suggested names do not rename files or affect publication.`, panel);
+  for (const row of data.sources) {
+    const wrap = element('div', '', panel); wrap.className = 'source';
+    element('h4', `Source ${row.source_id} · ${row.selection} · ${row.state}`, wrap);
+    element('p', `${row.duration_seconds ?? '—'} s · extraction ${row.progress_percent ?? '—'}% · proposed detention: ${row.detained_filename}`, wrap);
+    if (row.review) element('p', `Review suggestion: ${row.review.suggested_filename} (not applied)`, wrap);
+    const button = element('button', 'Suggest metadata (review only)', wrap); button.type = 'button';
+    button.addEventListener('click', () => benchmarkReview(data, row, wrap));
+  }
+}
+function benchmarkReview(data, row, wrap) {
+  inventoryEditing = true;
+  const previous = wrap.querySelector('form'); if (previous) previous.remove();
+  const form = document.createElement('form'); wrap.appendChild(form);
+  element('p', 'Operator suggestion only. Does not modify identity evidence, filename, extraction, Engram or publication.', form);
+  const names = {tv:['series','season','episode','version'], movie:['title','version'],
+    music:['artist','album','track','track_title'], audiobook:['author','book','part','track','track_title']}[data.category] || [];
+  for (const name of names) {
+    const label = element('label', name.replaceAll('_',' '), form);
+    const input = document.createElement('input'); input.name = name;
+    input.autocomplete = 'off'; input.value = String(row.review?.facts?.[name] ?? '');
+    label.appendChild(input);
+  }
+  const message = element('p', '', form);
+  const save = element('button', 'Save review suggestion', form); save.type = 'submit';
+  const cancel = element('button', 'Cancel', form); cancel.type = 'button';
+  cancel.addEventListener('click', () => {inventoryEditing = false; refresh();});
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const facts = {};
+    for (const input of form.querySelectorAll('input')) {
+      const value = input.value.trim(); if (value) facts[input.name] = ['season','episode','track','part'].includes(input.name) ? Number(value) : value;
+    }
+    try {
+      const result = await api('/api/benchmark/review', {method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({run_id:data.run_id,source_id:row.source_id,facts})});
+      inventoryEditing = false; notice(`Review-only suggestion saved: ${result.suggested_filename}`); refresh();
+    } catch (error) {message.textContent = error.message;}
+  });
 }
 async function detail(id, quiet = false) {
   try {
@@ -168,6 +222,15 @@ for (const button of document.querySelectorAll('[data-tab]')) button.addEventLis
   if (activeTab === 'history') {offset = 0; history();}
 });
 $('more').addEventListener('click', () => history(true));
+$('benchmark-toggle').addEventListener('click', async () => {
+  const enabled = !benchmarkEnabled;
+  if (!confirm(`${enabled ? 'Enable' : 'Disable'} persistent benchmark mode? This does not start or stop the host supervisor.`)) return;
+  try {
+    const result = await api('/api/benchmark/mode', {method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({enabled})});
+    notice(`Benchmark mode ${result.enabled ? 'enabled' : 'disabled'}. ${result.monitor}`); refresh();
+  } catch (error) {notice(error.message, true);}
+});
 $('benchmark-continue').addEventListener('click', async () => {
   if (!$('benchmark-attest').checked) { notice('Inspect the photographed disc before continuing.', true); return; }
   try {
