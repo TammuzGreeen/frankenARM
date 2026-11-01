@@ -37,6 +37,7 @@ async function refresh() {
     $('benchmark-action').textContent = status.benchmark_operator_action || '';
     const live = $('benchmark-live-preview');
     live.hidden = !status.benchmark_preview_available;
+    $('camera-tile-status').textContent = live.hidden ? 'Waiting for a fresh open-tray image.' : 'Live open-tray sample; inspect the retained checkpoint photo before continuing.';
     if (!live.hidden) live.src = `/api/benchmark/preview.jpg?t=${Date.now()}`;
     const checkpoint = $('benchmark-checkpoint');
     checkpoint.hidden = !status.benchmark_run_id;
@@ -201,4 +202,4 @@ $('physical-cancel').addEventListener('click', async () => {
     notice('Cancellation requested; incomplete outputs remain detained.'); refresh();}
   catch (err) {notice(err.message,true);}
 });
-refresh(); setInterval(() => {if (activeTab === 'dashboard') refresh();}, 3000);
+refresh(); setInterval(refresh, 3000);

@@ -77,6 +77,11 @@ capture-index0 device. A machine-specific udev rule reapplies that ACL on
 replug; it does not grant access to every video device. Real UARM host capture
 with configured rotation/ROI returned a JPEG and a 4096-byte grayscale frame.
 This is **not** proof that a disc image is correctly calibrated.
+The camera originally auto-negotiated 640×480 YUYV and enlarged that image to
+1280 pixels after ROI cropping, blurring label text. Following Recognition
+Helper's verified camera settings, the **next monitor start** now explicitly
+requests 3840×2160 MJPEG at 15 fps before cropping. The current in-flight
+photograph is unchanged; do not restart recognition to change camera quality.
 
 After updating private `.env` and passing the host preflight, start the
 **foreground, supervised** monitor (no automatic ripping on insertion):

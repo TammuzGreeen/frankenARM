@@ -43,6 +43,9 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaises(ConfigurationError) as caught:
             load(self.env, environ={})
         self.assertNotIn('secret-token-value', str(caught.exception))
+        self.env.write_text('UARM_CAMERA_WIDTH=999999\n')
+        with self.assertRaisesRegex(ConfigurationError, 'camera capture dimensions'):
+            load(self.env, environ={})
 
     def test_benchmark_policy_cannot_be_disabled_and_engram_audio_rejected(self):
         for entry in ('UARM_BENCHMARK_FORCE_DETENTION=0',

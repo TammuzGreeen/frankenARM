@@ -96,7 +96,10 @@ class WebTests(unittest.TestCase):
 
     def test_local_dashboard_history_and_review(self):
         with urllib.request.urlopen(self.base) as response:
-            self.assertIn(b'Universal Autonomous Ripping Machine', response.read())
+            html = response.read()
+            self.assertIn(b'Universal Autonomous Ripping Machine', html)
+            self.assertIn(b'id="camera-tile"', html)
+            self.assertIn(b'id="benchmark-live-preview"', html)
         self.assertEqual(self.get('/api/status')['drive'], 'DISABLED')
         self.post('/api/simulate', {'category': 'movie'})
         for _ in range(40):

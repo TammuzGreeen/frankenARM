@@ -127,12 +127,16 @@ async def run_forever(mode, *, makemkv, makemkv_settings, ollama, models, engram
         durable_json(status, {'state': 'reconciliation_required', 'outstanding_run_ids': outstanding})
     async def take_photo():
         return await capture_snapshot(state, camera, with_metrics=True,
-            camera_options={'rotation': int(config.camera_rotation), 'roi': config.camera_roi})
+            camera_options={'rotation': int(config.camera_rotation), 'roi': config.camera_roi,
+                'width': config.camera_width, 'height': config.camera_height,
+                'fps': config.camera_fps, 'input_format': config.camera_input_format})
 
     async def sample_camera():
         _, gray, frame = await capture_snapshot(state, camera, with_metrics=True,
             save=False, with_frame=True,
-            camera_options={'rotation': int(config.camera_rotation), 'roi': config.camera_roi})
+            camera_options={'rotation': int(config.camera_rotation), 'roi': config.camera_roi,
+                'width': config.camera_width, 'height': config.camera_height,
+                'fps': config.camera_fps, 'input_format': config.camera_input_format})
         if preview.is_symlink():
             raise ValueError('unsafe benchmark preview path')
         temporary = state / ('.preview-' + uuid.uuid4().hex + '.jpg')

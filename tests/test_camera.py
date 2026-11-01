@@ -48,7 +48,11 @@ class CameraTests(unittest.TestCase):
                 self.waited = True
         converter = FakeProcess(conversion=True)
         processes = iter([FakeProcess(), converter])
-        async def spawn(*_args, **_kwargs):
+        async def spawn(*args, **_kwargs):
+            if '-input_format' in args:
+                self.assertEqual(args[args.index('-input_format') + 1], 'mjpeg')
+                self.assertEqual(args[args.index('-video_size') + 1], '3840x2160')
+                self.assertEqual(args[args.index('-framerate') + 1], '15')
             return next(processes)
         with patch.object(Path, 'is_char_device', return_value=True), \
              patch('uarm.camera.asyncio.create_subprocess_exec', side_effect=spawn), \

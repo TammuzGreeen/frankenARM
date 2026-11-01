@@ -40,6 +40,10 @@ FIELDS = {
     'UARM_CAMERA': ('device', ''),
     'UARM_CAMERA_ROTATION': ('choice:0,180', '0'),
     'UARM_CAMERA_ROI': ('roi', '0,0,1,1'),
+    'UARM_CAMERA_WIDTH': ('positive', '3840'),
+    'UARM_CAMERA_HEIGHT': ('positive', '2160'),
+    'UARM_CAMERA_FPS': ('positive', '15'),
+    'UARM_CAMERA_INPUT_FORMAT': ('choice:mjpeg,yuyv422', 'mjpeg'),
     'UARM_CAMERA_SETTLE_SECONDS': ('nonnegative', '5'),
     'UARM_CAMERA_CALIBRATION_TIMEOUT': ('positive', '60'),
     'UARM_CAMERA_STABLE_SAMPLES': ('positive', '3'),
@@ -203,6 +207,11 @@ class Config:
             raise ConfigurationError('benchmark MakeMKV settings must remain under benchmark/private')
         if v['UARM_MAX_JOBS'] != 1:
             raise ConfigurationError('UARM_MAX_JOBS must be 1 for a single optical drive')
+        if (not 640 <= v['UARM_CAMERA_WIDTH'] <= 4096 or
+                not 480 <= v['UARM_CAMERA_HEIGHT'] <= 2160 or
+                v['UARM_CAMERA_WIDTH'] % 2 or v['UARM_CAMERA_HEIGHT'] % 2 or
+                not 1 <= v['UARM_CAMERA_FPS'] <= 30):
+            raise ConfigurationError('camera capture dimensions or frame rate invalid')
         if v['UARM_BENCHMARK_ENABLED'] and v['UARM_MODE'] != 'benchmark':
             raise ConfigurationError('benchmark enablement requires UARM_MODE=benchmark')
         if v['UARM_BENCHMARK_AUTORUN'] and not v['UARM_BENCHMARK_ENABLED']:

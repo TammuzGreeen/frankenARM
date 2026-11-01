@@ -52,7 +52,8 @@ class Baseline:
 
 
 class Webcam:
-    def __init__(self, device, *, enabled=False, rotation=0, roi='0,0,1,1'):
+    def __init__(self, device, *, enabled=False, rotation=0, roi='0,0,1,1',
+                 width=3840, height=2160, fps=15, input_format='mjpeg'):
         self.device = device
         self.enabled = enabled
         if rotation not in (0, 180):
@@ -60,7 +61,13 @@ class Webcam:
         x1, y1, x2, y2 = (float(x) for x in roi.split(','))
         if not 0 <= x1 < x2 <= 1 or not 0 <= y1 < y2 <= 1:
             raise ValueError('invalid camera region')
+        if (type(width) is not int or type(height) is not int or type(fps) is not int or
+                not 640 <= width <= 4096 or not 480 <= height <= 2160 or
+                width % 2 or height % 2 or not 1 <= fps <= 30 or
+                input_format not in ('mjpeg', 'yuyv422')):
+            raise ValueError('invalid explicit webcam capture format')
         self.rotation, self.roi = rotation, (x1, y1, x2, y2)
+        self.width, self.height, self.fps, self.input_format = width, height, fps, input_format
 
     async def capture(self):
         if not self.enabled:
@@ -68,7 +75,9 @@ class Webcam:
         if not Path(self.device).is_char_device():
             raise ValueError('configured camera is not a video device')
         process = await asyncio.create_subprocess_exec('ffmpeg', '-hide_banner', '-loglevel', 'error',
-            '-f', 'v4l2', '-i', self.device, '-frames:v', '1', '-f', 'mjpeg', 'pipe:1',
+            '-f', 'v4l2', '-input_format', self.input_format, '-video_size',
+            f'{self.width}x{self.height}', '-framerate', str(self.fps),
+            '-i', self.device, '-frames:v', '1', '-q:v', '2', '-f', 'mjpeg', 'pipe:1',
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
             start_new_session=True)
         try:
