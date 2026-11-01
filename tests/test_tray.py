@@ -1,6 +1,6 @@
 import unittest
 from unittest.mock import patch
-from uarm.tray import TrayCycle, LinuxTrayReader
+from uarm.tray import TrayCycle, LinuxTrayReader, TrayTransitionError
 
 
 class TrayTests(unittest.TestCase):
@@ -22,6 +22,42 @@ class TrayTests(unittest.TestCase):
             with self.assertRaises(ValueError): reader.command('open')
             with self.assertRaises(ValueError): reader.command('unknown')
         self.assertEqual(commands, [0x5319, 0x5309])
+
+    def test_open_command_requires_observed_open_after_fd_closes(self):
+        reader = LinuxTrayReader('/dev/fixture')
+        values = iter([4, 4, 4, 2])
+        commands = []
+        def ioctl(fd, opcode, arg):
+            if opcode == 0x5326: return next(values)
+            commands.append(opcode)
+            return 0
+        with patch('uarm.tray.os.open', return_value=42), patch('uarm.tray.os.close') as close, \
+             patch('uarm.tray.fcntl.ioctl', side_effect=ioctl), patch('uarm.tray.time.sleep'):
+            result = reader.command('open', timeout=1, interval=.1)
+        self.assertEqual(result['observed_status'], 2)
+        self.assertTrue(result['physically_confirmed'])
+        self.assertEqual(commands, [0x5309])
+        self.assertGreaterEqual(close.call_count, 4)
+
+    def test_successful_ioctl_with_closed_tray_is_not_success(self):
+        reader = LinuxTrayReader('/dev/fixture')
+        def ioctl(fd, opcode, arg): return 4 if opcode == 0x5326 else 0
+        with patch('uarm.tray.os.open', return_value=42), patch('uarm.tray.os.close'), \
+             patch('uarm.tray.fcntl.ioctl', side_effect=ioctl), \
+             patch('uarm.tray.time.monotonic', side_effect=[0, 1]), patch('uarm.tray.time.sleep'):
+            with self.assertRaises(TrayTransitionError) as error:
+                reader.command('open', timeout=.5)
+        self.assertEqual(error.exception.observed_status, 4)
+        self.assertIn('not reach expected', str(error.exception))
+
+    def test_failed_ioctl_never_claims_open(self):
+        reader = LinuxTrayReader('/dev/fixture')
+        def ioctl(fd, opcode, arg):
+            if opcode == 0x5326: return 4
+            raise OSError('device busy')
+        with patch('uarm.tray.os.open', return_value=42), patch('uarm.tray.os.close'), \
+             patch('uarm.tray.fcntl.ioctl', side_effect=ioctl):
+            with self.assertRaisesRegex(OSError, 'busy'): reader.command('open')
 
     def test_manual_open_requires_transition_and_no_post_rip_retrigger(self):
         values = iter([1] * 3 + [2] * 3 + [1] * 3 + [2] * 3 + [1] * 3 + [2] * 3)

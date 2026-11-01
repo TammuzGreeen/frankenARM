@@ -12,9 +12,10 @@ from .selection import select
 
 
 async def run_real(store, state_root, category, inventory, extractor, recognize,
-                   *, drive, disc_index=0, scan_reference=None,
-                   snapshot_reference=None, publish_root=None, explicit_assignments=None,
-                    photo_disc_confirmed=False, on_disc_reads_finished=None):
+                    *, drive, disc_index=0, scan_reference=None,
+                    snapshot_reference=None, publish_root=None, explicit_assignments=None,
+                     photo_disc_confirmed=False, on_disc_reads_finished=None,
+                     benchmark_selection=False):
     """Overlap recognition and extraction, but never auto-release real output.
 
     ``extractor`` is a previously qualified MakeMKV or AudioCD instance.
@@ -42,7 +43,9 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
             image.seek(-2, 2)
             if image.read(2) != b'\xff\xd9':
                 raise ValueError('invalid retained JPEG')
-    plan = select(inventory, category) if category in ('movie', 'tv') else None
+    # Benchmark technical selection must not depend on an uncertain camera
+    # category; identity and episode assignment are evaluated after detention.
+    plan = select(inventory, 'unknown' if benchmark_selection else category) if category in ('movie', 'tv') else None
     chosen = tuple(plan.selected) if plan else tuple(t.source_id for t in inventory)
     if len(set(chosen)) != len(chosen):
         raise ValueError('duplicate source ID')
@@ -53,7 +56,8 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
     source_plan = {'selected': list(chosen),
                    'deferred': list(plan.deferred) if plan else [],
                    'skipped': list(plan.skipped) if plan else [],
-                   'reason': plan.reason if plan else 'physical CD TOC order',
+                    'reason': plan.reason if plan else 'physical CD TOC order',
+                    'technical_selection_kind': 'unknown' if benchmark_selection and plan else category,
                    'source_inventory': [{'source_id': t.source_id, 'duration': t.duration}
                                         for t in inventory]}
     store.record(cycle, 'source_plan', source_plan)

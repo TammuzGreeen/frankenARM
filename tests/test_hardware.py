@@ -8,7 +8,8 @@ from unittest.mock import patch
 
 from uarm.extract import parse_cd_discid
 from uarm.hardware import (DriveLease, QualificationError, capture_snapshot,
-                           checked_snapshot, owner_free, qualify_drive, require_space, rip_once)
+                            checked_snapshot, owner_free, qualify_drive, require_space,
+                            require_unmounted, rip_once)
 from uarm.scan import Title
 from uarm.store import Store
 from uarm.config import load
@@ -92,6 +93,14 @@ class HardwareTests(unittest.TestCase):
                     SimpleNamespace(returncode=1, stderr=b'sudo: not authorized'))
         with self.assertRaises(QualificationError):
             owner_free(['/dev/fake'], runner=sudo_denied)
+
+    def test_eject_mount_check_fails_closed(self):
+        call = lambda result: require_unmounted('/dev/sr0', runner=lambda *args, **kw: result)
+        call(SimpleNamespace(returncode=1, stdout='', stderr=''))
+        with self.assertRaisesRegex(QualificationError, 'mounted'):
+            call(SimpleNamespace(returncode=0, stdout='/dev/sr0\n', stderr=''))
+        with self.assertRaisesRegex(QualificationError, 'mount check failed'):
+            call(SimpleNamespace(returncode=2, stdout='', stderr='permission denied'))
 
     def test_mock_camera_capture_and_retained_photo_validation(self):
         dev = self.root / 'dev'

@@ -11,6 +11,33 @@ eject/open command is not proof of the physical tray position. Benchmark mode
 remains enabled until the operator explicitly disables it. Preserve the current
 and historical run evidence; do not restart a live extraction to update code.
 
+### Four-title repeat and failed eject investigation
+
+The earlier four-title run `1b863a49766149eb9cb446fd4844ea38` and the
+no-extraction run `bc041a580da942baba0bd640bfc6c88c` both scanned DVD
+volume `EU_104279` on the same qualified `/dev/sr0` / `/dev/sg0` pair.
+Their parsed MakeMKV title IDs, durations (2627, 2636, 2629, 2633 seconds),
+chapters, byte counts and stream attributes have the same digest. This is
+strong evidence for the same release/disc contents, but no verified unique
+disc ContentHash was retained, so physical-media identity is not proved.
+The source selector itself did not change: the earlier two TV claims yielded
+category `tv`, selecting the four-title programme cluster. In the repeat,
+Vision 1 said TV but Vision 2 returned `invalid episodes`, so the category
+hint became `movie`; the movie branch deferred four similar-length sources.
+Benchmark technical selection now uses `unknown` instead of a Vision-derived
+movie/TV hint. This leaves identity unresolved while admitting the bounded,
+nonduplicate programme cluster to detention; production selection is unchanged.
+
+The prior eject record only captured that `CDROMEJECT` (Linux ioctl 0x5309)
+returned for `/dev/sr0` while status was `CDS_DISC_OK` (4). There is no eject
+subprocess, exit code, stdout or stderr: success from ioctl is **not** physical
+opening, and the operator observed the tray closed. The original command did
+not poll after the command FD closed. New code checks drive ownership and mount
+status first, submits one command, then waits a bounded interval for status
+`CDS_TRAY_OPEN` (2); otherwise it reports an error, retaining a guarded manual
+recovery path. Physical opening remains unqualified until a controlled test and
+operator observation agree.
+
 Additional original ARM reference documents, including Voyager drafts and
 other TNG seasons, are discoverable under the sibling `ARM-ripper-vision`
 project. `scripts/discover-local-masterlists.py` copies valid public local

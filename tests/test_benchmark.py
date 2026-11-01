@@ -147,5 +147,5 @@ class BenchmarkTests(unittest.TestCase):
         self.assertEqual(summary['detected_sources'], 4)
         self.assertEqual(summary['extracted_sources'], 0)
         self.assertEqual(summary['vision'][1]['error'], 'invalid episodes')
-        self.assertIn('not yet qualified', summary['tray_open'])
+        self.assertIn('not verified', summary['tray_open'])
         self.assertEqual(summary['detention_reason'], 'ambiguous source structure')

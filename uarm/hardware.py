@@ -67,6 +67,19 @@ def owner_free(devices, *, runner=subprocess.run):
         raise QualificationError('device owner detected or ownership check failed')
 
 
+def require_unmounted(drive, *, runner=subprocess.run):
+    """Do not send CDROMEJECT when this exact block device is mounted."""
+    try:
+        result = runner(['findmnt', '-rn', '-S', str(drive), '-o', 'SOURCE'],
+                        timeout=10, capture_output=True, text=True, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise QualificationError('unable to inspect optical mounts') from exc
+    if result.returncode == 0 and result.stdout.strip():
+        raise QualificationError('optical medium mounted; refusing eject')
+    if result.returncode != 1 or result.stderr:
+        raise QualificationError('optical mount check failed')
+
+
 def qualify_drive(drive, generic, *, root='/sys/class/block', dev_root='/dev',
                   fuser=subprocess.run, pid1=Path('/proc/1/comm'), processes=optical_processes):
     """Fail closed on mismatched nodes, multiple drives or uninspectable owners.
@@ -288,6 +301,10 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
             # Never eject if the device is busy, identity changed or status is
             # not a ready disc. DriveLease is still held by this run.
             qualify(drive, generic)
+            require_unmounted(drive)
+            store.record(cycle_id, 'tray_open_attempt', {'at': time.time(),
+                'drive': str(drive), 'generic': str(generic), 'method': 'CDROMEJECT ioctl',
+                'after': 'all selected optical reads stopped and mount/owner checks passed'})
             action = LinuxTrayReader(drive).command('open')
             store.record(cycle_id, 'tray_open', {**action, 'at': time.time(),
                          'drive': str(drive), 'after': 'all selected optical reads stopped'})
@@ -295,8 +312,9 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
                               recognize or (local_identity if photo else no_identity),
                               drive=str(drive), disc_index=qualified['disc_index'],
                                scan_reference=str(scan), snapshot_reference=str(photo) if photo else None,
-                               publish_root=None, photo_disc_confirmed=confirm_photo_disc,
-                               on_disc_reads_finished=on_disc_reads_finished or safe_eject)
+                                publish_root=None, photo_disc_confirmed=confirm_photo_disc,
+                                on_disc_reads_finished=on_disc_reads_finished or safe_eject,
+                                benchmark_selection=mode == 'benchmark')
         store.record(cycle, 'seconds_scan_and_preflight', round(time.monotonic() - scan_started, 3))
         if category in ('movie', 'tv'):
             from .subtitles import analyze_subtitles

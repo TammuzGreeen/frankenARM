@@ -52,8 +52,10 @@ def summarize(report, cleanup):
                              for s in sources if isinstance(s, dict)],
             'camera': 'retained photo' if evidence.get('snapshot_reference') else 'not recorded',
             'tray_close': 'see run-scoped host tray action; physical close not inferred',
-            'tray_open': ('command recorded; physical opening not yet qualified' if evidence.get('tray_open') else
-                          'no successful opening recorded'),
+            'tray_open': ('tray sensor reported open; operator physical qualification still pending'
+                          if evidence.get('tray_open', {}).get('physically_confirmed') else
+                          'command returned but physical opening was not verified' if evidence.get('tray_open') else
+                          'opening failed or not attempted'),
             'device_errors': [evidence[k] for k in ('tray_open_error', 'recognition_error') if k in evidence],
             'cleanup': {'removed': removed, 'residual': residual,
                         'organized_residuals': organized, 'blocked': cleanup.get('blocked', [])}}

@@ -16,7 +16,7 @@ from .config import load
 from .engram import EngramClient
 from .extract import AudioCD
 from .camera import Baseline, difference
-from .hardware import DriveLease, capture_snapshot, checked_snapshot, qualify_drive, rip_once
+from .hardware import DriveLease, capture_snapshot, checked_snapshot, qualify_drive, require_unmounted, rip_once
 from .tray import LinuxTrayReader
 from .supervision import await_continue, continue_run, inspect, process_start
 from .vision import two_local
@@ -202,7 +202,11 @@ async def run_forever(mode, *, makemkv, makemkv_settings, ollama, models, engram
         print(json.dumps({'benchmark_completed': summary}), flush=True)
         return {'run_id': report['run_id'], 'classification':
                 [r['classification'] for r in report['results']], 'cleanup': cleaned,
-                'summary': summary}
+                'summary': summary,
+                'error': report['evidence'].get('tray_open_error', ''),
+                'operator_action': ('tray did not confirm open; inspect mount/owner status and use guarded manual recovery'
+                                    if report['evidence'].get('tray_open_error') else
+                                    'remove ejected disc; wait for verified empty-tray calibration')}
 
     monitor = BenchmarkMonitor(LinuxTrayReader(drive), take_photo, process,
                                 samples=samples, interval=poll_seconds, sample=sample_camera,
@@ -239,6 +243,9 @@ async def run_forever(mode, *, makemkv, makemkv_settings, ollama, models, engram
                                 if monitor.gate.photo is None:
                                     raise ValueError('cannot close without this cycle’s retained photo')
                                 checked_snapshot(state, monitor.gate.photo.name)
+                            else:
+                                qualify_drive(drive, generic)
+                                require_unmounted(drive)
                             result = LinuxTrayReader(drive).command(action)
                             durable_json(tray_request, {**request, **result, 'state': 'completed',
                                                         'finished_at': time.time(), 'drive': drive})

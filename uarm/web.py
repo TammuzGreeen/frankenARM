@@ -353,6 +353,17 @@ class Handler(BaseHTTPRequestHandler):
                     'makemkv': 'host-run evidence only; Web cannot test MakeMKV',
                     'engram': ('configured; live availability unmeasured by Web' if self.server.config.engram_enabled
                                else 'disabled in Web configuration')}
+            tray_error = monitor_status.get('error', '')
+            if host_state == 'completed_or_blocked' and isinstance(last_run, str) and re.fullmatch('[0-9a-f]{32}', last_run):
+                report_path = benchmark_state / 'runs' / last_run / 'report.json'
+                try:
+                    if report_path.is_file() and not report_path.is_symlink():
+                        reported = json.loads(report_path.read_text()).get('evidence', {})
+                        tray_error = reported.get('tray_open_error') or (
+                            'Previous eject command did not verify physical opening; check tray before another disc'
+                            if reported.get('tray_open') and not reported['tray_open'].get('physically_confirmed') else tray_error)
+                except (OSError, ValueError):
+                    pass
             with self._store() as store:
                 rows = [dict(r) for r in store.db.execute(
                     "SELECT id,category,state,created_at FROM cycles ORDER BY created_at DESC,id DESC LIMIT 5")]
@@ -369,7 +380,7 @@ class Handler(BaseHTTPRequestHandler):
                          'benchmark_enabled': benchmark_on,
                          'benchmark_runs': len(history(benchmark_state)),
                          'benchmark_monitor': monitor_status.get('state', 'not running'),
-                         'benchmark_error': monitor_status.get('error', ''),
+                          'benchmark_error': tray_error,
                           'benchmark_run_id': monitor_status.get('run_id') if
                               monitor_status.get('state') == 'awaiting_operator' else None,
                           'benchmark_live_run_id': monitor_status.get('run_id') if

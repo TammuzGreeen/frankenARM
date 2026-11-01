@@ -4,6 +4,14 @@ import os
 import time
 
 
+class TrayTransitionError(ValueError):
+    """An accepted ioctl did not produce an observed physical transition."""
+    def __init__(self, action, previous, observed):
+        self.action, self.previous_status, self.observed_status = action, previous, observed
+        super().__init__(f'{action} ioctl returned but tray did not reach expected status; '
+                         f'previous={previous}, last={observed}; check drive lock and use guarded manual recovery')
+
+
 class LinuxTrayReader:
     """Read-only CDROM_DRIVE_STATUS. Never closes/ejects a drive."""
     def __init__(self, device):
@@ -24,10 +32,12 @@ class LinuxTrayReader:
         finally:
             os.close(fd)
 
-    def command(self, action):
-        """One checked Linux optical command; caller holds supervisor lease."""
+    def command(self, action, *, timeout=4, interval=.25):
+        """One checked ioctl, then confirm movement after closing command fd."""
         if action not in ('close', 'open'):
             raise ValueError('invalid tray action')
+        if timeout <= 0 or interval <= 0:
+            raise ValueError('invalid tray verification interval')
         current = self()
         if action == 'close' and current != 2:
             raise ValueError('tray is not confirmed open')
@@ -38,7 +48,20 @@ class LinuxTrayReader:
             fcntl.ioctl(fd, 0x5319 if action == 'close' else 0x5309, 0)
         finally:
             os.close(fd)
-        return {'action': action, 'previous_status': current}
+        deadline = time.monotonic() + timeout
+        observed = None
+        while True:
+            try:
+                observed = self()
+            except OSError:
+                observed = None  # Unknown is never confirmation.
+            if (observed == 2 if action == 'open' else observed in (1, 4)):
+                return {'action': action, 'previous_status': current,
+                        'observed_status': observed, 'physically_confirmed': True,
+                        'method': 'CDROMEJECT' if action == 'open' else 'CDROMCLOSETRAY'}
+            if time.monotonic() >= deadline:
+                raise TrayTransitionError(action, current, observed)
+            time.sleep(min(interval, max(.001, deadline - time.monotonic())))
 
 
 class TrayCycle:

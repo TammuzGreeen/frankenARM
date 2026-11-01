@@ -7,6 +7,7 @@ from pathlib import Path
 from uarm.real import run_real
 from uarm.scan import Title
 from uarm.store import Store
+from uarm.tray import TrayTransitionError
 
 
 STATE = Path(__file__).resolve().parents[1] / 'state'
@@ -58,6 +59,21 @@ class RealCoordinatorTests(unittest.TestCase):
         self.assertTrue(Path(source['path']).exists())
         self.assertIn('progress_source_2', json.loads(self.store.cycle(cycle)['evidence']))
 
+    def test_benchmark_extracts_four_ambiguous_main_titles_despite_movie_hint(self):
+        titles = [Title(i, duration, chapters=8, streams={0: {1: 'Video'}})
+                  for i, duration in enumerate((2627, 2636, 2629, 2633))]
+        async def uncertain(_):
+            return [{'fields': {'category': 'tv', 'series': 'Voyager'}},
+                    {'error': 'invalid episodes'}]
+        cycle, plan = asyncio.run(run_real(self.store, self.root, 'movie', titles,
+            FakeRealExtractor(), uncertain, drive='/dev/sr0', benchmark_selection=True))
+        self.assertEqual(plan.selected, (0, 1, 2, 3))
+        evidence = json.loads(self.store.cycle(cycle)['evidence'])
+        self.assertEqual(evidence['source_plan']['technical_selection_kind'], 'unknown')
+        self.assertEqual([s['state'] for s in self.store.sources(cycle)], ['complete'] * 4)
+        self.assertEqual(self.store.cycle(cycle)['state'], 'review')
+        self.assertFalse((self.root / 'released').exists())
+
     def test_tray_hook_runs_after_extraction_before_slow_recognition(self):
         events = []
         async def recognize(_):
@@ -83,6 +99,18 @@ class RealCoordinatorTests(unittest.TestCase):
         evidence = json.loads(self.store.cycle(cycle)['evidence'])
         self.assertNotIn('tray_open', evidence)
         self.assertIn('tray_open_error', evidence)
+
+    def test_accepted_ioctl_without_tray_transition_records_error(self):
+        async def stayed_closed(_):
+            raise TrayTransitionError('open', 4, 4)
+        async def recognize(_):
+            return []
+        cycle, _ = asyncio.run(run_real(self.store, self.root, 'movie',
+            [Title(2, 7200)], FakeRealExtractor(), recognize, drive='/dev/sr0',
+            on_disc_reads_finished=stayed_closed))
+        evidence = json.loads(self.store.cycle(cycle)['evidence'])
+        self.assertNotIn('tray_open', evidence)
+        self.assertIn('last=4', evidence['tray_open_error'])
 
     def test_failure_preserves_partial(self):
         class Broken(FakeRealExtractor):
