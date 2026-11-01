@@ -61,6 +61,28 @@ def continue_run(root, run_id):
     return {'run_id': run_id, 'approved': True}
 
 
+def confirm_empty_tray(root, session):
+    """Only a live, exact-session host supervisor may calibrate an empty tray."""
+    root = Path(root).resolve()
+    status_path, session_path = root / 'monitor-status.json', root / 'empty-tray.json'
+    approval_path = root / 'empty-tray-confirm.json'
+    if (not isinstance(session, str) or not re.fullmatch('[0-9a-f]{32}', session) or
+            any(path.is_symlink() or not path.is_file() for path in (status_path, session_path)) or
+            approval_path.is_symlink()):
+        raise ValueError('empty-tray checkpoint unavailable')
+    status, record = json.loads(status_path.read_text()), json.loads(session_path.read_text())
+    if (status.get('state') != 'awaiting_empty_tray' or
+            status.get('empty_tray_session') != session or record.get('session') != session or
+            type(record.get('supervisor_pid')) is not int or
+            record.get('supervisor_start') != process_start(record['supervisor_pid'])):
+        raise ValueError('empty-tray supervisor/session changed')
+    if approval_path.is_file() and json.loads(approval_path.read_text()).get('session') == session:
+        raise ValueError('empty tray already confirmed for this opening')
+    durable_json(approval_path, {'session': session, 'confirmed_at': time.time(),
+                                'operator_confirmed_empty': True})
+    return {'confirmed': True, 'session': session}
+
+
 async def await_continue(root, run_id, *, reader, enabled, interval=1):
     """Never scan after disc removal, mode disablement or stale approval."""
     record = inspect(root, run_id)

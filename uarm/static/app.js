@@ -41,6 +41,9 @@ async function refresh() {
     $('benchmark-count').textContent = status.benchmark_runs;
     $('benchmark-monitor').textContent = status.benchmark_monitor;
     $('benchmark-error').textContent = status.benchmark_error || '';
+    const confirmEmpty = $('benchmark-confirm-empty');
+    confirmEmpty.hidden = !status.benchmark_empty_tray_session;
+    confirmEmpty.dataset.session = status.benchmark_empty_tray_session || '';
     $('benchmark-calibration').textContent = status.benchmark_calibration || '';
     $('benchmark-action').textContent = status.benchmark_operator_action || '';
     $('benchmark-tray-status').textContent = JSON.stringify(status.benchmark_tray || {});
@@ -313,6 +316,15 @@ $('benchmark-toggle').addEventListener('change', async () => {
       body:JSON.stringify({enabled})});
     notice(`Benchmark mode ${result.enabled ? 'enabled' : 'disabled'}. ${result.monitor}`); refresh();
   } catch (error) {$('benchmark-toggle').checked = benchmarkEnabled; notice(error.message, true); refresh();}
+});
+$('benchmark-confirm-empty').addEventListener('click', async () => {
+  const session = $('benchmark-confirm-empty').dataset.session;
+  if (!session || !confirm('Have you physically removed the disc and verified the open tray is EMPTY?')) return;
+  try {
+    await api('/api/benchmark/empty-tray-confirm', {method:'POST',
+      headers:{'Content-Type':'application/json'}, body:JSON.stringify({session,empty:true})});
+    notice('Empty tray confirmed for this opening. Waiting for stable calibration.'); refresh();
+  } catch (error) {notice(error.message, true); refresh();}
 });
 for (const action of ['open','close']) $('benchmark-tray-' + action).addEventListener('click', async () => {
   if (!confirm(`Request ${action} on the designated UARM tray? The host supervisor will recheck ownership and readiness.`)) return;

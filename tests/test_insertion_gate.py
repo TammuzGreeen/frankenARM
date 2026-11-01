@@ -101,6 +101,30 @@ class InsertionGateTests(unittest.TestCase):
         self.assertFalse(captured)
         self.assertFalse(runs)
 
+    def test_restart_with_disc_in_open_tray_never_calibrates_as_empty(self):
+        from uarm.camera import WIDTH, HEIGHT
+        samples = iter([2] * 6)
+        captures = []
+        async def sample():
+            captures.append('sample')
+            return bytes([100] * (WIDTH * HEIGHT))
+        async def photo():
+            raise AssertionError('no photo before empty confirmation')
+        monitor = BenchmarkMonitor(lambda: next(samples), photo, lambda _: None,
+            samples=2, sample=sample, require_empty_confirmation=True)
+        events = asyncio.run(self._steps(monitor, 5))
+        self.assertIn('open', events)
+        self.assertIn('awaiting_empty_tray_confirmation', events)
+        self.assertFalse(captures)
+        monitor.empty_verified = True  # Only the exact-session operator checkpoint does this.
+        self.assertIsNone(monitor.baseline.reference)
+        asyncio.run(monitor.step(now=6))
+        self.assertEqual(captures, ['sample'])
+
+    @staticmethod
+    async def _steps(monitor, count):
+        return [await monitor.step(now=i) for i in range(count)]
+
     def test_camera_baseline_accepts_detected_disc_once(self):
         from uarm.camera import WIDTH, HEIGHT
         signals = iter((2, 2, 2, 2, 2, 2, 2, 4, 4, 4))

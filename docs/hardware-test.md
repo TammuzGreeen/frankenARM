@@ -32,11 +32,17 @@ The prior eject record only captured that `CDROMEJECT` (Linux ioctl 0x5309)
 returned for `/dev/sr0` while status was `CDS_DISC_OK` (4). There is no eject
 subprocess, exit code, stdout or stderr: success from ioctl is **not** physical
 opening, and the operator observed the tray closed. The original command did
-not poll after the command FD closed. New code checks drive ownership and mount
-status first, submits one command, then waits a bounded interval for status
-`CDS_TRAY_OPEN` (2); otherwise it reports an error, retaining a guarded manual
-recovery path. Physical opening remains unqualified until a controlled test and
-operator observation agree.
+not poll after the command FD closed. A guarded idle retry reproduced the
+failure: status remained 4 after the ioctl returned. A second guarded,
+non-forced `eject -s -m -M -v /dev/sr0` returned exit 0, reported `SCSI eject
+succeeded` with no stderr and changed the drive sensor to `CDS_TRAY_OPEN` (2).
+Both recovery records are retained in ignored benchmark state. This isolates
+the failure to the CD-ROM ioctl path, but operator observation of the actual
+tray is still pending. New automatic and manual open paths use SCSI eject only
+after ownership and mount checks, then wait a bounded interval for status 2;
+otherwise they report an error. A restarted host supervisor now requires a
+fresh, explicit operator confirmation that the open tray is empty before
+calibration. Never confirm while a disc is still on the open tray.
 
 Additional original ARM reference documents, including Voyager drafts and
 other TNG seasons, are discoverable under the sibling `ARM-ripper-vision`

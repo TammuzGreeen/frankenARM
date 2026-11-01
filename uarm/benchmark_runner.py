@@ -16,7 +16,7 @@ from .config import load
 from .engram import EngramClient
 from .extract import AudioCD
 from .camera import Baseline, difference
-from .hardware import DriveLease, capture_snapshot, checked_snapshot, qualify_drive, require_unmounted, rip_once
+from .hardware import DriveLease, capture_snapshot, checked_snapshot, qualify_drive, eject_scsi, rip_once
 from .tray import LinuxTrayReader
 from .supervision import await_continue, continue_run, inspect, process_start
 from .vision import two_local
@@ -24,7 +24,8 @@ from .vision import two_local
 
 class BenchmarkMonitor:
     def __init__(self, reader, capture, process, *, samples=3, interval=2, sample=None, settle=0,
-                 threshold=14, calibration_timeout=60, stable_samples=1):
+                  threshold=14, calibration_timeout=60, stable_samples=1,
+                  require_empty_confirmation=False):
         self.reader, self.capture, self.process = reader, capture, process
         self.gate = InsertionGate(samples=samples)
         self.interval = interval
@@ -36,6 +37,8 @@ class BenchmarkMonitor:
         self.calibration_timeout, self.stable_samples = calibration_timeout, stable_samples
         self.calibration_expired = False
         self.last_disc_frame, self.stable_disc_frames = None, 0
+        self.require_empty_confirmation = require_empty_confirmation
+        self.empty_verified = not require_empty_confirmation
 
     async def step(self, *, now=None):
         now = time.monotonic() if now is None else now
@@ -47,7 +50,10 @@ class BenchmarkMonitor:
             self.opened_at = now
             self.calibration_expired = False
             self.last_disc_frame, self.stable_disc_frames = None, 0
+            self.empty_verified = not self.require_empty_confirmation
         if self.baseline and raw == 2 and self.gate.known == 'open' and self.gate.opened:
+            if not self.empty_verified:
+                return signal if signal == 'open' else 'awaiting_empty_tray_confirmation'
             if self.calibration_expired:
                 return signal
             if (self.baseline.reference is None and self.opened_at is not None and
@@ -123,6 +129,8 @@ async def run_forever(mode, *, makemkv, makemkv_settings, ollama, models, engram
     state = mode.root
     status = state / 'monitor-status.json'
     tray_request = state / 'tray-request.json'
+    empty_session_path = state / 'empty-tray.json'
+    empty_confirmation = state / 'empty-tray-confirm.json'
     preview = state / 'preview.jpg'
     outstanding = reconcile_runs(state)
     if outstanding:
@@ -210,9 +218,10 @@ async def run_forever(mode, *, makemkv, makemkv_settings, ollama, models, engram
 
     monitor = BenchmarkMonitor(LinuxTrayReader(drive), take_photo, process,
                                 samples=samples, interval=poll_seconds, sample=sample_camera,
-                                settle=config.camera_settle_seconds, threshold=config.recognition_threshold,
-                                calibration_timeout=config.camera_calibration_timeout,
-                                stable_samples=config.camera_stable_samples)
+                                 settle=config.camera_settle_seconds, threshold=config.recognition_threshold,
+                                 calibration_timeout=config.camera_calibration_timeout,
+                                 stable_samples=config.camera_stable_samples,
+                                 require_empty_confirmation=True)
     with DriveLease(state):
         durable_json(state / 'preview-session.json', {'started_at': time.time()})
         durable_json(status, {'state': 'monitoring', 'at': time.time(),
@@ -243,10 +252,9 @@ async def run_forever(mode, *, makemkv, makemkv_settings, ollama, models, engram
                                 if monitor.gate.photo is None:
                                     raise ValueError('cannot close without this cycle’s retained photo')
                                 checked_snapshot(state, monitor.gate.photo.name)
+                                result = LinuxTrayReader(drive).command(action)
                             else:
-                                qualify_drive(drive, generic)
-                                require_unmounted(drive)
-                            result = LinuxTrayReader(drive).command(action)
+                                result = eject_scsi(drive, generic)
                             durable_json(tray_request, {**request, **result, 'state': 'completed',
                                                         'finished_at': time.time(), 'drive': drive})
                         except (OSError, ValueError) as exc:
@@ -254,12 +262,32 @@ async def run_forever(mode, *, makemkv, makemkv_settings, ollama, models, engram
                                 'error': type(exc).__name__ + ': ' + str(exc)[:160],
                                 'finished_at': time.time()})
                         continue
+                if not monitor.empty_verified and empty_session_path.is_file() and not empty_session_path.is_symlink():
+                    session = json.loads(empty_session_path.read_text())
+                    if empty_confirmation.is_symlink():
+                        raise ValueError('unsafe empty-tray confirmation')
+                    if empty_confirmation.is_file():
+                        approval = json.loads(empty_confirmation.read_text())
+                        if (approval.get('operator_confirmed_empty') is True and
+                                approval.get('session') == session.get('session') and
+                                session.get('supervisor_pid') == os.getpid() and
+                                session.get('supervisor_start') == process_start(os.getpid())):
+                            monitor.empty_verified = True
+                            monitor.opened_at = time.monotonic()  # Calibration timeout starts after operator confirms empty.
+                            durable_json(status, {'state': 'calibrating_empty_tray', 'at': time.time(),
+                                'calibration': 'operator confirmed empty tray; measuring stable frames'})
                 event = await monitor.step()
                 if isinstance(event, dict):
                     durable_json(status, {'state': 'completed_or_blocked', 'at': time.time(), **event})
                 elif event == 'open':
-                    durable_json(status, {'state': 'calibrating_empty_tray', 'at': time.time(),
-                        'calibration': 'operator must confirm tray is empty; three stable samples required'})
+                    session = uuid.uuid4().hex
+                    durable_json(empty_session_path, {'session': session,
+                        'supervisor_pid': os.getpid(), 'supervisor_start': process_start(os.getpid())})
+                    durable_json(status, {'state': 'awaiting_empty_tray', 'at': time.time(),
+                        'empty_tray_session': session,
+                        'operator_action': 'remove the disc and confirm the open tray is empty before calibration'})
+                elif event == 'awaiting_empty_tray_confirmation':
+                    pass  # Keep the exact open-tray session; never calibrate an unconfirmed disc.
                 elif event == 'ready_empty_tray':
                     durable_json(status, {'state': 'ready_for_disc', 'at': time.time(),
                         'calibration': 'three stable empty-tray frames; insert disc and wait for stable capture before closing'})

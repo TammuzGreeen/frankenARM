@@ -382,7 +382,9 @@ class Handler(BaseHTTPRequestHandler):
                          'benchmark_monitor': monitor_status.get('state', 'not running'),
                           'benchmark_error': tray_error,
                           'benchmark_run_id': monitor_status.get('run_id') if
-                              monitor_status.get('state') == 'awaiting_operator' else None,
+                               monitor_status.get('state') == 'awaiting_operator' else None,
+                          'benchmark_empty_tray_session': monitor_status.get('empty_tray_session') if
+                               host_state == 'awaiting_empty_tray' else None,
                           'benchmark_live_run_id': monitor_status.get('run_id') if
                               monitor_status.get('state') in ('auto_continuing', 'completed_or_blocked') else None,
                          'benchmark_calibration': monitor_status.get('calibration', ''),
@@ -631,6 +633,20 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(continue_run(self.server.config.path('benchmark_state_root'), body['run_id']), 202)
             except (ValueError, OSError):
                 self._send({'error': 'run is not awaiting an operator'}, 409)
+            return
+        if self.path == '/api/benchmark/empty-tray-confirm':
+            from .supervision import confirm_empty_tray
+            from .benchmark import BenchmarkMode
+            if set(body) != {'session', 'empty'} or body['empty'] is not True:
+                self._send({'error': 'explicit empty-tray confirmation required'}, 400)
+                return
+            try:
+                root = self.server.config.path('benchmark_state_root')
+                if not BenchmarkMode(root).enabled():
+                    raise ValueError('benchmark disabled')
+                self._send(confirm_empty_tray(root, body['session']), 202)
+            except (ValueError, OSError, KeyError):
+                self._send({'error': 'empty-tray checkpoint unavailable'}, 409)
             return
         if self.path == '/api/benchmark/mode':
             from .benchmark import BenchmarkMode

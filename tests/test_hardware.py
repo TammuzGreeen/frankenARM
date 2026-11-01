@@ -9,10 +9,11 @@ from unittest.mock import patch
 from uarm.extract import parse_cd_discid
 from uarm.hardware import (DriveLease, QualificationError, capture_snapshot,
                             checked_snapshot, owner_free, qualify_drive, require_space,
-                            require_unmounted, rip_once)
+                            require_unmounted, eject_scsi, rip_once)
 from uarm.scan import Title
 from uarm.store import Store
 from uarm.config import load
+from uarm.tray import TrayTransitionError
 
 
 STATE = Path(__file__).resolve().parents[1] / 'state'
@@ -101,6 +102,45 @@ class HardwareTests(unittest.TestCase):
             call(SimpleNamespace(returncode=0, stdout='/dev/sr0\n', stderr=''))
         with self.assertRaisesRegex(QualificationError, 'mount check failed'):
             call(SimpleNamespace(returncode=2, stdout='', stderr='permission denied'))
+
+    def test_scsi_eject_checks_owner_mount_and_observed_transition(self):
+        steps = []
+        def qualify(*args): steps.append('qualified')
+        status = iter((4, 4, 4, 2))
+        def reader(): return next(status)
+        def run(argv, **kwargs):
+            self.assertEqual(argv, ['eject', '-s', '-m', '-M', '-v', '/dev/sr0'])
+            steps.append('command')
+            return SimpleNamespace(returncode=0, stdout='SCSI eject succeeded', stderr='')
+        with patch('uarm.hardware.require_unmounted', side_effect=lambda *_: steps.append('unmounted')), \
+             patch('uarm.hardware.time.sleep'):
+            result = eject_scsi('/dev/sr0', '/dev/sg0', qualify=qualify, runner=run,
+                                reader=reader, timeout=1, interval=.1)
+        self.assertEqual(steps, ['qualified', 'unmounted', 'command'])
+        self.assertTrue(result['physically_confirmed'])
+        self.assertEqual(result['observed_status'], 2)
+
+    def test_scsi_eject_never_submits_when_busy_or_mounted(self):
+        def forbidden(*args, **kwargs): self.fail('unsafe eject submitted')
+        with self.assertRaisesRegex(QualificationError, 'busy'):
+            eject_scsi('/dev/sr0', '/dev/sg0', qualify=lambda *_: (_ for _ in ()).throw(
+                QualificationError('device busy')), runner=forbidden)
+        with patch('uarm.hardware.require_unmounted', side_effect=QualificationError('mounted')):
+            with self.assertRaisesRegex(QualificationError, 'mounted'):
+                eject_scsi('/dev/sr0', '/dev/sg0', qualify=lambda *_: None, runner=forbidden)
+
+    def test_scsi_eject_exit_success_without_open_status_is_not_confirmed(self):
+        with patch('uarm.hardware.require_unmounted'), \
+             patch('uarm.hardware.time.monotonic', side_effect=[0, 1]):
+            with self.assertRaises(TrayTransitionError):
+                eject_scsi('/dev/sr0', '/dev/sg0', qualify=lambda *_: None,
+                    runner=lambda *a, **k: SimpleNamespace(returncode=0, stdout='', stderr=''),
+                    reader=lambda: 4, timeout=.5)
+        with patch('uarm.hardware.require_unmounted'):
+            with self.assertRaisesRegex(QualificationError, 'exit 1'):
+                eject_scsi('/dev/sr0', '/dev/sg0', qualify=lambda *_: None,
+                    runner=lambda *a, **k: SimpleNamespace(returncode=1, stdout='', stderr='locked'),
+                    reader=lambda: 4)
 
     def test_mock_camera_capture_and_retained_photo_validation(self):
         dev = self.root / 'dev'

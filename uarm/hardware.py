@@ -111,6 +111,41 @@ def qualify_drive(drive, generic, *, root='/sys/class/block', dev_root='/dev',
     return {'drive': str(drive), 'generic': str(generic), 'disc_index': 0}
 
 
+def eject_scsi(drive, generic, *, qualify=qualify_drive, runner=subprocess.run,
+               reader=None, timeout=5, interval=.25):
+    """Bounded non-forced SCSI eject; caller holds the UARM drive lease."""
+    from .tray import LinuxTrayReader, TrayTransitionError
+    qualify(drive, generic)
+    require_unmounted(drive)
+    reader = reader or LinuxTrayReader(drive)
+    before = reader()
+    if before != 4:
+        raise QualificationError('disc not confirmed ready; refusing SCSI eject')
+    try:
+        command = runner(['eject', '-s', '-m', '-M', '-v', str(drive)],
+                         capture_output=True, text=True, timeout=12, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise QualificationError('SCSI eject command unavailable or timed out') from exc
+    output = {'method': 'eject -s (non-forced SCSI)', 'exit_code': command.returncode,
+              'stdout': command.stdout[-700:], 'stderr': command.stderr[-700:]}
+    if command.returncode != 0:
+        raise QualificationError('SCSI eject failed: exit ' + str(command.returncode) +
+                                 '; stderr: ' + output['stderr'][:160])
+    deadline = time.monotonic() + timeout
+    observed = None
+    while True:
+        try:
+            observed = reader()
+        except OSError:
+            observed = None
+        if observed == 2:
+            return {'action': 'open', 'previous_status': before, 'observed_status': observed,
+                    'physically_confirmed': True, **output}
+        if time.monotonic() >= deadline:
+            raise TrayTransitionError('open', before, observed)
+        time.sleep(min(interval, max(.001, deadline - time.monotonic())))
+
+
 def require_space(root, *, minimum_bytes):
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
@@ -296,16 +331,13 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
         async def safe_eject(cycle_id):
             if not config.tray_auto or mode != 'benchmark':
                 return
-            from .tray import LinuxTrayReader
             # Extractors have returned and their subprocesses have exited.
             # Never eject if the device is busy, identity changed or status is
             # not a ready disc. DriveLease is still held by this run.
-            qualify(drive, generic)
-            require_unmounted(drive)
             store.record(cycle_id, 'tray_open_attempt', {'at': time.time(),
-                'drive': str(drive), 'generic': str(generic), 'method': 'CDROMEJECT ioctl',
-                'after': 'all selected optical reads stopped and mount/owner checks passed'})
-            action = LinuxTrayReader(drive).command('open')
+                'drive': str(drive), 'generic': str(generic), 'method': 'eject -s (non-forced SCSI)',
+                'after': 'all selected optical reads stopped; mount/owner checks required'})
+            action = eject_scsi(drive, generic, qualify=qualify)
             store.record(cycle_id, 'tray_open', {**action, 'at': time.time(),
                          'drive': str(drive), 'after': 'all selected optical reads stopped'})
         cycle, plan = await run_real(store, state_root, category, inventory, extractor,

@@ -89,6 +89,24 @@ class WebTests(unittest.TestCase):
         durable_json(root / 'preview-session.json', {'started_at': time.time() + 1})
         self.assertFalse(self.get('/api/status')['benchmark_preview_available'])
 
+    def test_empty_tray_checkpoint_requires_live_supervisor_and_exact_session(self):
+        root = Path(self.tmp.name) / 'benchmark'
+        BenchmarkMode(root).enable(drive='/dev/sr0', generic='/dev/sg0', camera='/dev/video0')
+        session = 'f' * 32
+        durable_json(root / 'empty-tray.json', {'session': session,
+                     'supervisor_pid': os.getpid(), 'supervisor_start': process_start(os.getpid())})
+        durable_json(root / 'monitor-status.json', {'state': 'awaiting_empty_tray',
+                     'empty_tray_session': session, 'at': time.time()})
+        self.assertEqual(self.get('/api/status')['benchmark_empty_tray_session'], session)
+        with self.assertRaises(urllib.error.HTTPError) as bad:
+            self.post('/api/benchmark/empty-tray-confirm', {'session': session, 'empty': False})
+        self.assertEqual(bad.exception.code, 400); bad.exception.close()
+        self.assertTrue(self.post('/api/benchmark/empty-tray-confirm',
+                                 {'session': session, 'empty': True})['confirmed'])
+        with self.assertRaises(urllib.error.HTTPError) as duplicate:
+            self.post('/api/benchmark/empty-tray-confirm', {'session': session, 'empty': True})
+        self.assertEqual(duplicate.exception.code, 409); duplicate.exception.close()
+
     def test_benchmark_live_inventory_and_scoped_review_never_release(self):
         root = Path(self.tmp.name) / 'benchmark'
         run = 'c' * 32
