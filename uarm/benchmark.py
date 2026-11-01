@@ -313,12 +313,19 @@ async def run_benchmark(state, *, camera, snapshot, rip, engram, run_id=None, **
             report_path = root / 'report.json'
             durable_json(report_path, document)
             imported_cleanup = []
+            organized_cleanup = []
             if terminal_engram(results) and engram is not None:
                 for item in results:
                     source = item['source_id']
                     try:
-                        imported_cleanup.append({'source_id': source,
-                            'result': engram.cleanup_job_copy(cycle, source, item['engram'])})
+                        staged_result = engram.cleanup_job_copy(cycle, source, item['engram'])
+                        imported_cleanup.append({'source_id': source, 'result': staged_result})
+                        if staged_result.get('status') == 'cleaned' and hasattr(engram, 'cleanup_organized'):
+                            matches = [entry for entry in entries if entry['source_id'] == source and
+                                       Path(entry['path']).suffix == '.mkv' and entry.get('kind') != 'subtitle']
+                            if len(matches) == 1 and item['engram'].get('titles'):
+                                organized_cleanup.append({'source_id': source,
+                                    'result': engram.cleanup_organized(cycle, source, item['engram'], matches[0])})
                     except Exception as exc:
                         imported_cleanup.append({'source_id': source,
                             'result': {'status': 'residual', 'error': type(exc).__name__}})
@@ -333,11 +340,15 @@ async def run_benchmark(state, *, camera, snapshot, rip, engram, run_id=None, **
                 cleanup_result['unmanifested_subtitle_residuals'] = [str(p) for p in subtitle_root.glob('source-*/*.srt')
                     if str(p) not in owned and (p.exists() or p.is_symlink())]
             cleanup_result['engram_copies'] = imported_cleanup
+            cleanup_result['engram_organized'] = organized_cleanup
+            organized_removed = {item['result'].get('path') for item in organized_cleanup
+                                 if item['result'].get('status') == 'cleaned'}
             cleanup_result['engram_organized_residuals'] = [
                 {'source_id': item['source_id'], 'job_id': item['engram'].get('job_id'),
                  'path': title['organized_to'], 'ownership': 'unverified; do not delete'}
                 for item in results if isinstance(item, dict) and isinstance(item.get('engram'), dict)
-                for title in item['engram'].get('titles', []) if isinstance(title, dict) and title.get('organized_to')]
+                for title in item['engram'].get('titles', []) if isinstance(title, dict) and
+                title.get('organized_to') and title['organized_to'] not in organized_removed]
             if any(entry['result'].get('status') != 'cleaned' for entry in imported_cleanup):
                 cleanup_result['blocked'].append('one or more Engram staging copies were not verified cleaned')
             if cleanup_result['engram_organized_residuals']:

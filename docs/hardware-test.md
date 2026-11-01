@@ -12,11 +12,18 @@ Vision observations and Recognition Helper camera comparison.
 
 Engram's supported `/api/config` reports no TMDB credential (`tmdb_configured`
 false). Configure its private TMDB Read Access Token in Engram's own Settings;
-never add it to UARM source or reports. A supported `PUT /api/config` request
+never add it to UARM source or reports. An initial supported `PUT /api/config`
 to move future output to the separate `/media/movies` and `/media/tv` mounts
-returned HTTP 422 and left its original library paths unchanged. **Do not
-delete** existing organized copies or claim isolation of future organized
-outputs until the supported configuration succeeds and is verified. Engram
+returned HTTP 422 because those **empty, UARM-dedicated** directories were
+root-owned and not writable by Engram's application UID. After changing only
+those two directory owners, the supported request returned HTTP 200. A fresh
+GET confirmed the isolated paths and unchanged privacy flags. **Do not delete**
+historical organized copies under `/config/engram/`; they predate this change.
+Future benchmark-only output deletion requires an exact run ID, cycle/source,
+terminal job/title, staging origin, dedicated `/media` destination, matching
+manifest bytes/hash, non-symlink/non-hardlinked regular file, and unchanged
+inode immediately before unlink. Ambiguity leaves a recorded residual.
+No physical import has yet qualified this new path/cleanup behavior. Engram
 video category is now passed as a scan-derived hint, not an independent
 title/episode match. Disc subtitles alone never qualify independent matching.
 
@@ -30,6 +37,12 @@ opens a device. Leave the setting off until host device/ownership qualification
 and a simulated-to-physical operator check have been reviewed. The supervisor
 must be restarted while idle to load a new setting; restarting it loses
 empty-tray calibration and never reuses a closed disc as a fresh cycle.
+
+To check the running LAN Web authentication without reading a password file,
+run `python3 scripts/check-web-auth.py --allow-http-lan` in a trusted local
+terminal. It prompts with no echo and prints only the HTTP status and a
+success flag. HTTP Basic on the trusted LAN remains unencrypted; add TLS for
+untrusted networks. The script does not follow redirects or use proxies.
 
 ## Persistent benchmark status (software-only; not physically qualified)
 
