@@ -44,6 +44,37 @@ terminal. It prompts with no echo and prints only the HTTP status and a
 success flag. HTTP Basic on the trusted LAN remains unencrypted; add TLS for
 untrusted networks. The script does not follow redirects or use proxies.
 
+## Recognition Helper references and TheDiscDB
+
+`python3 scripts/import-helper-masterlists.py` copies exactly two pinned,
+non-synthetic source documents from the sibling Recognition Helper repository
+into ignored `state/benchmark/masterlists/`; re-running it compares bytes and
+never overwrites changed UARM files or separate run-scoped manual reviews. The
+TOS draft covers one disc without episode assignments. The TNG season-2
+reference covers three discs; its historical ordinal rule and packaging text
+are retained **descriptively**, not promoted to verified current MakeMKV
+source/episode mappings. No Voyager reference was present in that repository.
+Original metadata, provenance, aliases, printed disc identifiers and rules
+are kept in the imported JSON and lossless ZIP export. Only exact pinned bytes
+are marked trusted; Web-imported JSON/YAML remains unverified. For a trusted
+match, one model must name the canonical series or a specific alias *and*
+claim the same season/disc, without conflicting observations or competing
+references. A generic `Star Trek` claim alone is not an exact series match.
+Policy B still requires an explicit, non-conflicting source-to-episode mapping,
+technical verification, and operator photo-to-scan attestation. Vision never
+infers episode mapping from source order.
+
+Engram v0.44.0 reads TheDiscDB through GraphQL and its supported exporter
+generates v1.1 contribution files for completed jobs with a real **MakeMKV
+ContentHash (MD5)**. Its OpenAPI exposes no masterlist write/import endpoint.
+The authenticated Web action therefore generates only a local, provenance-
+labelled `uarm-thediscdb-handoff-v1` report. A v1.1-shaped `disc_data` payload
+is included only when a trusted reference has that verified ContentHash and
+explicit title-index/episode associations. Existing imported references have
+neither, so their errors and missing associations are exported instead. UARM
+never posts these records to TheDiscDB, writes Engram's database, or treats
+masterlist-derived results as independently discovered Engram evidence.
+
 ## Persistent benchmark status (software-only; not physically qualified)
 
 The designated `/dev/sr0`, `/dev/sg0`, and `/dev/video0` nodes were found,

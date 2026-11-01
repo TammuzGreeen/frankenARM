@@ -90,6 +90,64 @@ class ModeTests(unittest.TestCase):
         self.assertTrue(path.exists())
         self.assertNotIn('published_path', result)
 
+    def test_trusted_disc_masterlist_resolves_broad_vision_only_with_mapping(self):
+        observations = [
+            {'model': 'one', 'fields': {'category': 'tv', 'series': 'Star Trek: Voyager',
+                                        'season': 1, 'disc': 1}},
+            {'model': 'two', 'fields': {'category': 'tv', 'series': 'Star Trek',
+                                        'season': 1, 'disc': 1}}]
+        cycle, path = self.make_cycle(observations, category='tv')
+        reference = {'id': 'voyager/s1d1', 'trusted': True,
+                     'facts': {'media_type': 'tv', 'series': 'Star Trek: Voyager', 'season': 1, 'disc': 1},
+                     'sources': {'1': {'source_id': 1, 'episode': 3}},
+                     'provenance': ['operator-verified fixture']}
+        result = self.assess(cycle, mode='benchmark', masterlist=[reference])
+        self.assertEqual(result['classification'], 'DIRECT_PUBLISH_MASTERLIST')
+        self.assertEqual(result['facts']['series'], 'Star Trek: Voyager')
+        self.assertEqual(result['facts']['episode'], 3)
+        self.assertEqual(result['trusted_masterlist']['id'], 'voyager/s1d1')
+        self.assertTrue(path.exists())
+        self.assertFalse((self.root / 'released').exists())
+        for refs in ([{**reference, 'sources': {}}],
+                     [reference, {**reference, 'id': 'ambiguous'}],
+                     [{**reference, 'sources': {'1': {'source_id': 1, 'episode': 3},
+                                                 '2': {'source_id': 2, 'episode': 3}}}]):
+            other, existing = self.make_cycle(observations, category='tv')
+            rejected = self.assess(other, mode='benchmark', masterlist=refs)
+            self.assertEqual(rejected['classification'], 'REMAIN_DETAINED')
+            self.assertTrue(existing.exists())
+
+    def test_trusted_reference_cannot_release_without_photo_attestation(self):
+        obs = [{'model': 'one', 'fields': {'category': 'tv', 'series': 'Series', 'season': 1, 'disc': 2}},
+               {'model': 'two', 'fields': {'category': 'tv', 'series': 'Series', 'season': 1, 'disc': 2}}]
+        cycle, path = self.make_cycle(obs, category='tv', confirmed=False)
+        ref = {'id': 'a', 'trusted': True, 'facts': {'media_type': 'tv', 'series': 'Series', 'season': 1, 'disc': 2},
+               'sources': {'1': {'source_id': 1, 'episode': 1}}}
+        self.assertEqual(self.assess(cycle, mode='benchmark', masterlist=[ref])['classification'], 'REMAIN_DETAINED')
+        self.assertTrue(path.exists())
+
+    def test_trusted_masterlist_precedes_engram_in_production_only(self):
+        obs = [{'model': 'one', 'fields': {'category': 'tv', 'series': 'Star Trek: Voyager', 'season': 1, 'disc': 1}},
+               {'model': 'two', 'fields': {'category': 'tv', 'series': 'Star Trek', 'season': 1, 'disc': 1}}]
+        cycle, path = self.make_cycle(obs, category='tv')
+        ref = {'id': 'voyager', 'trusted': True, 'facts': {'media_type': 'tv', 'series': 'Star Trek: Voyager',
+               'season': 1, 'disc': 1}, 'sources': {'1': {'source_id': 1, 'episode': 2}}}
+        class NeverEngram:
+            def analyze(self, *args):
+                raise AssertionError('independent fallback is unnecessary for qualified masterlist')
+        outcome = self.assess(cycle, mode='production', masterlist=[ref], engram=NeverEngram())
+        self.assertEqual(outcome['classification'], 'DIRECT_PUBLISH_MASTERLIST')
+        self.assertFalse(path.exists())
+
+    def test_benchmark_audio_never_calls_engram(self):
+        cycle, path = self.make_cycle([], category='music')
+        class NeverEngram:
+            def analyze(self, *args):
+                raise AssertionError('audio import must never be attempted')
+        outcome = self.assess(cycle, mode='benchmark', engram=NeverEngram())
+        self.assertEqual(outcome['engram_use'], 'not_applicable_audio')
+        self.assertTrue(path.exists())
+
     def test_conflict_engram_C_and_failed_mapping_D(self):
         obs = [self.vision('one', 'Film'), self.vision('two', 'Other')]
         cycle, path = self.make_cycle(obs)

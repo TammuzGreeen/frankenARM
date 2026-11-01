@@ -385,6 +385,51 @@ class Handler(BaseHTTPRequestHandler):
             except (OSError, ValueError):
                 self._send({'error': 'masterlists unavailable'}, 409)
             return
+        if route.path == '/api/benchmark/masterlists/export':
+            from .masterlist_export import individual, bundle
+            root = self.server.config.path('benchmark_state_root')
+            folder = self.server.config.path('masterlist_dir') or root / 'masterlists'
+            if folder.is_symlink() or not folder.resolve().is_relative_to(root.resolve()):
+                self._send({'error': 'unsafe masterlist directory'}, 403)
+                return
+            args = parse_qs(route.query)
+            try:
+                if 'id' in args and len(args['id']) == 1:
+                    fmt = args.get('format', ['json'])[0]
+                    data = individual(folder, args['id'][0], fmt)
+                    kind, name = ('application/json', 'masterlist.json') if fmt == 'json' else (
+                        'application/yaml', 'masterlist.yaml')
+                elif not args:
+                    data, kind, name = bundle(folder, root), 'application/zip', 'uarm-masterlists.zip'
+                else:
+                    raise ValueError('invalid export selection')
+                self.send_response(200)
+                self.send_header('Content-Type', kind)
+                self.send_header('Content-Disposition', 'attachment; filename="' + name + '"')
+                self.send_header('Cache-Control', 'no-store')
+                self.send_header('X-Content-Type-Options', 'nosniff')
+                self.send_header('Content-Length', str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            except (ValueError, OSError, KeyError):
+                self._send({'error': 'masterlist export unavailable'}, 400)
+            return
+        if route.path.startswith('/api/benchmark/masterlists/discdb-export/'):
+            import re
+            export_id = route.path.removeprefix('/api/benchmark/masterlists/discdb-export/')
+            if not re.fullmatch(r'[0-9a-f]{32}', export_id):
+                self._send({'error': 'invalid export ID'}, 400)
+                return
+            root = self.server.config.path('benchmark_state_root') / 'exports'
+            output = root / (export_id + '.json')
+            if root.is_symlink() or output.is_symlink() or not output.is_file():
+                self._send({'error': 'export unavailable'}, 404)
+                return
+            try:
+                self._send(json.loads(output.read_text()))
+            except (OSError, ValueError):
+                self._send({'error': 'export unreadable'}, 500)
+            return
         if route.path.startswith('/api/benchmark/live/'):
             from .benchmark_view import inventory
             try:
@@ -398,11 +443,18 @@ class Handler(BaseHTTPRequestHandler):
             run_id = route.path.removeprefix('/api/benchmark/pending/')
             try:
                 pending = inspect(self.server.config.path('benchmark_state_root'), run_id)
+                from .masterlists import match_references
+                observations = pending.get('vision') or []
+                categories = [o.get('fields', {}).get('category') for o in observations
+                              if isinstance(o, dict) and isinstance(o.get('fields'), dict)]
+                preview = match_references(pending.get('masterlist_candidates', []), observations,
+                    categories[0] if len(categories) == 2 and categories[0] == categories[1] else None)
                 self._send({'run_id': run_id, 'state': pending['state'],
                              'photo_url': '/api/benchmark/snapshots/' + pending['photo'],
                              'full_photo_url': '/api/benchmark/snapshots/' + pending['photo'].removesuffix('.jpg') + '-full.jpg',
                             'vision': pending.get('vision'),
-                            'masterlist_candidates': pending.get('masterlist_candidates'),
+                             'masterlist_candidates': pending.get('masterlist_candidates'),
+                             'masterlist_preview': {k: v for k, v in preview.items() if k != 'reference'},
                             'disc_readiness': pending.get('disc_readiness'),
                              'operator_action': ('inspect photo and results; then continue this exact run ID'
                                                  if pending['state'] == 'awaiting_operator'
@@ -618,8 +670,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == '/api/benchmark/masterlists/import':
             from .masterlists import expand
             from .benchmark import durable_json
-            if set(body) != {'document'} or not isinstance(body['document'], dict):
-                self._send({'error': 'JSON masterlist document required'}, 400)
+            if (set(body) not in ({'document'}, {'text', 'format'}) or
+                    ('document' in body and not isinstance(body['document'], dict))):
+                self._send({'error': 'JSON/YAML masterlist document required'}, 400)
                 return
             root = self.server.config.path('benchmark_state_root')
             folder = self.server.config.path('masterlist_dir') or root / 'masterlists'
@@ -627,23 +680,64 @@ class Handler(BaseHTTPRequestHandler):
                 self._send({'error': 'unsafe masterlist directory'}, 403)
                 return
             try:
-                refs = expand(body['document'], 'web-import')
+                if 'text' in body:
+                    if not isinstance(body['text'], str) or body['format'] not in ('json', 'yaml'):
+                        raise ValueError('invalid text import')
+                    if body['format'] == 'yaml':
+                        import yaml
+                        document = yaml.safe_load(body['text'])
+                    else:
+                        document = json.loads(body['text'])
+                else:
+                    document = body['document']
+                refs = expand(document, 'web-import')
                 if not refs or len(refs) > 100:
                     raise ValueError('empty or oversized masterlist')
-                # A Web upload is descriptive until separately scoped and
-                # confirmed; imported approval/provenance flags are not trusted.
-                record = dict(body['document'])
-                record['provenance'] = 'imported-unverified'
-                record.pop('scan_sha256', None)
-                record.pop('snapshot_sha256', None)
+                # Preserve original provenance losslessly. The importer file
+                # prefix is an explicit unverified policy gate, not approval.
+                record = dict(document)
                 import uuid
                 folder.mkdir(parents=True, exist_ok=True)
+                from .benchmark import load_masterlists
+                existing = {ref['id'] for ref in load_masterlists(folder)}
+                if any(ref['id'] in existing for ref in refs):
+                    raise ValueError('masterlist ID already exists; no overwrite')
                 name = 'import-' + uuid.uuid4().hex + '.json'
                 durable_json(folder / name, record)
                 self._send({'file': name, 'references': len(refs),
                             'publication_status': 'unverified; no publication authority'}, 201)
             except (ValueError, OSError, TypeError):
                 self._send({'error': 'invalid masterlist'}, 400)
+            return
+        if self.path == '/api/benchmark/masterlists/discdb-export':
+            from .masterlist_export import discdb_handoff
+            from .benchmark import durable_json, load_masterlists
+            import uuid
+            if set(body) != {'id'} or not isinstance(body['id'], str):
+                self._send({'error': 'reference ID or all required'}, 400)
+                return
+            root = self.server.config.path('benchmark_state_root')
+            folder = self.server.config.path('masterlist_dir') or root / 'masterlists'
+            if folder.is_symlink() or not folder.resolve().is_relative_to(root.resolve()):
+                self._send({'error': 'unsafe masterlist directory'}, 403)
+                return
+            try:
+                references = load_masterlists(folder)
+                selected = references if body['id'] == 'all' else [r for r in references if r['id'] == body['id']]
+                if not selected or (body['id'] != 'all' and len(selected) != 1):
+                    raise ValueError('reference unavailable or ambiguous')
+                document = discdb_handoff(selected)
+                export_id = uuid.uuid4().hex
+                export_root = root / 'exports'
+                if export_root.is_symlink():
+                    raise ValueError('unsafe export directory')
+                durable_json(export_root / (export_id + '.json'), document)
+                self._send({'export_id': export_id, 'records': len(document['records']),
+                            'compatible': sum(r['disc_data'] is not None for r in document['records']),
+                            'errors': {r['reference_id']: r['errors'] for r in document['records'] if r['errors']},
+                            'url': '/api/benchmark/masterlists/discdb-export/' + export_id}, 201)
+            except (ValueError, OSError, TypeError, KeyError):
+                self._send({'error': 'DiscDB handoff export blocked'}, 400)
             return
         if self.path == '/api/physical/photo':
             if not self.server.hardware_enabled or not self.server.hardware_camera or body:

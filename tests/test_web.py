@@ -41,6 +41,7 @@ class WebTests(unittest.TestCase):
         durable_json(root / 'monitor-status.json', {'state': 'awaiting_operator', 'run_id': run_id})
         self.assertEqual(self.get('/api/status')['benchmark_run_id'], run_id)
         self.assertEqual(len(self.get('/api/benchmark/pending/' + run_id)['vision']), 2)
+        self.assertEqual(self.get('/api/benchmark/pending/' + run_id)['masterlist_preview']['status'], 'unmatched')
         with urllib.request.urlopen(self.base + '/api/benchmark/snapshots/' + photo_name) as response:
             self.assertEqual(response.read(), photo.read_bytes())
         with self.assertRaises(urllib.error.HTTPError) as err:
@@ -52,6 +53,23 @@ class WebTests(unittest.TestCase):
             self.post('/api/benchmark/continue', {'run_id': run_id})
         self.assertEqual(err.exception.code, 409)
         err.exception.close()
+
+    def test_pending_masterlist_preview_is_descriptive_only(self):
+        root = Path(self.tmp.name) / 'benchmark'
+        run_id = 'e' * 32
+        candidate = {'id': 'fixture/s1d1', 'trusted': True, 'facts': {
+            'media_type': 'tv', 'series': 'Star Trek: Voyager', 'season': 1, 'disc': 1},
+            'aliases': ['Voyager'], 'sources': {}}
+        record = {'run_id': run_id, 'photo': 'fixture.jpg', 'state': 'awaiting_operator',
+                  'vision': [{'model': 'one', 'fields': {'category': 'tv', 'series': 'Voyager', 'season': 1, 'disc': 1}},
+                             {'model': 'two', 'fields': {'category': 'tv', 'series': 'Star Trek', 'season': 1, 'disc': 1}}],
+                  'masterlist_candidates': [candidate]}
+        durable_json(root / 'insertions' / (run_id + '.json'), record)
+        response = self.get('/api/benchmark/pending/' + run_id)
+        self.assertEqual(response['masterlist_preview']['id'], candidate['id'])
+        self.assertNotIn('reference', response['masterlist_preview'])
+        self.assertEqual(response['masterlist_preview']['source_mapping'],
+                         'explicit only; not inferred from episode order')
 
     def test_open_tray_preview_only_when_benchmark_mode_is_enabled(self):
         root = Path(self.tmp.name) / 'benchmark'
@@ -155,11 +173,36 @@ class WebTests(unittest.TestCase):
         result = self.post('/api/benchmark/masterlists/import', {'document': document})
         self.assertEqual(result['publication_status'], 'unverified; no publication authority')
         saved = json.loads((Path(self.tmp.name) / 'benchmark' / 'masterlists' / result['file']).read_text())
-        self.assertEqual(saved['provenance'], 'imported-unverified')
-        self.assertNotIn('scan_sha256', saved)
+        self.assertEqual(saved['provenance'], 'operator-confirmed')
+        self.assertIn('scan_sha256', saved)  # Lossless archive, not policy approval.
         refs = self.get('/api/benchmark/masterlists')['items']
+        self.assertFalse(refs[0]['trusted'])
         self.assertEqual(refs[0]['facts']['series'], 'Star Trek: Voyager')
         self.assertEqual(refs[0]['episode_names']['1'], 'Caretaker')
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self.post('/api/benchmark/masterlists/import', {'document': document})
+        self.assertEqual(error.exception.code, 400); error.exception.close()
+
+    def test_masterlist_export_and_local_discdb_status(self):
+        document = {'id': 'fixture', 'facts': {'media_type': 'tv', 'series': 'Fixture',
+                    'season': 1, 'disc': 2}, 'sources': {'0': {'source_id': 0, 'episode': 1}},
+                    'provenance': ['test-only']}
+        self.post('/api/benchmark/masterlists/import', {'document': document})
+        with urllib.request.urlopen(self.base + '/api/benchmark/masterlists/export?id=fixture&format=json') as reply:
+            exported = json.load(reply)
+        self.assertEqual(exported, document)
+        with urllib.request.urlopen(self.base + '/api/benchmark/masterlists/export?id=fixture&format=yaml') as reply:
+            self.assertIn(b'Fixture', reply.read())
+        with urllib.request.urlopen(self.base + '/api/benchmark/masterlists/export') as reply:
+            self.assertEqual(reply.headers['Content-Type'], 'application/zip')
+        status = self.post('/api/benchmark/masterlists/discdb-export', {'id': 'all'})
+        self.assertEqual(status['compatible'], 0)
+        self.assertIn('fixture', status['errors'])
+        self.assertEqual(self.get(status['url'])['supported_engram_write_api'], False)
+        yaml_text = 'id: yaml-fixture\nfacts:\n  media_type: movie\n  title: Sample Film\nprovenance:\n  - fixture only\n'
+        imported = self.post('/api/benchmark/masterlists/import', {'text': yaml_text, 'format': 'yaml'})
+        self.assertEqual(imported['publication_status'], 'unverified; no publication authority')
+        self.assertIn('yaml-fixture', [r['id'] for r in self.get('/api/benchmark/masterlists')['items']])
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(dir=STATE)

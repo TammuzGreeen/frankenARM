@@ -42,12 +42,10 @@ def video_assignments(category, selected, observations, *, explicit=None):
             len(episodes) != len(sources) or len(set(episodes)) != len(episodes) or
             type(first['season']) is not int or first['season'] < 1):
         return {}
-    if explicit is None:
-        mapping = dict(zip(sources, sorted(episodes)))
-    else:
-        if set(explicit) != set(sources) or sorted(explicit.values()) != sorted(episodes):
-            return {}
-        mapping = explicit
+    if (not isinstance(explicit, dict) or set(explicit) != set(sources) or
+            sorted(explicit.values()) != sorted(episodes)):
+        return {}  # Source order never establishes episode identity.
+    mapping = explicit
     return {source: {'series': first['series'], 'season': first['season'],
                      'episode': mapping[source], 'source_id': source, **version}
             for source in sources}

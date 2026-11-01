@@ -43,24 +43,48 @@ def _digest(path):
     return digest.hexdigest()
 
 
-def masterlist_facts(reference, *, category, source, scan, snapshot):
+def masterlist_facts(reference, *, category, source, scan, snapshot, trusted_match=False):
     """Require independently sourced, exact scan/photo scope and explicit mapping."""
-    if not isinstance(reference, dict) or not isinstance(reference.get('provenance'), str):
+    if not isinstance(reference, dict):
         return None
-    if reference['provenance'] not in ('operator-confirmed', 'independent-catalog'):
-        return None
-    if (not scan or not snapshot or reference.get('scan_sha256') != _digest(scan) or
-            reference.get('snapshot_sha256') != _digest(snapshot)):
+    if trusted_match and reference.get('trusted') is True:
+        anchor = reference.get('facts', {})
+        if (not isinstance(anchor, dict) or anchor.get('media_type') != category or
+                type(anchor.get('disc')) is not int or
+                (category == 'tv' and (type(anchor.get('season')) is not int or
+                                       not isinstance(anchor.get('series'), str))) or
+                (category == 'movie' and not isinstance(anchor.get('title'), str))):
+            return None
+    elif ((isinstance(reference.get('file'), str) and reference['file'].startswith('import-')) or
+          reference.get('provenance') not in ('operator-confirmed', 'independent-catalog') or
+          not scan or not snapshot or reference.get('scan_sha256') != _digest(scan) or
+          reference.get('snapshot_sha256') != _digest(snapshot)):
         return None
     mappings = reference.get('sources')
     if not isinstance(mappings, dict):
         return None
     facts = mappings.get(str(source))
-    if (not isinstance(facts, dict) or facts.get('source_id') != source or
-            reference.get('category') != category):
+    if not isinstance(facts, dict) or facts.get('source_id') != source:
+        return None
+    if trusted_match and reference.get('trusted') is True:
+        anchor = reference['facts']
+        facts = {**({'series': anchor['series'], 'season': anchor['season']}
+                    if category == 'tv' else {'title': anchor['title']}), **facts}
+        if anchor.get('edition') is not None:
+            facts.setdefault('edition', anchor['edition'])
+            facts.setdefault('version', anchor['edition'])
+        if identity(category, {**facts, 'category': category}) != identity(category, {
+                **anchor, 'category': category}):
+            return None
+    elif reference.get('category') != category:
         return None
     if category == 'tv':
-        episodes = [(f.get('series'), f.get('season'), f.get('episode'))
+        if any(not isinstance(f, dict) or type(f.get('source_id')) is not int or
+               str(f['source_id']) != str(key) for key, f in mappings.items()):
+            return None
+        episodes = [(f.get('series', anchor['series']) if trusted_match and reference.get('trusted') is True else f.get('series'),
+                     f.get('season', anchor['season']) if trusted_match and reference.get('trusted') is True else f.get('season'),
+                     f.get('episode'))
                     for f in mappings.values() if isinstance(f, dict)]
         if (len(episodes) != len(mappings) or
                 any(not isinstance(series, str) or type(season) is not int or
@@ -122,6 +146,10 @@ def evaluate(store, cycle, source, observations, *, masterlist=None, engram=None
         return report
     selected = scope.get('source_plan', {}).get('selected', [])
     candidates = []
+    from .masterlists import compare, match_references
+    references = masterlist if isinstance(masterlist, list) else [masterlist]
+    trusted_match = match_references(references, originals, category)
+    report['trusted_masterlist'] = {k: v for k, v in trusted_match.items() if k != 'reference'}
     if snapshot and scope.get('scan_reference') and scope.get('photo_disc_confirmed') is True:
         vision = video_assignments(category, selected, originals,
                                    explicit=explicit_assignments)
@@ -130,21 +158,22 @@ def evaluate(store, cycle, source, observations, *, masterlist=None, engram=None
     else:
         report['blockers'].append('confirmed photo-to-scan association missing')
     if any(claim(o) for o in (a, b)) and scope.get('photo_disc_confirmed') is True:
-        from .masterlists import compare
-        references = masterlist if isinstance(masterlist, list) else [masterlist]
         fitting = []
         for reference in references:
             if not isinstance(reference, dict):
                 continue
+            trusted = (trusted_match.get('status') == 'matched' and
+                       trusted_match.get('reference') is reference)
             try:
                 facts = masterlist_facts(reference, category=category, source=source,
                     scan=scope.get('scan_reference') and Path(scope['scan_reference']) / 'scan.txt',
-                    snapshot=snapshot)
+                    snapshot=snapshot, trusted_match=trusted)
             except (OSError, ValueError):
                 facts = None
             ref_facts = reference.get('facts') or (dict(facts, media_type=category) if facts else {})
             comparison = compare({**reference, 'facts': ref_facts}, (a, b))
             if (facts and comparison.get('status') == 'compatible' and
+                    (reference.get('trusted') is not True or trusted) and
                     identity(category, {**facts, 'category': category}) ==
                     identity(category, {**ref_facts, 'category': category})):
                 fitting.append((reference, facts))

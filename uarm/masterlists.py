@@ -1,10 +1,23 @@
 """Bounded, descriptive Recognition Helper references; no implicit release approval."""
+import copy
+import hashlib
 import json
 import re
 import unicodedata
 from pathlib import Path
 
 ALIASES = json.loads(Path(__file__).with_name('identity_aliases.json').read_text())
+
+# Pin the two real references in Recognition Helper's repository. The Cedar
+# Valley example is intentionally synthetic and is never a trusted reference.
+TRUSTED_HELPER = {
+    'helper-tos-s01d06.json': (
+        'tests/fixtures/historical/arm-season-queue/examples/masterlist-drafts/tos/arm_vision_masterlist_v2.json',
+        '2410a8a37497e872fe25401b037eb3c7744066e890b0e04a4c4a8a67094e67ad'),
+    'helper-tng-s02.json': (
+        'tests/fixtures/historical/arm-season-queue/examples/masterlists/verified-metadata/tng/tng_season_02.json',
+        'f5efaed5f4714cca9043eaa169a826c89f858cc340c6149561a94211cf7820be'),
+}
 
 
 def normalize(value):
@@ -43,7 +56,12 @@ def expand(data, source):
                        'expected_count': len(episodes), 'sources': disc.get('sources', {}),
                        'provenance': data.get('provenance', []), 'file': source,
                        'legacy_approved': data.get('approved'),
-                       'unresolved': disc.get('unresolved', [])})
+                       'unresolved': disc.get('unresolved', []),
+                       'descriptive_disc': copy.deepcopy(disc),
+                       'edition_name': data.get('edition_name'),
+                       'disc_totals': copy.deepcopy(data.get('disc_totals', {})),
+                       'historical_source_pairs': copy.deepcopy(data.get('historical_source_pairs', [])),
+                       'reference_origin': copy.deepcopy(data.get('reference_origin'))})
     return result
 
 
@@ -59,15 +77,58 @@ def load(folder):
         if path.is_symlink() or not path.is_file() or path.stat().st_size > 1024 * 1024:
             raise ValueError('unsafe masterlist file')
         if path.suffix.lower() == '.json':
-            content = json.loads(path.read_text())
+            raw = path.read_bytes()
+            content = json.loads(raw)
         else:
             try:
                 import yaml
             except ImportError as exc:
                 raise ValueError('PyYAML required to import YAML masterlists') from exc
             content = yaml.safe_load(path.read_text())
-        result.extend(expand(content, path.name))
+        records = expand(content, path.name)
+        pinned = TRUSTED_HELPER.get(path.name)
+        trusted = bool(pinned and path.suffix.lower() == '.json' and
+                       hashlib.sha256(raw).hexdigest() == pinned[1])
+        for record in records:
+            record['trusted'] = trusted
+            if trusted:
+                record['trusted_origin'] = 'recognition-helper/' + pinned[0]
+                record['trusted_sha256'] = pinned[1]
+            result.append(record)
     return result
+
+
+def import_helper(repository, folder):
+    """Copy only pinned originals; never replace local edits or corrections."""
+    repository, folder = Path(repository), Path(folder)
+    if repository.is_symlink() or folder.is_symlink():
+        raise ValueError('unsafe masterlist root')
+    imports = []
+    for name, (relative, digest) in TRUSTED_HELPER.items():
+        source = repository / relative
+        if (source.is_symlink() or not source.is_file() or source.stat().st_size > 1024 * 1024):
+            raise ValueError('trusted helper reference unavailable')
+        raw = source.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != digest or not expand(json.loads(raw), name):
+            raise ValueError('helper masterlist differs from pinned reference')
+        folder.mkdir(parents=True, exist_ok=True)
+        target = folder / name
+        if target.is_symlink():
+            raise ValueError('unsafe imported masterlist')
+        if target.exists():
+            if not target.is_file() or target.read_bytes() != raw:
+                raise ValueError('existing UARM reference differs; refusing overwrite')
+            action = 'already_imported'
+        else:
+            with target.open('xb') as output:
+                output.write(raw)
+                output.flush()
+                import os
+                os.fsync(output.fileno())
+            action = 'imported'
+        imports.append({'file': name, 'action': action, 'sha256': digest,
+                        'disc_references': len(expand(json.loads(raw), name))})
+    return imports
 
 
 def compare(reference, observations):
@@ -87,6 +148,9 @@ def compare(reference, observations):
     for observation in observations if isinstance(observations, (list, tuple)) else []:
         fields = observation.get('fields') if isinstance(observation, dict) else None
         if not isinstance(fields, dict) or observation.get('error'):
+            continue
+        if fields.get('category') is not None and fields['category'] != facts.get('media_type'):
+            conflicts.append({'model': observation.get('model'), 'field': 'category'})
             continue
         observed = fields.get('series') if facts.get('media_type') == 'tv' else fields.get('title')
         name = normalize(observed) if isinstance(observed, str) else ''
@@ -108,3 +172,38 @@ def compare(reference, observations):
     return {'status': 'compatible', 'support': support, 'broad_franchise_claims': broad,
             'canonical': canonical, 'reference_id': reference.get('id'),
             'confidence': 'descriptive only; provenance and exact source mapping unverified'}
+
+
+def match_references(references, observations, category):
+    """Require a unique trusted series/season/disc anchor, not franchise/order."""
+    candidates, conflicts = [], []
+    for reference in references if isinstance(references, list) else []:
+        if not isinstance(reference, dict) or reference.get('trusted') is not True:
+            continue
+        facts = reference.get('facts', {})
+        if (not isinstance(facts, dict) or facts.get('media_type') != category or
+                type(facts.get('disc')) is not int or facts['disc'] < 1 or
+                (category == 'tv' and (type(facts.get('season')) is not int or facts['season'] < 1))):
+            continue
+        comparison = compare(reference, observations)
+        if comparison['status'] == 'conflict':
+            conflicts.append({'id': reference.get('id'), 'conflicts': comparison.get('conflicts', [])})
+            continue
+        if comparison['status'] != 'compatible':
+            continue
+        anchored = any(isinstance(o, dict) and isinstance(o.get('fields'), dict) and
+                       not o.get('error') and
+                       o.get('model') in comparison.get('support', []) and
+                       o['fields'].get('category') == category and
+                       o['fields'].get('disc') == facts['disc'] and
+                       (category != 'tv' or o['fields'].get('season') == facts['season'])
+                       for o in (observations if isinstance(observations, (list, tuple)) else []))
+        if anchored:
+            candidates.append(reference)
+    if len(candidates) == 1:
+        ref = candidates[0]
+        return {'status': 'matched', 'reference': ref, 'id': ref.get('id'),
+                'comparison': compare(ref, observations), 'conflicts': conflicts,
+                'source_mapping': 'explicit only; not inferred from episode order'}
+    return {'status': 'ambiguous' if candidates else 'unmatched',
+            'candidates': [r.get('id') for r in candidates], 'conflicts': conflicts}

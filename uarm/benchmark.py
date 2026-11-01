@@ -206,9 +206,10 @@ def manifest(store, cycle, run_root):
 def terminal_engram(reports):
     """Do not clean if an import failed, timed out or remains in human review."""
     return bool(reports) and all(
-        isinstance(r, dict) and isinstance(r.get('engram'), dict) and
+        isinstance(r, dict) and (r.get('engram_use') == 'not_applicable_audio' or (
+        isinstance(r.get('engram'), dict) and
         r['engram'].get('status') in ('complete', 'unresolved') and
-        r['engram'].get('job', {}).get('state') in ('completed', 'failed')
+        r['engram'].get('job', {}).get('state') in ('completed', 'failed')))
         for r in reports)
 
 
@@ -316,6 +317,8 @@ async def run_benchmark(state, *, camera, snapshot, rip, engram, run_id=None, **
             organized_cleanup = []
             if terminal_engram(results) and engram is not None:
                 for item in results:
+                    if not isinstance(item.get('engram'), dict):
+                        continue  # Audio is never sent to Engram.
                     source = item['source_id']
                     try:
                         staged_result = engram.cleanup_job_copy(cycle, source, item['engram'])

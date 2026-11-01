@@ -67,6 +67,7 @@ async function refresh() {
           element('p', `Vision 1: ${JSON.stringify(pending.vision?.[0]?.fields || pending.vision?.[0]?.error || 'pending')}`, $('benchmark-inventory'));
           element('p', `Vision 2: ${JSON.stringify(pending.vision?.[1]?.fields || pending.vision?.[1]?.error || 'pending')}`, $('benchmark-inventory'));
           element('p', `Masterlist candidates: ${pending.masterlist_candidates?.length ?? 0}`, $('benchmark-inventory'));
+          element('p', `Preliminary trusted reference: ${pending.masterlist_preview?.id || pending.masterlist_preview?.status || 'none'} (photo/scan ownership still required)`, $('benchmark-inventory'));
           const photo = element('a', 'Inspect retained disc crop', $('benchmark-inventory')); photo.href = pending.photo_url;
           const full = element('a', ' · Inspect full frame (if available)', $('benchmark-inventory')); full.href = pending.full_photo_url;
         } catch (_) { /* A terminal report remains inspectable in history. */ }
@@ -87,7 +88,7 @@ async function refresh() {
           for (const source of result.report.results || []) {
             element('p', `Source ${source?.source_id ?? '?'}: ${source?.classification || 'unresolved'} · ${source?.blockers?.join('; ') || 'no policy blockers'}`, panel);
             element('p', `Vision 1: ${JSON.stringify(source?.vision_model_1?.fields || source?.vision_model_1?.error || 'missing')} · Vision 2: ${JSON.stringify(source?.vision_model_2?.fields || source?.vision_model_2?.error || 'missing')}`, panel);
-            element('p', `Masterlist: ${source?.masterlist_match?.id || 'unresolved'} · Engram job: ${source?.engram?.job_id ?? 'none'} · ${source?.engram?.status || 'not used'} · TMDB: ${source?.engram?.tmdb_configured === true ? 'configured' : 'unconfigured/unknown'} · source mapping: ${JSON.stringify(source?.engram?.sources || {})}`, panel);
+            element('p', `Trusted masterlist: ${source?.trusted_masterlist?.id || source?.trusted_masterlist?.status || 'unresolved'} · source assignment: ${JSON.stringify(source?.masterlist_match?.sources?.[String(source?.source_id)] || 'not established')} · Engram job: ${source?.engram?.job_id ?? 'none'} · ${source?.engram?.status || 'not used'} · TMDB: ${source?.engram?.tmdb_configured === true ? 'configured' : 'unconfigured/unknown'} · source mapping: ${JSON.stringify(source?.engram?.sources || {})}`, panel);
           }
           element('p', `Cleanup: ${JSON.stringify(result.cleanup)}`, panel);
         } catch (error) { notice(error.message, true); }
@@ -236,19 +237,51 @@ for (const button of document.querySelectorAll('[data-tab]')) button.addEventLis
   if (activeTab === 'history') {offset = 0; history();}
 });
 $('more').addEventListener('click', () => history(true));
+let masterlistRows = [];
+function renderMasterlists() {
+  const list = $('masterlist-list'), selector = $('masterlist-select');
+  const selected = selector.value, query = $('masterlist-search').value.trim().toLowerCase();
+  list.replaceChildren(); selector.replaceChildren();
+  const all = element('option', 'All references (TheDiscDB handoff)', selector); all.value = 'all';
+  for (const ref of masterlistRows) {
+    const option = element('option', `${ref.id} · ${ref.trusted ? 'trusted' : 'unverified'}`, selector);
+    option.value = ref.id;
+    const summary = `${ref.id} ${ref.facts?.series || ref.facts?.title || ''} ${ref.facts?.season ?? ''} ${ref.facts?.disc ?? ''}`;
+    if (query && !summary.toLowerCase().includes(query)) continue;
+    const row = element('div', '', list); row.className = 'source';
+    element('h4', `${ref.id} · ${ref.trusted ? 'trusted Recognition Helper' : 'unverified'} · ${ref.file}`, row);
+    element('p', `${ref.facts?.series || ref.facts?.title || 'identity unresolved'} · season ${ref.facts?.season ?? '—'} · disc ${ref.facts?.disc ?? '—'} · ${ref.expected_count ?? ref.facts?.episodes?.length ?? '—'} episodes`, row);
+    element('p', `Aliases: ${JSON.stringify(ref.aliases || [])} · explicit sources: ${JSON.stringify(ref.sources || {})}`, row);
+    element('p', `Provenance: ${JSON.stringify(ref.provenance || [])}`, row);
+  }
+  selector.value = [...selector.options].some(o => o.value === selected) ? selected : 'all';
+}
 async function masterlists() {
   try {
     const data = await api('/api/benchmark/masterlists');
-    $('masterlist-list').textContent = JSON.stringify(data.items.map(ref => ({id:ref.id, file:ref.file,
-      facts:ref.facts, aliases:ref.aliases, sources:ref.sources, expected_count:ref.expected_count})), null, 2);
+    masterlistRows = data.items; renderMasterlists();
   } catch (error) {notice(error.message, true);}
 }
 $('masterlist-refresh').addEventListener('click', masterlists);
+$('masterlist-search').addEventListener('input', renderMasterlists);
+for (const fmt of ['json','yaml']) $('masterlist-export-' + fmt).addEventListener('click', () => {
+  const id = $('masterlist-select').value;
+  if (!id || id === 'all') {notice('Select one reference for individual export.', true); return;}
+  window.location.assign(`/api/benchmark/masterlists/export?id=${encodeURIComponent(id)}&format=${fmt}`);
+});
+$('masterlist-discdb').addEventListener('click', async () => {
+  try {
+    const result = await api('/api/benchmark/masterlists/discdb-export', {method:'POST',
+      headers:{'Content-Type':'application/json'}, body:JSON.stringify({id:$('masterlist-select').value || 'all'})});
+    const status = $('masterlist-discdb-status'); status.replaceChildren();
+    element('span', `${result.compatible}/${result.records} compatible; ${JSON.stringify(result.errors)} · local handoff only, never submitted. `, status);
+    const link = element('a', 'Download handoff/report', status); link.href = result.url; link.download = 'uarm-discdb-handoff.json';
+  } catch (error) {notice(error.message, true);}
+});
 $('masterlist-import').addEventListener('click', async () => {
   try {
-    const document = JSON.parse($('masterlist-json').value);
     const result = await api('/api/benchmark/masterlists/import', {method:'POST',
-      headers:{'Content-Type':'application/json'}, body:JSON.stringify({document})});
+      headers:{'Content-Type':'application/json'}, body:JSON.stringify({text:$('masterlist-json').value,format:$('masterlist-format').value})});
     notice(`Imported ${result.file}: ${result.publication_status}`); masterlists();
   } catch (error) {notice(error.message, true);}
 });

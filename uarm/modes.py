@@ -26,7 +26,8 @@ async def assess_cycle(store, cycle, *, mode, publish_root, masterlist=None,
         kwargs = dict(masterlist=masterlist, snapshot=scope.get('snapshot_reference'),
                       publish_root=publish_root, explicit_assignments=explicit_assignments)
         base = evaluate(store, cycle, sid, observations, **kwargs)
-        should_invoke = mode == 'benchmark' or disagreement(row['category'], observations)
+        should_invoke = (row['category'] in ('movie', 'tv')) and (mode == 'benchmark' or (base['classification'] == 'REMAIN_DETAINED' and
+                                                disagreement(row['category'], observations)))
         result = None
         if should_invoke:
             engram_started = time.monotonic()
@@ -45,6 +46,8 @@ async def assess_cycle(store, cycle, *, mode, publish_root, masterlist=None,
             store.record(cycle, f'engram_source_{sid}', result)
             store.record(cycle, f'seconds_engram_{sid}', round(time.monotonic() - engram_started, 3))
         outcome = evaluate(store, cycle, sid, observations, engram=result, **kwargs)
+        if row['category'] not in ('movie', 'tv'):
+            outcome['engram_use'] = 'not_applicable_audio'
         if mode == 'benchmark' and result is not None:
             outcome['engram_use'] = ('benchmark_only' if base['classification'] in
                                      ('DIRECT_PUBLISH_VISION', 'DIRECT_PUBLISH_MASTERLIST') or

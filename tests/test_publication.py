@@ -33,7 +33,7 @@ class PublicationTests(unittest.TestCase):
     def test_tv_mapping_requires_confirmed_count_and_no_duplicate(self):
         good = [vision('one', category='tv', series='Series', season=2, episodes=[1, 2]),
                 vision('two', category='tv', series='Series', season=2, episodes=[1, 2])]
-        self.assertEqual(video_assignments('tv', [3, 7], good)[7]['episode'], 2)
+        self.assertEqual(video_assignments('tv', [3, 7], good), {})
         self.assertEqual(video_assignments('tv', [3], good), {})
         self.assertEqual(video_assignments('tv', [3, 7], good, explicit={3: 1, 7: 1}), {})
         self.assertEqual(video_assignments('tv', [3, 7], good,
