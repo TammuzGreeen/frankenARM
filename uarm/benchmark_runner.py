@@ -119,6 +119,8 @@ async def run_forever(mode, *, makemkv, makemkv_settings, ollama, models, engram
                    'supervisor_start': process_start(os.getpid()),
                    'state': 'recognizing'}
         durable_json(pending_path, pending)
+        durable_json(status, {'state': 'recognizing', 'run_id': insertion_id,
+                              'photo': photo.name, 'at': begun})
         # The copied photo is the only image sent to the two local models.
         observations = await two_local(ollama, models, [photo],
             timeout=config.model_timeout if config else 90,
@@ -154,6 +156,9 @@ async def run_forever(mode, *, makemkv, makemkv_settings, ollama, models, engram
                                samples=samples, interval=poll_seconds, sample=sample_camera,
                                settle=config.camera_settle_seconds, threshold=config.recognition_threshold)
     with DriveLease(state):
+        durable_json(status, {'state': 'monitoring', 'at': time.time(),
+            'calibration': 'requires empty open tray; not yet verified',
+            'operator_action': 'open tray while empty, allow stable calibration, then insert one disc'})
         while mode.enabled():
             try:
                 qualify_drive(drive, generic)
@@ -167,6 +172,9 @@ async def run_forever(mode, *, makemkv, makemkv_settings, ollama, models, engram
                 event = await monitor.step()
                 if isinstance(event, dict):
                     durable_json(status, {'state': 'completed_or_blocked', 'at': time.time(), **event})
+                elif event == 'open':
+                    durable_json(status, {'state': 'calibrating_empty_tray', 'at': time.time(),
+                        'calibration': 'operator must confirm tray is empty; three stable samples required'})
                 elif event == 'closed_without_photo':
                     durable_json(status, {'state': 'blocked', 'at': time.time(),
                                           'error': 'tray closed without a qualified photo'})

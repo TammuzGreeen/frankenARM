@@ -1,6 +1,9 @@
 import tempfile
 import unittest
+import io
+import json
 from pathlib import Path
+from unittest.mock import patch
 
 from uarm.config import ConfigurationError, FIELDS, init_makemkv_settings, load, parse_env, preflight
 
@@ -69,3 +72,22 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(settings.stat().st_mode & 0o777, 0o600)
         with self.assertRaises(ConfigurationError):
             init_makemkv_settings(config)
+
+    def test_engram_staging_preflight_requires_runner_write_access(self):
+        root = Path(self.temp.name)
+        stage = root / 'engram' / 'staging'
+        stage.mkdir(parents=True)
+        c = load(self.env, environ={'UARM_STATE': str(root), 'UARM_ENGRAM_ENABLED': '1',
+            'UARM_ENGRAM_URL': 'http://127.0.0.1:18737',
+            'UARM_ENGRAM_STAGING': str(stage)})
+        def reply(*args, **kwargs):
+            return io.BytesIO(json.dumps({'models': [], 'enable_fingerprint_contributions': False,
+                'discdb_contributions_enabled': False,
+                'fingerprint_disclosure_accepted': False}).encode())
+        with patch('urllib.request.build_opener') as opener:
+            opener.return_value.open.side_effect = reply
+            with patch('uarm.config.os.access', return_value=False):
+                checks = preflight(c, check_models=True)
+            self.assertFalse(next(x for x in checks if x['check'] == 'Engram staging permissions')['ok'])
+            checks = preflight(c, check_models=True)
+            self.assertTrue(next(x for x in checks if x['check'] == 'Engram staging permissions')['ok'])

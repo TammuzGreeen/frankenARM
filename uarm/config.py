@@ -310,6 +310,12 @@ def preflight(config, *, check_hardware=False, check_models=False):
         except (OSError, ValueError, TypeError, KeyError):
             item('both Ollama models', False, 'verify the local Ollama URL and installed models')
         if config.engram_enabled:
+            staging = config.path('engram_staging')
+            item('Engram staging permissions',
+                 bool(staging and staging.is_dir() and not staging.is_symlink() and
+                      staging.is_relative_to(root / 'engram') and
+                      os.access(staging, os.W_OK | os.X_OK)),
+                 'grant this runner write/traverse access only to the isolated Engram staging directory')
             try:
                 import json
                 url = config.engram_url.rstrip('/') + '/api/config'
