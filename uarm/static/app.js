@@ -29,6 +29,40 @@ async function refresh() {
   try {
     const status = await api('/api/status');
     for (const id of ['mode', 'drive', 'camera', 'makemkv', 'audio', 'vision', 'engram']) $(id).textContent = status[id];
+    $('benchmark-mode').textContent = status.benchmark_enabled ? 'enabled' : 'disabled';
+    $('benchmark-count').textContent = status.benchmark_runs;
+    $('benchmark-monitor').textContent = status.benchmark_monitor;
+    $('benchmark-error').textContent = status.benchmark_error || '';
+    const checkpoint = $('benchmark-checkpoint');
+    checkpoint.hidden = !status.benchmark_run_id;
+    if (status.benchmark_run_id) {
+      const pending = await api(`/api/benchmark/pending/${status.benchmark_run_id}`);
+      checkpoint.dataset.runId = pending.run_id;
+      $('benchmark-disc-ready').textContent = `${pending.run_id} · ${pending.disc_readiness || 'disc status unverified'}`;
+      if ($('benchmark-photo').getAttribute('src') !== pending.photo_url) {
+        $('benchmark-photo').src = pending.photo_url;
+        $('benchmark-attest').checked = false;
+      }
+      $('benchmark-vision').textContent = JSON.stringify(pending.vision, null, 2);
+      $('benchmark-masterlist').textContent = JSON.stringify(pending.masterlist_candidates, null, 2);
+    }
+    const benchmarks = await api('/api/benchmark/history');
+    $('benchmark-history').replaceChildren();
+    for (const run of benchmarks.items.slice(-10).reverse()) {
+      const button = element('button', `${run.run_id.slice(0, 10)} · ${run.category || 'incomplete'} · ${(run.classification || []).join(', ') || run.state || 'pending'} · cleanup: ${run.cleanup?.blocked?.length ? 'blocked' : run.cleanup?.state || 'recorded'}`, $('benchmark-history'));
+      button.type = 'button';
+      button.addEventListener('click', async () => {
+        try {
+          const result = await api(`/api/benchmark/runs/${run.run_id}`);
+          const panel = $('detail'); panel.replaceChildren();
+          element('h2', `Benchmark ${run.run_id}`, panel);
+          for (const source of result.report.results || []) {
+            element('p', `Source ${source?.source_id ?? '?'}: ${source?.classification || 'unresolved'} · ${source?.blockers?.join('; ') || 'no policy blockers'}`, panel);
+          }
+          element('p', `Cleanup: ${JSON.stringify(result.cleanup)}`, panel);
+        } catch (error) { notice(error.message, true); }
+      });
+    }
     $('activity').textContent = status.simulations_active ? 'Synthetic cycle running…' : 'Idle';
     $('physical-controls').hidden = !status.hardware_armed;
     $('physical-start').disabled = !!status.physical_active;
@@ -128,6 +162,16 @@ for (const button of document.querySelectorAll('[data-tab]')) button.addEventLis
   if (activeTab === 'history') {offset = 0; history();}
 });
 $('more').addEventListener('click', () => history(true));
+$('benchmark-continue').addEventListener('click', async () => {
+  if (!$('benchmark-attest').checked) { notice('Inspect the photographed disc before continuing.', true); return; }
+  try {
+    const run_id = $('benchmark-checkpoint').dataset.runId;
+    await api('/api/benchmark/continue', {method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({run_id})});
+    $('benchmark-attest').checked = false;
+    notice(`Operator approved benchmark ${run_id}. Physical scan may now begin.`);
+  } catch (error) { notice(error.message, true); }
+});
 $('simulate').addEventListener('click', async () => {
   try {await api('/api/simulate', {method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({category:$('category').value})}); notice('Synthetic cycle started.'); refresh();}

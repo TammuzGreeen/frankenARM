@@ -1,5 +1,13 @@
 # Local deployment checkpoint (2026-10-30)
 
+**Historical snapshot:** use `docs/configuration.md` and `.env.example` for
+current machine-specific configuration and preflight. The fixed LAN address
+and earlier single-run authorization text below are historical, not deployment
+defaults. The default Web service remains device-free; persistent benchmark
+mode is not currently enabled or physically qualified. Do not run an old
+fixed-address Compose command without first setting the explicit Web bind
+address and private settings in `.env`.
+
 The legacy backup handoff at `/home/linus/.local/share/arm-uarm-migration/2026-10-30/HANDOFF-STATUS.md` declares readiness. Build independently checked exited helper/ARM containers, absence of MakeMKV/abcde processes, matching `/dev/sr0` → `/dev/sg0` sysfs and MX Brio by-id video-index0 → `/dev/video0`, and no `fuser` owners at inspection time. Shared Ollama remains running. This is not a permanent device reservation.
 
 `sudo docker compose up -d --build web` starts only the software-only UARM UI at `http://192.168.9.119:18736`. State lives under `./state/`; no ARM media, databases, devices or Docker socket are mounted. Compose uses `network_mode: host` **only because Docker's bridge setup fails on this host**; the server binds only that host LAN address, not every interface. LAN requests require HTTP Basic authentication: username `uarm`, generated password in private ignored `state/.web-password`. Read it on the host with `cat state/.web-password`; never commit/share it. HTTP is not encrypted, so neither the password nor UI data is protected from interception on an untrusted network. Add TLS before use outside a trusted LAN. Build uses host networking to fetch Debian packages; this does not connect UARM to the old ARM network.

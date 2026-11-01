@@ -15,12 +15,44 @@ from unittest.mock import patch
 from uarm.web import App
 from uarm.store import Store
 from uarm.hardware import DriveLease
+from uarm.benchmark import BenchmarkMode
+from uarm.benchmark import durable_json
+from uarm.supervision import process_start
 
 STATE = Path(__file__).resolve().parents[1] / 'state'
 STATE.mkdir(exist_ok=True)
 
 
 class WebTests(unittest.TestCase):
+    def test_supervised_web_pending_photo_and_exact_run_approval(self):
+        root = Path(self.tmp.name) / 'benchmark'
+        BenchmarkMode(root).enable(drive='/dev/sr0', generic='/dev/sg0', camera='/dev/video0')
+        run_id = 'a' * 32
+        photo_name = 'disc-' + 'b' * 32 + '.jpg'
+        photo = root / 'snapshots' / photo_name
+        photo.parent.mkdir(parents=True)
+        photo.write_bytes(b'\xff\xd8' + b'fixture-only' * 70 + b'\xff\xd9')
+        durable_json(root / 'insertions' / (run_id + '.json'), {
+            'run_id': run_id, 'photo': photo_name, 'state': 'awaiting_operator',
+            'session': 'fixture-session', 'supervisor_pid': os.getpid(),
+            'supervisor_start': process_start(os.getpid()),
+            'vision': [{'model': 'fixture-1', 'fields': {}}, {'model': 'fixture-2', 'fields': {}}],
+            'masterlist_candidates': [], 'disc_readiness': 'fixture; no hardware opened'})
+        durable_json(root / 'monitor-status.json', {'state': 'awaiting_operator', 'run_id': run_id})
+        self.assertEqual(self.get('/api/status')['benchmark_run_id'], run_id)
+        self.assertEqual(len(self.get('/api/benchmark/pending/' + run_id)['vision']), 2)
+        with urllib.request.urlopen(self.base + '/api/benchmark/snapshots/' + photo_name) as response:
+            self.assertEqual(response.read(), photo.read_bytes())
+        with self.assertRaises(urllib.error.HTTPError) as err:
+            self.post('/api/benchmark/continue', {'run_id': 'b' * 32})
+        self.assertEqual(err.exception.code, 409)
+        err.exception.close()
+        self.assertTrue(self.post('/api/benchmark/continue', {'run_id': run_id})['approved'])
+        with self.assertRaises(urllib.error.HTTPError) as err:
+            self.post('/api/benchmark/continue', {'run_id': run_id})
+        self.assertEqual(err.exception.code, 409)
+        err.exception.close()
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(dir=STATE)
         self.server = App(('127.0.0.1', 0), self.tmp.name)
@@ -147,12 +179,47 @@ class WebTests(unittest.TestCase):
         err.exception.close()
         self.assertTrue(path.is_file())
 
+    def test_benchmark_mode_blocks_web_manual_release_even_with_preview(self):
+        mode = BenchmarkMode(Path(self.tmp.name) / 'benchmark')
+        mode.enable(drive='/dev/sr0', generic='/dev/sg0', camera='/dev/video0')
+        with Store(Path(self.tmp.name) / 'uarm.db') as store:
+            scan = Path(self.tmp.name) / 'scans' / 'benchmark-fixture'
+            scan.mkdir(parents=True)
+            (scan / 'scan.txt').write_text('synthetic scan')
+            cycle = store.create('/dev/sr0', 'movie', {'simulated': False,
+                'scan_reference': str(scan), 'execution_mode': 'benchmark'})
+            path = Path(self.tmp.name) / 'detention' / cycle / 'source-2' / f'DETAINED_{cycle}_source2.mkv'
+            path.parent.mkdir(parents=True)
+            content = b'synthetic fixture, not a rip'
+            path.write_bytes(content)
+            store.reserve(cycle, 2, path)
+            store.source_state(cycle, 2, 'complete', {'verified': True, 'process_exit': 0,
+                'bytes': len(content), 'duration': 7200, 'streams': [{'codec_type': 'video'}],
+                'sha256': hashlib.sha256(content).hexdigest()})
+            store.state(cycle, 'review')
+        body = {'cycle': cycle, 'source_id': 2, 'category': 'movie',
+                'facts': {'title': 'Fixture', 'source_id': 2}}
+        body['preview_token'] = self.post('/api/preview', body)['preview_token']
+        with self.assertRaises(urllib.error.HTTPError) as err:
+            self.post('/api/release', body)
+        self.assertEqual(err.exception.code, 400)
+        err.exception.close()
+        self.assertTrue(path.exists())
+        mode.disable()
+        with self.assertRaises(urllib.error.HTTPError) as err:
+            self.post('/api/release', body)
+        self.assertEqual(err.exception.code, 400)
+        err.exception.close()
+
     def test_explicitly_armed_endpoint_uses_configured_device_not_http_path(self):
         self.server.shutdown()
         self.server.server_close()
         self.thread.join(timeout=5)
         settings = {'UARM_HARDWARE_ENABLED':'1', 'UARM_DRIVE':'/dev/sr0',
-                    'UARM_GENERIC':'/dev/sg0', 'UARM_MAKEMKV_PATH':'/private/makemkvcon'}
+                    'UARM_GENERIC':'/dev/sg0', 'UARM_CAMERA':'/dev/video0',
+                    'UARM_OLLAMA_URL':'http://127.0.0.1:11434',
+                    'UARM_VISION_MODEL_1':'fixture-one', 'UARM_VISION_MODEL_2':'fixture-two',
+                    'UARM_MAKEMKV_PATH':'/private/makemkvcon'}
         with patch.dict(os.environ, settings):
             self.server = App(('127.0.0.1', 0), self.tmp.name)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -180,7 +247,9 @@ class WebTests(unittest.TestCase):
         self.server.server_close()
         self.thread.join(timeout=5)
         settings = {'UARM_HARDWARE_ENABLED': '1', 'UARM_DRIVE': '/dev/sr0',
-                    'UARM_GENERIC': '/dev/sg0'}
+                    'UARM_GENERIC': '/dev/sg0', 'UARM_CAMERA': '/dev/video0',
+                    'UARM_OLLAMA_URL': 'http://127.0.0.1:11434',
+                    'UARM_VISION_MODEL_1': 'fixture-one', 'UARM_VISION_MODEL_2': 'fixture-two'}
         with patch.dict(os.environ, settings):
             self.server = App(('127.0.0.1', 0), self.tmp.name)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -209,7 +278,9 @@ class WebTests(unittest.TestCase):
         self.server.server_close()
         self.thread.join(timeout=5)
         settings = {'UARM_HARDWARE_ENABLED': '1', 'UARM_DRIVE': '/dev/sr0',
-                    'UARM_GENERIC': '/dev/sg0', 'UARM_CAMERA': '/dev/video0'}
+                    'UARM_GENERIC': '/dev/sg0', 'UARM_CAMERA': '/dev/video0',
+                    'UARM_OLLAMA_URL': 'http://127.0.0.1:11434',
+                    'UARM_VISION_MODEL_1': 'fixture-one', 'UARM_VISION_MODEL_2': 'fixture-two'}
         with patch.dict(os.environ, settings):
             self.server = App(('127.0.0.1', 0), self.tmp.name)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)

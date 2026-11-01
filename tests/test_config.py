@@ -1,0 +1,71 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from uarm.config import ConfigurationError, FIELDS, init_makemkv_settings, load, parse_env, preflight
+
+
+STATE = Path(__file__).resolve().parents[1] / 'state'
+STATE.mkdir(exist_ok=True)
+
+
+class ConfigTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(dir=STATE)
+        self.env = Path(self.temp.name) / '.env'
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_example_declares_every_setting(self):
+        example = Path(__file__).resolve().parents[1] / '.env.example'
+        text = example.read_text()
+        self.assertEqual(set(parse_env(example)), set(FIELDS))
+        self.assertNotIn('registration_key=', text)
+
+    def test_precedence_defaults_and_no_hardware_by_default(self):
+        self.env.write_text('UARM_WEB_PORT=18739\nUARM_STATE=' + self.temp.name + '\n')
+        config = load(self.env, environ={'UARM_WEB_PORT': '18740'})
+        self.assertEqual(config.web_port, 18740)
+        self.assertFalse(config.hardware_enabled)
+        self.assertEqual(config.path('benchmark_state_root'), Path(self.temp.name) / 'benchmark')
+        self.assertTrue(preflight(config)[0]['ok'])
+
+    def test_invalid_values_and_missing_hardware_fail_without_leaking_values(self):
+        self.env.write_text('UARM_MODE=benchmark\nUARM_BENCHMARK_ENABLED=1\n'
+                            'UARM_HARDWARE_ENABLED=1\nUARM_WEB_PORT=1234\n')
+        with self.assertRaisesRegex(ConfigurationError, 'hardware prerequisites missing'):
+            load(self.env, environ={})
+        self.env.write_text('UARM_WEB_PORT=secret-token-value\n')
+        with self.assertRaises(ConfigurationError) as caught:
+            load(self.env, environ={})
+        self.assertNotIn('secret-token-value', str(caught.exception))
+
+    def test_benchmark_policy_cannot_be_disabled_and_engram_audio_rejected(self):
+        for entry in ('UARM_BENCHMARK_FORCE_DETENTION=0',
+                      'UARM_BENCHMARK_INVOKE_ENGRAM=0', 'UARM_ENGRAM_AUDIO=1'):
+            self.env.write_text('UARM_MODE=benchmark\n' + entry + '\n')
+            with self.assertRaises(ConfigurationError):
+                load(self.env, environ={})
+
+    def test_reject_unknown_duplicate_and_symlinked_configuration(self):
+        for text in ('UARM_UNKNOWN=1\n', 'UARM_WEB_PORT=1\nUARM_WEB_PORT=2\n'):
+            self.env.write_text(text)
+            with self.assertRaises(ConfigurationError):
+                parse_env(self.env)
+        self.env.unlink()
+        self.env.symlink_to(Path(self.temp.name) / 'missing')
+        # Broken symlinks must not be silently treated as missing.
+        with self.assertRaises(ConfigurationError):
+            parse_env(self.env)
+
+    def test_initializer_never_overwrites_private_settings(self):
+        root = Path(self.temp.name)
+        settings = root / 'benchmark' / 'private' / 'makemkv-settings.conf'
+        config = load(self.env, environ={'UARM_STATE': str(root),
+            'UARM_MAKEMKV_SETTINGS': str(settings)})
+        self.assertEqual(init_makemkv_settings(config), settings)
+        self.assertEqual(settings.read_bytes(), b'')
+        self.assertEqual(settings.stat().st_mode & 0o777, 0o600)
+        with self.assertRaises(ConfigurationError):
+            init_makemkv_settings(config)

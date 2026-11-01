@@ -1,123 +1,109 @@
-# Supervised hardware test procedure — NOT yet cleared to execute
+# Supervised hardware test and persistent benchmark procedure
 
-No command in this document was run against a physical device. The default
-Compose Web service stays device-free; do not add device mounts or enable its
-hardware environment values just to try the buttons. A fresh, separately
-approved legacy-stack handoff, drive/camera ownership inspection and test disc
-are required. Do not use existing media or ARM paths.
+## Persistent benchmark status (software-only; not physically qualified)
 
-## Current deployment blockers (as observed during software development)
+The designated `/dev/sr0`, `/dev/sg0`, and `/dev/video0` nodes were found,
+but no physical disc has been scanned or ripped. Benchmark mode is **not
+enabled**. Host `sudo -n fuser` found no owner at inspection; this is not an
+exclusive reservation. The host runner has a camera-specific ACL and a
+matching udev rule. Host MakeMKV still lacks `libavcodec.so.59` and
+`libavutil.so.57`; Bookworm with private `LD_LIBRARY_PATH` links the full
+binary dependency chain. A no-device MakeMKV robot invocation returned
+`Failed to initialize`; registration and device mapping are **not** qualified.
+The official public beta key (end of November 2026) is stored only in ignored
+private settings, not in the repository.
 
-- `ffprobe`, `ffmpeg`, `flac`, `cd-discid`, and `cdparanoia` are now installed on
-  Ubuntu 26.04. See `docs/dependencies.md` for the host package list and script.
-- The host cannot link the private MakeMKV binary: it lacks Debian's
-  `libavcodec.so.59` and `libavutil.so.57`. An opt-in Debian Bookworm test image
-  (`uarm-rip-test:bookworm`) was built and its binary linkage checked in a
-  **no-device, no-network** container. Device mapping, licensing and the
-  privileged ownership check in this image have not been qualified. The image
-  is not a running service; default Compose services were not changed.
-- An explicitly armed Web service can take an operator-requested photo, show it
-  for review, and send it to two configured distinct local models during the
-  rip. The foreground runner can use an already captured snapshot by basename.
-  Neither path monitors the tray or proves that the photographed disc matches
-  the later physical scan. **Real output stays detained**; automatic release
-  from this hardware path is disabled. Audio tagging and real audio release
-  are not implemented. It is not a complete hands-off appliance yet.
-- A forced kill of the supervisor may leave an orphaned helper. The next start
-  checks host process names and device owners and refuses work, but this is not
-  complete durable process-group custody. Recheck and resolve any owner manually.
+Recognition Helper runs Ollama at `http://ollama:11434` in its Docker network,
+not at host port 11434. The optional UARM-owned bridge joins only that network,
+binds `127.0.0.1:18738`, and forwards just `/api/tags` and `/api/chat`.
+Both installed models `qwen3-vl:30b-a3b-instruct-q4_K_M` and
+`qwen2.5vl:7b-q8_0` completed real inference on a **synthetic JPEG**;
+neither has recognized a real disc image. Configure URL, network, models,
+timeout and optional prompt file through `.env`; never assume this bridge is
+available on a different deployment.
 
-## Only after separate authorization and runtime qualification
+The opt-in foreground monitor is `python3 -m uarm.benchmark_runner` with
+actions `enable`, `start`, `status`, `inspect`, `continue`, `history`, `disable`.
+Only an explicit operator instruction to end benchmarking permits `disable`.
+`enable` requires `UARM_HARDWARE_ENABLED=1`,
+`UARM_BENCHMARK_ENABLED=1`, `UARM_BENCHMARK_AUTORUN=1` and complete configuration but does not open
+devices; `start` additionally requires two distinct local models and private
+loopback Engram with fingerprint/disc contribution flags verified disabled.
+Before running video, provide a separately licensed private settings file at
+`state/benchmark/private/makemkv-settings.conf` (0600, runner-owned); never
+reuse ARM's key. Configure its path in `.env` and the private
+binary with `--makemkv`. Use only the qualified host process namespace, camera,
+drive and isolated benchmark/Engram storage; default Compose is device-free.
 
-1. Keep legacy ARM/helper stopped. Recheck the verified backup, exact device
-   identity and owner state immediately before testing, from the **host**, not
-   a container PID namespace. Verify enough independent UARM-owned storage.
-   Use a user-provided test disc, never existing production media. Verify host
-   membership/permissions for the optical block and generic devices. The
-   operator should observe and photograph the disc before closing the tray;
-   automatic capture is not yet implemented.
-2. Run `python3 -m unittest discover -s tests -v` from the repository. Confirm
-   `command -v ffprobe flac cd-discid cdparanoia sudo fuser` resolves every
-   program. For video, verify the installed binary with:
+The monitor recognizes stable open-to-closed tray transitions and saves a photo
+while open. Calibration requires three stable samples of an **operator-verified
+empty open tray** after a settling interval; it resets on the next opening and
+is not retained after a restart. Visual similarity cannot establish same-disc
+identity. Only exact-run operator inspection and `CONTINUE`, followed by the
+drive's ready status and fresh host ownership inspection, permits a scan.
+Engram's staging-cleanup API does not
+remove copies already organized into its library. Audio imports are presently
+ineligible in the adapter. In both cases, retain files unless terminal results
+and run ownership are proved; report residuals. These limitations must be
+resolved before treating the monitor as a complete automatic benchmark service.
 
-   ```sh
-   LD_LIBRARY_PATH="$PWD/state/tools/makemkv-2.0.0/lib" \
-     ldd "$PWD/state/tools/makemkv-2.0.0/bin/makemkvcon"
-   ```
+`history` reads small persisted run reports only; `report.json`, `cleanup.json`,
+and `error.json` are stored under `state/benchmark/runs/<run-id>/`. A pending
+cleanup journal or an incomplete run needs manual review; never sweep these
+folders or share them with production/ARM media.
 
-   The host check above **currently fails**; use the isolated image linker
-   check in `docs/dependencies.md` instead. Never use ARM's MakeMKV key.
-   Before authorized video use, supply an independently licensed UARM settings
-   file under the chosen state root's `private/makemkv-settings.conf`, owned by
-   the runner UID (1000) with mode `0600`. Do not put a key in chat or Git.
-3. Check that the host has **exactly one** `/dev/srN` and its matching `/dev/sgN`.
-   The first qualified run uses `disc:0`; the supervisor rejects multiple
-   optical drives and rejects an existing optical process or a `fuser` owner.
-   `sudo -n true` and `sudo -n fuser` must both be usable for the ownership
-   check; a denial or unreadable process state is a hard stop. If paths differ,
-   substitute only verified matching nodes below.
-4. To run the **first supervised audio CD** in the foreground after all above
-   conditions pass:
+**Host supervisor + Bookworm MakeMKV:** The previous whole-supervisor container
+failed closed: even with a host PID namespace, container `fuser` cannot inspect
+all host `/proc/*/fd` entries. Never ignore its stderr or broaden to
+`--privileged`. Configure `UARM_MAKEMKV_RUNTIME=bookworm-container`,
+`UARM_MAKEMKV_IMAGE=uarm-rip-test:bookworm` and the private installation under
+ignored `state/tools/`. The unprivileged UARM supervisor must run on the
+**host**, where `sudo -n fuser` can inspect owners. Only each MakeMKV scan or
+rip is run in a new, device-limited Bookworm container; source paths are
+mapped from the isolated benchmark directory. The helper checks the exact
+run-labelled container before stopping it after cancellation.
 
-   ```sh
-   UARM_HARDWARE_ENABLED=1 python3 -m uarm.hardware \
-     --state "$PWD/state" --drive /dev/sr0 --generic /dev/sg0 \
-     --category music --enable-hardware
-   ```
+The one-camera ACL was granted to the host runner for the individually verified
+capture-index0 device. A machine-specific udev rule reapplies that ACL on
+replug; it does not grant access to every video device. Real UARM host capture
+with configured rotation/ROI returned a JPEG and a 4096-byte grayscale frame.
+This is **not** proof that a disc image is correctly calibrated.
 
-   This scans the physical TOC, extracts one track at a time, tests/probes FLAC,
-   and leaves all sources under `state/detention/<cycle>/source-<track>/`.
-   The process output identifies the cycle ID. Audio publication (including
-   manual real release) remains blocked until tagging is implemented and
-   independently verified; these FLACs must remain detained.
-5. For the **first supervised DVD/Blu-ray**, *only after* the Bookworm image,
-   dedicated key, legacy-stack handoff and device mappings are qualified, use a
-   new, empty, operator-owned `state/hardware-test/` tree (not the current
-   Web/Engram state) with `private/makemkv-settings.conf` mode `0600`:
+After updating private `.env` and passing the host preflight, start the
+**foreground, supervised** monitor (no automatic ripping on insertion):
 
-   ```sh
-   sudo docker run --rm --network none --pid host --read-only \
-     --cap-drop ALL --cap-add SETUID --cap-add SETGID \
-     --cap-add DAC_READ_SEARCH --cap-add SYS_PTRACE \
-     --device /dev/sr0 --device /dev/sg0 \
-     --mount type=bind,src="$PWD/state/hardware-test",dst=/state \
-     --mount type=bind,src="$PWD/state/tools/makemkv-2.0.0",dst=/uarm-tools,readonly \
-     -e UARM_HARDWARE_ENABLED=1 uarm-rip-test:bookworm \
-     --state /state --drive /dev/sr0 --generic /dev/sg0 \
-     --category movie --enable-hardware \
-     --makemkv /uarm-tools/bin/makemkvcon \
-     --makemkv-settings /state/private/makemkv-settings.conf
-   ```
+```sh
+python3 -m uarm.config preflight --hardware --models
+python3 -m uarm.benchmark_runner enable
+python3 -m uarm.benchmark_runner start
+```
 
-   This is a **privileged, host-PID device process**, not a normal Web service.
-   `sudo -n fuser` inside it needs its narrowly scoped sudoers rule and the
-   listed capabilities to inspect all owners; if inspection fails, the rip must
-   fail closed. Do not run the command or create device mappings without a new
-   explicit authorization. Never enable hardware in default Compose.
+Leave the opened tray **empty** for calibration, then insert the designated
+test disc and close the tray. In another terminal, run
+`python3 -m uarm.benchmark_runner status`; when `awaiting_operator` appears,
+use `inspect --run-id <run-id>` to see the photo path and independent evidence.
+Examine the actual JPEG and identify the disc physically. Only then run
+`python3 -m uarm.benchmark_runner continue --run-id <run-id>` (or the Web UI
+checkpoint). That operator decision associates the photographed disc with
+the subsequent scan. If the disc is removed before continuation, the run
+blocks. Stopping the foreground monitor does **not** disable the persistent
+benchmark marker; a restart never resumes a stale pending insertion.
 
-   For TV, change `--category movie` to `--category tv`. The scan transcript
-   is retained under `state/scans/`, and its path and selected/deferred titles
-   are recorded in the cycle's SQLite evidence. Inspect the authenticated
-   Web UI's history/detail for source state, progress and errors. To attach a
-   photo, an operator may separately enable the camera for a qualified host
-   Web deployment, press **Capture disc photo** while the tray is open, check
-   the displayed image, then close the tray and press **Start rip**. This is
-   not supported by the default device-free Compose service. For the foreground
-   runner, add `--snapshot disc-<32 lowercase hex digits>.jpg` only after a
-   fresh retained photo exists under `state/snapshots/`, and set
-   `UARM_OLLAMA_URL`, `UARM_VISION_MODEL_1`, and `UARM_VISION_MODEL_2` to an
-   authorized local endpoint and two distinct local models. Do not send photos
-   to external endpoints. The photo and recognition are review evidence, not
-   a proven physical cycle association. All real hardware outputs remain
-   detained; the supervisor never infers episode identities. Manual **video**
-   release requires a technically verified file,
-   source-bound identity, a fresh filename preview, and a deliberate release.
-   Failed/partial files must remain under detention for inspection.
-6. To **disable hardware mode**, exit the foreground runner and unset the
-   ephemeral shell setting: `unset UARM_HARDWARE_ENABLED`. The normal Compose
-   Web configuration has no enabled hardware setting or device mounts.
+## Remaining physical qualifications
 
-The host video linker check in step 2 **still fails**; only the separate image
-links. The image has not been exercised with a physical drive, a licensed key,
-or host process ownership. Do not mount existing media or Engram/ARM paths.
-These commands are **conditional procedures, not proof of physical readiness**.
+- No optical-media scan, registration acceptance or extraction has succeeded.
+  Leave those statuses **unqualified** until a real disc is inserted and the
+  operator explicitly continues after photo inspection.
+- Host `fuser`, UARM's state lease, and device-limited Bookworm containers
+  prevent cooperating UARM jobs, but are not an OS-enforced exclusive claim
+  against arbitrary unrelated host processes. Never kill an unrelated owner.
+- Engram v0.44.0 staging accepts MKV, not audio CD imports. Its manual SRT
+  preview/commit route is for already-identified TV episodes and cannot accept
+  disc-derived SRT as independent recognition evidence. UARM records text
+  subtitle streams and extracts bounded SRT diagnostics; PGS and other image
+  subtitles are metadata-only without qualified OCR. Never claim subtitle-led
+  Engram identification from those extracted files. Engram may retain copies
+  in an organized library that UARM cannot safely delete; report residuals.
+- The default Compose Web service has no device mapping. Its checkpoint page
+  is only available after redeploy, with access to the same benchmark state as
+  the host supervisor. CLI inspection remains available independently.

@@ -18,6 +18,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from .scan import Title
+from .config import load
 from .store import Store
 from .workflow import SimulatedExtractor, destination, release, run_simulated
 
@@ -25,10 +26,12 @@ from .workflow import SimulatedExtractor, destination, release, run_simulated
 class App(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, address, state):
+    def __init__(self, address, state, config=None):
         if address[0] == '0.0.0.0':
             raise ValueError('bind an explicit interface instead of every interface')
         self.state_root = Path(state).resolve()
+        self.config = config or load(path=self.state_root / '.no-env-for-tests',
+                                     environ={**os.environ, 'UARM_STATE': str(self.state_root)})
         self.state_root.mkdir(parents=True, exist_ok=True)
         self._lock_file = (self.state_root / '.uarm-web.lock').open('a+')
         try:
@@ -53,12 +56,12 @@ class App(ThreadingHTTPServer):
             raise
         self.active = set()
         self.lock = threading.Lock()
-        self.hardware_enabled = os.environ.get('UARM_HARDWARE_ENABLED') == '1'
-        self.hardware_drive = os.environ.get('UARM_DRIVE', '')
-        self.hardware_generic = os.environ.get('UARM_GENERIC', '')
-        self.hardware_makemkv = os.environ.get('UARM_MAKEMKV_PATH', '')
-        self.hardware_makemkv_settings = os.environ.get('UARM_MAKEMKV_SETTINGS', '')
-        self.hardware_camera = os.environ.get('UARM_CAMERA', '')
+        self.hardware_enabled = self.config.hardware_enabled
+        self.hardware_drive = self.config.drive
+        self.hardware_generic = self.config.generic
+        self.hardware_makemkv = self.config.makemkv_path
+        self.hardware_makemkv_settings = self.config.makemkv_settings
+        self.hardware_camera = self.config.camera
         self.captured_snapshots = set()
         self.hardware_task = None
         self.hardware_loop = None
@@ -70,7 +73,7 @@ class App(ThreadingHTTPServer):
         self.password = None
         self.preview_key = secrets.token_bytes(32)
         if address[0] != '127.0.0.1':
-            password_file = self.state_root / '.web-password'
+            password_file = self.config.path('web_password_file') or self.state_root / '.web-password'
             try:
                 descriptor = os.open(password_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
             except FileExistsError:
@@ -86,9 +89,8 @@ class App(ThreadingHTTPServer):
         super().__init__(address, Handler)
 
     def model_status(self):
-        url = os.environ.get('UARM_OLLAMA_URL', '').rstrip('/')
-        models = (os.environ.get('UARM_VISION_MODEL_1', ''),
-                  os.environ.get('UARM_VISION_MODEL_2', ''))
+        url = self.config.ollama_url.rstrip('/')
+        models = (self.config.vision_model_1, self.config.vision_model_2)
         if not url or not all(models) or models[0] == models[1]:
             return 'not configured'
         with self.lock:
@@ -132,9 +134,9 @@ class App(ThreadingHTTPServer):
                     category=category, drive=self.hardware_drive, generic=self.hardware_generic,
                     makemkv=self.hardware_makemkv,
                     makemkv_settings=self.hardware_makemkv_settings, snapshot=snapshot,
-                    ollama=os.environ.get('UARM_OLLAMA_URL'),
-                    models=(os.environ.get('UARM_VISION_MODEL_1'),
-                            os.environ.get('UARM_VISION_MODEL_2'))))
+                    ollama=self.config.ollama_url,
+                    models=(self.config.vision_model_1, self.config.vision_model_2),
+                    config=self.config))
                 with self.lock:
                     self.hardware_task, self.hardware_loop = task, loop
                     if self.hardware_cancel_requested:
@@ -176,7 +178,7 @@ class Handler(BaseHTTPRequestHandler):
             user, password = base64.b64decode(encoded, validate=True).decode().split(':', 1)
         except (ValueError, UnicodeError, binascii.Error):
             user, password, scheme = '', '', ''
-        if scheme == 'Basic' and user == 'uarm' and secrets.compare_digest(password, self.server.password):
+        if scheme == 'Basic' and user == self.server.config.web_auth_user and secrets.compare_digest(password, self.server.password):
             return True
         self.send_response(401)
         self.send_header('WWW-Authenticate', 'Basic realm="UARM LAN"')
@@ -241,7 +243,36 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(data)
             return
+        if route.path.startswith('/api/benchmark/snapshots/'):
+            import re
+            name = route.path.removeprefix('/api/benchmark/snapshots/')
+            if not re.fullmatch(r'disc-[0-9a-f]{32}\.jpg', name):
+                self._send({'error': 'invalid benchmark photo'}, 400)
+                return
+            try:
+                from .hardware import checked_snapshot
+                path = checked_snapshot(self.server.config.path('benchmark_state_root'), name)
+                data = path.read_bytes()
+            except (OSError, ValueError):
+                self._send({'error': 'benchmark photo unavailable'}, 404)
+                return
+            self.send_response(200)
+            self.send_header('Content-Type', 'image/jpeg')
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if route.path == '/api/status':
+            from .benchmark import BenchmarkMode, history
+            benchmark_state = self.server.config.path('benchmark_state_root')
+            mode = BenchmarkMode(benchmark_state)
+            benchmark_on = mode.enabled()
+            monitor = benchmark_state / 'monitor-status.json'
+            try:
+                monitor_status = json.loads(monitor.read_text()) if monitor.is_file() and not monitor.is_symlink() else {}
+            except (OSError, ValueError):
+                monitor_status = {'state': 'unreadable monitor status'}
             with self._store() as store:
                 rows = [dict(r) for r in store.db.execute(
                     "SELECT id,category,state,created_at FROM cycles ORDER BY created_at DESC,id DESC LIMIT 5")]
@@ -252,7 +283,14 @@ class Handler(BaseHTTPRequestHandler):
                         'camera': self.server.hardware_camera if armed and self.server.hardware_camera else 'DISABLED',
                         'makemkv': 'configured; unqualified' if armed else 'not connected',
                         'audio': 'configured; unqualified' if armed else 'not connected',
-                        'vision': self.server.model_status(), 'engram': 'not configured',
+                         'vision': self.server.model_status(),
+                         'engram': 'configured; privacy checked per import' if self.server.config.engram_enabled else 'disabled',
+                         'benchmark_enabled': benchmark_on,
+                         'benchmark_runs': len(history(benchmark_state)),
+                         'benchmark_monitor': monitor_status.get('state', 'not running'),
+                         'benchmark_error': monitor_status.get('error', ''),
+                         'benchmark_run_id': monitor_status.get('run_id') if
+                             monitor_status.get('state') == 'awaiting_operator' else None,
                         'recent': rows, 'simulations_active': int('running' in self.server.active),
                         'physical_active': 'physical' in self.server.active,
                         'physical_error': self.server.hardware_error})
@@ -270,6 +308,41 @@ class Handler(BaseHTTPRequestHandler):
                     'SELECT id,category,state,created_at FROM cycles ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?',
                     (limit, offset))]
             self._send({'items': rows, 'limit': limit, 'offset': offset})
+            return
+        if route.path == '/api/benchmark/history':
+            from .benchmark import history
+            self._send({'items': history(self.server.config.path('benchmark_state_root'))[-50:]})
+            return
+        if route.path.startswith('/api/benchmark/pending/'):
+            from .supervision import inspect
+            run_id = route.path.removeprefix('/api/benchmark/pending/')
+            try:
+                pending = inspect(self.server.config.path('benchmark_state_root'), run_id)
+                self._send({'run_id': run_id, 'state': pending['state'],
+                            'photo_url': '/api/benchmark/snapshots/' + pending['photo'],
+                            'vision': pending.get('vision'),
+                            'masterlist_candidates': pending.get('masterlist_candidates'),
+                            'disc_readiness': pending.get('disc_readiness'),
+                            'operator_action': 'inspect photo and results; then continue this exact run ID'})
+            except (ValueError, KeyError, OSError):
+                self._send({'error': 'pending insertion unavailable'}, 404)
+            return
+        if route.path.startswith('/api/benchmark/runs/'):
+            import re
+            run_id = route.path.removeprefix('/api/benchmark/runs/')
+            if not re.fullmatch(r'[0-9a-f]{32}', run_id):
+                self._send({'error': 'invalid run'}, 400)
+                return
+            root = self.server.config.path('benchmark_state_root') / 'runs' / run_id
+            report, cleanup = root / 'report.json', root / 'cleanup.json'
+            if root.is_symlink() or report.is_symlink() or cleanup.is_symlink() or not report.is_file():
+                self._send({'error': 'report unavailable'}, 404)
+                return
+            try:
+                self._send({'report': json.loads(report.read_text()),
+                            'cleanup': json.loads(cleanup.read_text()) if cleanup.is_file() else {'state': 'pending'}})
+            except (OSError, ValueError):
+                self._send({'error': 'report unreadable'}, 500)
             return
         if route.path.startswith('/api/cycles/'):
             cycle = route.path.removeprefix('/api/cycles/')
@@ -343,6 +416,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send({'started': True, 'simulation_only': True}, 202)
             return
         if self.path == '/api/physical/start':
+            from .benchmark import BenchmarkMode
+            if BenchmarkMode(self.server.config.path('benchmark_state_root')).enabled():
+                self._send({'error': 'persistent benchmark mode forbids production hardware'}, 403)
+                return
             if not self.server.hardware_enabled or not self.server.hardware_drive or not self.server.hardware_generic:
                 self._send({'error': 'hardware disabled by configuration'}, 403)
                 return
@@ -367,6 +444,19 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.active.add('physical')
             self.server.start_physical(body['category'], snapshot)
             self._send({'started': True, 'physical': True}, 202)
+            return
+        if self.path == '/api/benchmark/continue':
+            from .supervision import continue_run
+            if set(body) != {'run_id'}:
+                self._send({'error': 'exact run ID required'}, 400)
+                return
+            try:
+                from .benchmark import BenchmarkMode
+                if not BenchmarkMode(self.server.config.path('benchmark_state_root')).enabled():
+                    raise ValueError('benchmark mode disabled')
+                self._send(continue_run(self.server.config.path('benchmark_state_root'), body['run_id']), 202)
+            except (ValueError, OSError):
+                self._send({'error': 'run is not awaiting an operator'}, 409)
             return
         if self.path == '/api/physical/photo':
             if not self.server.hardware_enabled or not self.server.hardware_camera or body:
@@ -419,6 +509,11 @@ class Handler(BaseHTTPRequestHandler):
                     token = self.server.preview_token(cycle, source, category, facts,
                                                       [current['path'], current['state'], current['evidence']])
                     if self.path == '/api/release':
+                        from .benchmark import BenchmarkMode
+                        if BenchmarkMode(self.server.config.path('benchmark_state_root')).enabled() or (
+                                not json.loads(row['evidence']).get('simulated') and
+                                row['evidence'] and json.loads(row['evidence']).get('execution_mode') == 'benchmark'):
+                            raise ValueError('benchmark media cannot be published')
                         if not isinstance(body.get('preview_token'), str) or not hmac.compare_digest(
                                 body['preview_token'], token):
                             raise ValueError('preview current filename before deliberate release')
@@ -443,17 +538,19 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     import argparse
     parser = argparse.ArgumentParser()
-    parser.add_argument('--state', default='state')
-    parser.add_argument('--port', type=int, default=18736)
-    parser.add_argument('--host', default='127.0.0.1')
+    parser.add_argument('--state')
+    parser.add_argument('--port', type=int)
+    parser.add_argument('--host')
     args = parser.parse_args()
-    with App((args.host, args.port), args.state) as server:
+    config = load()
+    host, port, state = args.host or config.web_host, args.port or config.web_port, args.state or config.state
+    with App((host, port), state, config=config) as server:
         def stop(_signal, _frame):
             # shutdown() must run off the serve_forever() thread.
             threading.Thread(target=server.shutdown, daemon=True).start()
         signal.signal(signal.SIGTERM, stop)
         signal.signal(signal.SIGINT, stop)
-        print(f'UARM software-only UI http://{args.host}:{server.server_port}', flush=True)
+        print(f'UARM software-only UI http://{host}:{server.server_port}', flush=True)
         server.serve_forever()
 
 

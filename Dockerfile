@@ -4,5 +4,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY uarm/ /app/uarm/
+ENV UARM_STATE=/state UARM_BENCHMARK_STATE_ROOT=/state/benchmark
 USER 1000:1000
-CMD ["python", "-m", "uarm.web", "--state", "/state", "--host", "0.0.0.0"]
+CMD ["python", "-m", "uarm.web"]

@@ -1,0 +1,245 @@
+"""Foreground persistent benchmark monitor; never starts without explicit mode.
+
+Closing an already-closed drive on restart cannot start another run. No tray
+motor controls, ejection, production publication or library mounts exist here.
+"""
+import argparse
+import asyncio
+import json
+import os
+import time
+import uuid
+from pathlib import Path
+
+from .benchmark import BenchmarkMode, InsertionGate, durable_json, history, load_masterlists, reconcile_runs, run_benchmark
+from .config import load
+from .engram import EngramClient
+from .extract import AudioCD
+from .camera import Baseline
+from .hardware import DriveLease, capture_snapshot, qualify_drive, rip_once
+from .tray import LinuxTrayReader
+from .supervision import await_continue, continue_run, inspect, process_start
+from .vision import two_local
+
+
+class BenchmarkMonitor:
+    def __init__(self, reader, capture, process, *, samples=3, interval=2, sample=None, settle=0,
+                 threshold=14):
+        self.reader, self.capture, self.process = reader, capture, process
+        self.gate = InsertionGate(samples=samples)
+        self.interval = interval
+        self.last_photo = 0
+        self.sample = sample
+        self.baseline = Baseline(detection_threshold=threshold) if sample else None
+        self.empty_frames = []
+        self.settle, self.opened_at = settle, None
+
+    async def step(self, *, now=None):
+        now = time.monotonic() if now is None else now
+        signal = self.gate.poll(self.reader())
+        if signal == 'open' and self.baseline:
+            self.baseline.reference = None
+            self.empty_frames.clear()
+            self.opened_at = now
+        if self.baseline and self.gate.known == 'open' and self.gate.opened:
+            if self.opened_at is None or now - self.opened_at < self.settle:
+                return signal
+            gray = await self.sample()
+            if self.baseline.reference is None:
+                self.empty_frames.append(gray)
+                if len(self.empty_frames) >= 3:
+                    try:
+                        self.baseline.calibrate(self.empty_frames[-3:])
+                    except ValueError:
+                        self.empty_frames = self.empty_frames[-2:]
+                return signal
+            if not self.baseline.inserted(gray):
+                self.gate.photo = None
+                return signal
+        if self.gate.known == 'open' and self.gate.opened and (
+                signal == 'open' or now - self.last_photo >= self.interval):
+            try:
+                captured = await self.capture()
+                if self.baseline:
+                    photo, gray = captured
+                    self.gate.photo = photo if self.baseline.inserted(gray) else None
+                else:
+                    self.gate.photo = captured
+                self.last_photo = now
+            except (OSError, ValueError, PermissionError):
+                self.gate.photo = None
+        if signal == 'inserted':
+            return await self.process(self.gate.photo)
+        return signal
+
+
+async def detect_category(root, drive, observations):
+    """A failed CD TOC is only a hypothesis for video, not proof of disc type."""
+    work = Path(root) / 'detection' / os.urandom(16).hex()
+    work.mkdir(parents=True, exist_ok=False)
+    try:
+        await AudioCD(drive, enabled=True).toc(work)
+    except (OSError, ValueError, RuntimeError):
+        kind = 'tv' if all(isinstance(o, dict) and o.get('fields', {}).get('category') == 'tv'
+                           for o in observations) and len(observations) == 2 else 'movie'
+        return kind
+    return ('audiobook' if all(isinstance(o, dict) and
+            o.get('fields', {}).get('category') == 'audiobook' for o in observations)
+            and len(observations) == 2 else 'music')
+
+
+async def run_forever(mode, *, makemkv, makemkv_settings, ollama, models, engram,
+                      samples=3, poll_seconds=2, masterlist_dir=None, config=None):
+    marker = json.loads(mode.path.read_text())
+    if (not mode.enabled() or not ollama or len(models) != 2 or not all(models) or
+            models[0] == models[1] or engram is None):
+        raise ValueError('benchmark requires enabled mode, two local models and isolated Engram')
+    drive, generic, camera = (marker[key] for key in ('drive', 'generic', 'camera'))
+    state = mode.root
+    status = state / 'monitor-status.json'
+    outstanding = reconcile_runs(state)
+    if outstanding:
+        durable_json(status, {'state': 'reconciliation_required', 'outstanding_run_ids': outstanding})
+    async def take_photo():
+        return await capture_snapshot(state, camera, with_metrics=True,
+            camera_options={'rotation': config.camera_rotation, 'roi': config.camera_roi})
+
+    async def sample_camera():
+        _, gray = await capture_snapshot(state, camera, with_metrics=True, save=False,
+            camera_options={'rotation': config.camera_rotation, 'roi': config.camera_roi})
+        return gray
+
+    async def process(photo):
+        begun = time.time()
+        insertion_id = uuid.uuid4().hex
+        session = uuid.uuid4().hex
+        pending_path = state / 'insertions' / (insertion_id + '.json')
+        pending = {'run_id': insertion_id, 'at': begun, 'photo': photo.name,
+                   'session': session, 'supervisor_pid': os.getpid(),
+                   'supervisor_start': process_start(os.getpid()),
+                   'state': 'recognizing'}
+        durable_json(pending_path, pending)
+        # The copied photo is the only image sent to the two local models.
+        observations = await two_local(ollama, models, [photo],
+            timeout=config.model_timeout if config else 90,
+            prompt_file=config.path('prompt_file') if config else None,
+            max_image_bytes=config.image_max_bytes if config else 8 * 1024 * 1024)
+        durable_json(state / 'insertions' / (insertion_id + '-vision.json'),
+                      {'run_id': insertion_id, 'at': begun, 'photo': str(photo),
+                       'observations': observations})
+        references = load_masterlists(masterlist_dir or state / 'masterlists')
+        durable_json(pending_path, {**pending, 'state': 'awaiting_operator',
+            'vision': observations, 'masterlist_candidates': references,
+            'disc_readiness': 'CDS_DISC_OK; unqualified until operator checks photo'})
+        durable_json(status, {'state': 'awaiting_operator', 'run_id': insertion_id,
+                             'photo': photo.name, 'at': time.time()})
+        await await_continue(state, insertion_id, reader=LinuxTrayReader(drive),
+                             enabled=mode.enabled, interval=poll_seconds)
+        if not mode.enabled() or LinuxTrayReader(drive)() != 4:
+            raise ValueError('benchmark disabled or disc no longer ready after approval')
+        qualify_drive(drive, generic)
+        category = await detect_category(state, drive, observations)
+        async def recorded(_cycle):
+            return observations
+        report, cleaned = await run_benchmark(state, camera=camera, snapshot=photo,
+            run_id=insertion_id,
+            rip=rip_once, engram=engram, drive=drive, generic=generic,
+            category=category, makemkv=makemkv, makemkv_settings=makemkv_settings,
+            ollama=ollama, models=models, recognize=recorded, confirm_photo_disc=True,
+            masterlist=references, config=config)
+        return {'run_id': report['run_id'], 'classification':
+                [r['classification'] for r in report['results']], 'cleanup': cleaned}
+
+    monitor = BenchmarkMonitor(LinuxTrayReader(drive), take_photo, process,
+                               samples=samples, interval=poll_seconds, sample=sample_camera,
+                               settle=config.camera_settle_seconds, threshold=config.recognition_threshold)
+    with DriveLease(state):
+        while mode.enabled():
+            try:
+                qualify_drive(drive, generic)
+                # Engram privacy is rechecked by the adapter before importing;
+                # don't start another disc when the service is unavailable.
+                config_result = await asyncio.to_thread(engram.request, 'GET', '/api/config')
+                if (not isinstance(config_result, dict) or any(config_result.get(flag) is not False
+                        for flag in ('enable_fingerprint_contributions',
+                                     'discdb_contributions_enabled', 'fingerprint_disclosure_accepted'))):
+                    raise ValueError('Engram privacy settings unavailable or enabled')
+                event = await monitor.step()
+                if isinstance(event, dict):
+                    durable_json(status, {'state': 'completed_or_blocked', 'at': time.time(), **event})
+                elif event == 'closed_without_photo':
+                    durable_json(status, {'state': 'blocked', 'at': time.time(),
+                                          'error': 'tray closed without a qualified photo'})
+            except Exception as exc:
+                durable_json(status, {'state': 'blocked', 'at': time.time(),
+                                      'error': type(exc).__name__ + ': ' + str(exc)[:160]})
+            await asyncio.sleep(poll_seconds)
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Persistent, fail-closed UARM benchmark')
+    parser.add_argument('action', choices=('enable', 'start', 'run', 'status', 'history', 'inspect', 'continue', 'disable'))
+    parser.add_argument('--state', help='override isolated benchmark directory from .env')
+    parser.add_argument('--drive', help='override qualified drive from .env')
+    parser.add_argument('--generic', help='override matching generic node from .env')
+    parser.add_argument('--camera', help='override qualified camera from .env')
+    parser.add_argument('--makemkv', help='override private executable from .env')
+    parser.add_argument('--makemkv-settings', help='override private settings from .env')
+    parser.add_argument('--run-id', help='exact insertion ID shown for supervised continuation')
+    args = parser.parse_args()
+    config = load(validate=args.action in ('enable', 'start', 'run'))
+    mode = BenchmarkMode(args.state or config.benchmark_state_root)
+    if args.action == 'status':
+        status_path = mode.root / 'monitor-status.json'
+        observed = (json.loads(status_path.read_text()) if status_path.is_file() and
+                    not status_path.is_symlink() else {'state': 'not running'})
+        print(json.dumps({'enabled': mode.enabled(), 'root': str(mode.root),
+                          'runs': len(history(mode.root)), 'monitor': observed}))
+    elif args.action == 'history':
+        print(json.dumps(history(mode.root), indent=2))
+    elif args.action == 'inspect':
+        try:
+            record = inspect(mode.root, args.run_id)
+            print(json.dumps({'run_id': args.run_id, 'state': record['state'],
+                'photo': str(mode.root / 'snapshots' / record['photo']),
+                'vision': record.get('vision'),
+                'masterlist_candidates': record.get('masterlist_candidates'),
+                'disc_readiness': record.get('disc_readiness')}, indent=2))
+        except (ValueError, KeyError, OSError) as exc:
+            parser.error('supervised insertion unavailable: ' + type(exc).__name__)
+    elif args.action == 'continue':
+        if not mode.enabled():
+            parser.error('benchmark mode is not enabled')
+        try:
+            print(json.dumps(continue_run(mode.root, args.run_id)))
+        except ValueError as exc:
+            parser.error(str(exc))
+    elif args.action == 'enable':
+        if not config.benchmark_enabled or not config.benchmark_autorun:
+            parser.error('UARM_BENCHMARK_ENABLED=1 and UARM_BENCHMARK_AUTORUN=1 required')
+        config.validate(hardware=True)
+        mode.enable(drive=args.drive or config.drive, generic=args.generic or config.generic,
+                    camera=args.camera or config.camera)
+        print('Benchmark mode persists across restarts; no devices accessed by enable.')
+    elif args.action == 'disable':
+        mode.disable()  # Explicit operator instruction only; never automatic.
+    else:
+        if not config.benchmark_enabled or not config.benchmark_autorun:
+            parser.error('benchmark not enabled in .env')
+        config.validate(hardware=True)
+        engram = None
+        if config.engram_enabled:
+            engram = EngramClient(config.engram_url, config.engram_staging,
+                                  max_wait=config.engram_timeout,
+                                  poll_seconds=config.engram_poll_seconds)
+        asyncio.run(run_forever(mode, makemkv=args.makemkv or config.makemkv_path,
+            makemkv_settings=args.makemkv_settings or config.makemkv_settings,
+            ollama=config.ollama_url,
+            models=(config.vision_model_1, config.vision_model_2),
+            engram=engram, samples=config.tray_samples,
+            poll_seconds=config.poll_seconds,
+            masterlist_dir=config.path('masterlist_dir'), config=config))
+
+
+if __name__ == '__main__':
+    main()

@@ -136,28 +136,132 @@ async def probe_media(path, kind, *, expected_duration=None, ffprobe='ffprobe', 
     return {'verified': True, 'bytes': size, 'duration': duration, 'streams': streams}
 
 
-def makemkv_scan_command(executable, disc_index=0):
+def makemkv_scan_command(executable, disc_index=0, *, cache=1, min_length=0):
     if type(disc_index) is not int or not 0 <= disc_index < 16:
         raise ValueError('invalid MakeMKV drive index')
-    return [executable, '--robot', '--messages=-stdout', 'info', '--cache=1',
-            f'disc:{disc_index}', '--minlength=0']
+    if type(cache) is not int or cache < 0 or type(min_length) is not int or min_length < 0:
+        raise ValueError('invalid MakeMKV scan options')
+    return [executable, '--robot', '--messages=-stdout', 'info', f'--cache={cache}',
+            f'disc:{disc_index}', f'--minlength={min_length}']
 
 
-def makemkv_title_command(executable, disc_index, source_id, folder):
+def makemkv_title_command(executable, disc_index, source_id, folder, *, min_length=0):
     if type(source_id) is not int or not 0 <= source_id < 100000:
         raise ValueError('invalid MakeMKV title ID')
     if type(disc_index) is not int or not 0 <= disc_index < 16:
         raise ValueError('invalid MakeMKV drive index')
-    return [executable, '--robot', '--messages=-stdout', 'mkv',
-            f'--minlength=0', f'disc:{disc_index}', str(source_id), str(folder)]
+    if type(min_length) is not int or min_length < 0:
+        raise ValueError('invalid MakeMKV title option')
+    return [executable, '--robot', '--messages=-stdout', '--progress=-same', 'mkv',
+            f'--minlength={min_length}', f'disc:{disc_index}', str(source_id), str(folder)]
 
 
 class MakeMKV:
     def __init__(self, executable='makemkvcon', enabled=False, library_path=None,
-                 settings_path=None):
+                  settings_path=None, cache=1, min_length=0, scan_timeout=1200,
+                  extract_timeout=21600, home=None, container=None):
         self.executable, self.enabled = executable, enabled
         self.library_path = library_path
         self.settings_path = settings_path
+        self.cache, self.min_length = cache, min_length
+        self.scan_timeout, self.extract_timeout = scan_timeout, extract_timeout
+        self.home = Path(home) if home else None
+        self.container = container
+
+    def command(self, argv, work, home):
+        """Run one MakeMKV command in a device-limited Bookworm container."""
+        if not self.container:
+            return argv, self.environment(home)
+        scope = Path(self.container['benchmark_root']).resolve()
+        work = Path(work).resolve()
+        if (not work.is_relative_to(scope / 'runs' / self.container['run_id']) or
+                not re.fullmatch(r'[0-9a-f]{32}', self.container['run_id'])):
+            raise ExtractionError('MakeMKV work directory outside owned run')
+        install = Path(self.container['install']).resolve()
+        executable = Path(self.executable).resolve()
+        if executable != install / 'bin' / 'makemkvcon':
+            raise ExtractionError('private MakeMKV binary outside configured installation')
+        def translate(item):
+            path = Path(item)
+            if not path.is_absolute():
+                return str(item)
+            resolved = path.resolve()
+            if not resolved.is_relative_to(scope):
+                raise ExtractionError('MakeMKV output outside isolated benchmark')
+            return '/benchmark/' + str(resolved.relative_to(scope))
+        cid = work / '.uarm-container.cid'
+        if cid.exists() or cid.is_symlink():
+            raise ExtractionError('MakeMKV container ID already reserved')
+        drive, generic = self.container['drive'], self.container['generic']
+        image = self.container['image']
+        cid_label = self.container['run_id']
+        command = ['sudo', '-n', 'docker', 'run', '--rm', '--network', 'none',
+            '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
+            '--group-add', str(Path(drive).stat().st_gid),
+            '--device', drive, '--device', generic,
+            '--tmpfs', '/tmp:size=64m,nosuid,nodev',
+            '--mount', f'type=bind,src={scope},dst=/benchmark',
+            '--mount', f'type=bind,src={install},dst=/uarm-tools,readonly',
+            '--cidfile', str(cid), '--label', f'org.uarm.benchmark.run={cid_label}',
+            '-e', f'HOME={translate(home)}', '-e', 'LD_LIBRARY_PATH=/uarm-tools/lib',
+            '--entrypoint', '/uarm-tools/bin/makemkvcon', image]
+        translated = [translate(part) for part in argv[1:]]
+        return command + translated, self.environment()
+
+    async def invoke(self, argv, *, cwd, home, timeout, stall, on_line=None):
+        command, env = self.command(argv, cwd, home)
+        try:
+            return await run_process(command, cwd=cwd, env=env,
+                                     timeout=timeout, stall=stall, on_line=on_line)
+        except BaseException:
+            if self.container:
+                await asyncio.to_thread(self.stop_owned_container, cwd)
+            raise
+
+    def stop_owned_container(self, work):
+        """Only stop a container with this run's exact CID and ownership label."""
+        cid = Path(work) / '.uarm-container.cid'
+        if cid.is_symlink() or not cid.is_file():
+            return
+        text = cid.read_text().strip()
+        if not re.fullmatch(r'[0-9a-f]{64}', text):
+            return
+        import subprocess
+        info = subprocess.run(['sudo', '-n', 'docker', 'inspect', '--format',
+            '{{index .Config.Labels "org.uarm.benchmark.run"}}', text],
+            capture_output=True, text=True, timeout=15, check=False)
+        if info.returncode != 0 or info.stdout.strip() != self.container['run_id']:
+            return
+        subprocess.run(['sudo', '-n', 'docker', 'stop', '--time', '8', text],
+                       capture_output=True, timeout=20, check=False)
+
+    def private_home(self, work):
+        home = self.home or Path(work) / '.makemkv-home'
+        if home.is_symlink():
+            raise ExtractionError('unsafe dedicated MakeMKV HOME')
+        home.mkdir(parents=True, exist_ok=True, mode=0o700)
+        prefs_dir = home / '.MakeMKV'
+        if prefs_dir.is_symlink():
+            raise ExtractionError('unsafe dedicated MakeMKV settings directory')
+        prefs_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        prefs = prefs_dir / 'settings.conf'
+        if prefs.is_symlink():
+            raise ExtractionError('unsafe dedicated MakeMKV settings')
+        if self.settings_path:
+            settings = Path(self.settings_path)
+            if (settings.is_symlink() or not settings.is_file() or
+                    settings.stat().st_mode & 0o077):
+                raise ExtractionError('private MakeMKV settings unavailable')
+            # The application reads the licensed configuration only at runtime;
+            # never emit contents in errors, reports, image layers or logs.
+            content = settings.read_bytes()
+            if prefs != settings:
+                with prefs.open('wb') as output:
+                    output.write(content)
+                prefs.chmod(0o600)
+        elif not prefs.exists():
+            prefs.touch(mode=0o600)
+        return home
 
     def environment(self, home=None):
         env = dict(os.environ)
@@ -175,28 +279,24 @@ class MakeMKV:
         self.require_device()
         work = Path(work)
         work.mkdir(parents=True, exist_ok=False)
-        result = await run_process(makemkv_scan_command(self.executable, disc_index), cwd=work,
-                                   env=self.environment(), timeout=1200, stall=240)
+        home = self.private_home(work)
+        result = await self.invoke(makemkv_scan_command(self.executable, disc_index,
+                                   cache=self.cache, min_length=self.min_length), cwd=work,
+                                   home=home, timeout=self.scan_timeout, stall=240)
         transcript = '\n'.join(result['lines'])
         (work / 'scan.txt').write_text(transcript)
         return parse_info(transcript)
 
     async def extract(self, disc_index, source_id, cycle_id, folder, *, private_settings=None,
-                      on_progress=None, expected_duration=None):
+                       on_progress=None, expected_duration=None):
         self.require_device()
+        if private_settings is not None and Path(private_settings) != self.settings_path:
+            raise ExtractionError('per-extraction settings override is not supported')
         if not re.fullmatch(r'[0-9a-f]{32}', cycle_id):
             raise ValueError('invalid cycle')
         folder = Path(folder)
         folder.mkdir(parents=True, exist_ok=False)
-        home = folder / '.makemkv-home'
-        prefs = home / '.MakeMKV' / 'settings.conf'
-        prefs.parent.mkdir(parents=True, exist_ok=False)
-        settings = private_settings or self.settings_path
-        base = Path(settings).read_text() if settings else ''
-        # Only a dedicated UARM key/configuration, never ARM's shared HOME.
-        prefs.write_text(base + '\napp_DefaultSelectionString = "+sel:all"\n'
-                         f'app_DefaultOutputFileName = "DETAINED_{cycle_id}_source{source_id}"\n')
-        prefs.chmod(0o600)
+        home = self.private_home(folder)
         events = []
         def on_line(line):
             event = progress(line)
@@ -205,14 +305,20 @@ class MakeMKV:
                 if on_progress:
                     on_progress(event)
         try:
-            result = await run_process(makemkv_title_command(self.executable, disc_index, source_id, folder),
-                                       cwd=folder, env=self.environment(home),
-                                       timeout=21600, stall=900, on_line=on_line)
-            files = [p for p in folder.iterdir() if p.is_file() and p.suffix.lower() == '.mkv']
-            if len(files) != 1 or not files[0].name.startswith(f'DETAINED_{cycle_id}_source{source_id}'):
-                raise ExtractionError('unexpected MakeMKV output filename/count; retained for review')
+            result = await self.invoke(makemkv_title_command(self.executable, disc_index, source_id, folder,
+                                       min_length=self.min_length),
+                                        cwd=folder, home=home,
+                                        timeout=self.extract_timeout, stall=900, on_line=on_line)
+            files = [p for p in folder.iterdir() if p.is_file() and not p.is_symlink() and p.suffix.lower() == '.mkv']
+            if len(files) != 1:
+                raise ExtractionError('unexpected MakeMKV output count; retained for review')
             verified = await probe_media(files[0], 'video', expected_duration=expected_duration)
-            return files[0], {**verified, 'process_exit': result['process_exit'],
+            target = folder / f'DETAINED_{cycle_id}_source{source_id}.mkv'
+            if files[0] != target:
+                if target.exists() or target.is_symlink():
+                    raise ExtractionError('reserved output already exists')
+                files[0].rename(target)
+            return target, {**verified, 'process_exit': result['process_exit'],
                               'progress_events': len(events), 'source_id': source_id}
         except BaseException:
             # Never delete scratch or partial MKVs on failure.
@@ -257,8 +363,9 @@ def audio_inventory(toc):
 
 
 class AudioCD:
-    def __init__(self, device, enabled=False):
+    def __init__(self, device, enabled=False, *, discid='cd-discid', reader='cdparanoia', encoder='flac'):
         self.device, self.enabled = device, enabled
+        self.discid, self.reader, self.encoder = discid, reader, encoder
 
     def require_device(self):
         if not self.enabled:
@@ -266,7 +373,7 @@ class AudioCD:
 
     async def toc(self, work):
         self.require_device()
-        result = await run_process(['cd-discid', self.device], cwd=work, timeout=30, stall=30)
+        result = await run_process([self.discid, self.device], cwd=work, timeout=30, stall=30)
         toc = parse_cd_discid('\n'.join(result['lines']))
         (Path(work) / 'toc.json').write_text(json.dumps(toc, indent=2))
         return toc
@@ -282,13 +389,13 @@ class AudioCD:
         out = folder / f'DETAINED_{cycle_id}_source{track}.flac'
         # Distinct command boundaries; WAV is retained until verified FLAC exists.
         try:
-            await run_process(['cdparanoia', '-d', self.device, '--never-skip', str(track), str(wav)],
+            await run_process([self.reader, '-d', self.device, '--never-skip', str(track), str(wav)],
                               cwd=folder, timeout=7200, stall=900)
             if not wav.is_file() or wav.stat().st_size <= 44:
                 raise ExtractionError('CDDA reader produced no usable WAV')
-            await run_process(['flac', '-8', '--verify', '-o', str(out), str(wav)],
+            await run_process([self.encoder, '-8', '--verify', '-o', str(out), str(wav)],
                               cwd=folder, timeout=1200, stall=600)
-            result = await probe_media(out, 'audio', expected_duration=expected_duration)
+            result = await probe_media(out, 'audio', expected_duration=expected_duration, flac=self.encoder)
             wav.unlink()  # Only after FLAC verification; failed WAV/FLAC preserved.
             return out, {**result, 'process_exit': 0, 'track': track}
         except BaseException:

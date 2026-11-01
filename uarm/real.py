@@ -5,16 +5,16 @@ must prove ownership and capture trustworthy source/photograph evidence first.
 """
 import asyncio
 import hashlib
+import time
 from pathlib import Path
 
 from .selection import select
-from .publication import video_assignments
-from .workflow import release
 
 
 async def run_real(store, state_root, category, inventory, extractor, recognize,
                    *, drive, disc_index=0, scan_reference=None,
-                   snapshot_reference=None, publish_root=None, explicit_assignments=None):
+                   snapshot_reference=None, publish_root=None, explicit_assignments=None,
+                   photo_disc_confirmed=False):
     """Overlap recognition and extraction, but never auto-release real output.
 
     ``extractor`` is a previously qualified MakeMKV or AudioCD instance.
@@ -27,8 +27,10 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
         raise ValueError('physical inventory and drive required')
     if not extractor.enabled:
         raise PermissionError('physical extraction is disabled')
+    if publish_root is not None:
+        raise ValueError('publication must pass through the production policy after detention')
     root = Path(state_root).resolve()
-    if publish_root and snapshot_reference:
+    if snapshot_reference:
         snapshot = Path(snapshot_reference)
         if (snapshot.is_symlink() or snapshot.parent.resolve() != root / 'snapshots' or
                 snapshot.suffix.lower() not in ('.jpg', '.jpeg') or not snapshot.is_file() or
@@ -46,7 +48,8 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
         raise ValueError('duplicate source ID')
     cycle = store.create(drive, category, {'simulated': False,
                                            'scan_reference': scan_reference,
-                                           'snapshot_reference': snapshot_reference})
+                                           'snapshot_reference': snapshot_reference,
+                                           'photo_disc_confirmed': photo_disc_confirmed is True and bool(snapshot_reference)})
     source_plan = {'selected': list(chosen),
                    'deferred': list(plan.deferred) if plan else [],
                    'skipped': list(plan.skipped) if plan else [],
@@ -59,6 +62,7 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
 
     async def write(title):
         source = title.source_id
+        began = time.monotonic()
         folder = root / 'detention' / cycle / f'source-{source}'
         extension = '.mkv' if category in ('movie', 'tv') else '.flac'
         path = folder / f'DETAINED_{cycle}_source{source}{extension}'
@@ -91,6 +95,7 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
                     digest.update(block)
             evidence = {**evidence, 'sha256': digest.hexdigest()}
             store.source_state(cycle, source, 'complete', evidence)
+            store.record(cycle, f'seconds_source_{source}', round(time.monotonic() - began, 3))
         except asyncio.CancelledError:
             store.source_state(cycle, source, 'interrupted', {'error': 'cancelled'})
             raise
@@ -100,11 +105,14 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
     observations = None
     async def findings():
         nonlocal observations
+        began = time.monotonic()
         try:
             observations = await recognize(cycle)
             store.record(cycle, 'recognition', observations)
         except Exception as exc:
             store.record(cycle, 'recognition_error', str(exc)[:500])
+        finally:
+            store.record(cycle, 'seconds_vision', round(time.monotonic() - began, 3))
 
     selected = [title for title in inventory if title.source_id in chosen]
     vision_task = asyncio.create_task(findings())
@@ -120,23 +128,6 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
         # Even cancellation never interprets an orphaned file as verified.
         store.state(cycle, 'interrupted')
         raise
-    # Real release requires separate human source-bound identity and an explicit
-    # release call unless two distinct observations and retained photo evidence
-    # establish a safe video source mapping. Audio still requires verified tags.
+    # Every real output reaches detention before an independent policy decision.
     store.state(cycle, 'review')
-    if publish_root and snapshot_reference and scan_reference:
-        facts = video_assignments(category, chosen, observations,
-                                  explicit=explicit_assignments)
-        for source, identity in facts.items():
-            if store.source(cycle, source)['state'] != 'complete':
-                continue
-            try:
-                target = release(store, cycle, source, publish_root, category, identity)
-                store.record(cycle, f'automatic_release_{source}', {'path': str(target),
-                             'basis': 'two distinct local models and source association'})
-            except (ValueError, OSError, KeyError) as exc:
-                store.record(cycle, f'automatic_hold_{source}', type(exc).__name__)
-        if selected and not source_plan['deferred'] and all(
-                row['state'] == 'released' for row in store.sources(cycle)):
-            store.state(cycle, 'done')
     return cycle, plan

@@ -1,0 +1,83 @@
+import hashlib
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from uarm.engram import EngramClient
+from uarm.store import Store
+
+STATE = Path(__file__).resolve().parents[1] / 'state'
+STATE.mkdir(exist_ok=True)
+
+
+class EngramTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(dir=STATE)
+        self.root = Path(self.temp.name)
+        self.store = Store(self.root / 'uarm.db')
+        self.cycle = self.store.create('/dev/fixture', 'tv', {'simulated': False})
+        folder = self.root / 'detention' / self.cycle / 'source-3'
+        folder.mkdir(parents=True)
+        self.media = folder / f'DETAINED_{self.cycle}_source3.mkv'
+        self.media.write_bytes(b'synthetic fixture, not a disc')
+        self.store.reserve(self.cycle, 3, self.media)
+        self.store.source_state(self.cycle, 3, 'complete', {'verified': True,
+            'bytes': self.media.stat().st_size, 'sha256': hashlib.sha256(self.media.read_bytes()).hexdigest()})
+        self.stage = self.root / 'engram' / 'staging'
+        self.stage.mkdir(parents=True)
+
+    def tearDown(self):
+        self.store.close()
+        self.temp.cleanup()
+
+    def test_privacy_failure_never_copies_original(self):
+        def request(method, path, body=None):
+            self.assertEqual(path, '/api/config')
+            return {'enable_fingerprint_contributions': True}
+        result = EngramClient('http://127.0.0.1:18737', self.stage,
+                              request=request).analyze(self.store, self.cycle, 3)
+        self.assertEqual(result['status'], 'unavailable')
+        self.assertEqual(list(self.stage.iterdir()), [])
+        self.assertTrue(self.media.exists())
+
+    def test_mock_import_terminal_results_and_scoped_cleanup(self):
+        calls = []
+        path = '/staging/uarm-' + self.cycle + '-source-3'
+        def request(method, route, body=None):
+            calls.append((method, route))
+            if route == '/api/config':
+                return dict.fromkeys(('enable_fingerprint_contributions',
+                     'discdb_contributions_enabled', 'fingerprint_disclosure_accepted'), False)
+            if route == '/api/staging/import':
+                self.assertEqual(body['staging_path'], path)
+                self.assertEqual((self.stage / Path(path).name / self.media.name).read_bytes(), self.media.read_bytes())
+                return {'status': 'created', 'job_id': 17}
+            if route == '/api/jobs/17':
+                return {'state': 'completed', 'content_type': 'tv',
+                        'tmdb_name': 'Series', 'staging_path': path}
+            if route == '/api/jobs/17/titles':
+                return [{'organized_from': path + '/' + self.media.name,
+                         'matched_episode': 'S01E02', 'match_source': 'subtitle',
+                         'match_confidence': .96, 'organized_to': '/media/tv/Series.mkv'}]
+            if route == '/api/staging/job/17' and method == 'DELETE':
+                return {'deleted': True}
+            raise AssertionError((method, route))
+        client = EngramClient('http://127.0.0.1:18737', self.stage, request=request)
+        result = client.analyze(self.store, self.cycle, 3)
+        self.assertEqual(result['status'], 'complete')
+        self.assertEqual(result['sources']['3']['facts']['episode'], 2)
+        self.assertTrue(self.media.is_file())
+        cleaned = client.cleanup_job_copy(self.cycle, 3, result)
+        self.assertEqual(cleaned['status'], 'cleaned')
+        self.assertEqual(cleaned['organized_residual'], ['/media/tv/Series.mkv'])
+        self.assertEqual(calls[-1], ('DELETE', '/api/staging/job/17'))
+
+    def test_unverified_or_missing_source_never_imports(self):
+        self.store.source_state(self.cycle, 3, 'failed', {'verified': False})
+        def unavailable(*args):
+            raise AssertionError('Engram called for unverified source')
+        result = EngramClient('http://127.0.0.1:18737', self.stage,
+                              request=unavailable).analyze(self.store, self.cycle, 3)
+        self.assertEqual(result['status'], 'ineligible')
+        self.assertTrue(self.media.exists())

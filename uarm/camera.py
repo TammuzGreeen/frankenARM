@@ -52,9 +52,15 @@ class Baseline:
 
 
 class Webcam:
-    def __init__(self, device, *, enabled=False):
+    def __init__(self, device, *, enabled=False, rotation=0, roi='0,0,1,1'):
         self.device = device
         self.enabled = enabled
+        if rotation not in (0, 180):
+            raise ValueError('unsupported camera rotation')
+        x1, y1, x2, y2 = (float(x) for x in roi.split(','))
+        if not 0 <= x1 < x2 <= 1 or not 0 <= y1 < y2 <= 1:
+            raise ValueError('invalid camera region')
+        self.rotation, self.roi = rotation, (x1, y1, x2, y2)
 
     async def capture(self):
         if not self.enabled:
@@ -77,8 +83,29 @@ class Webcam:
         if process.returncode != 0 or not 500 <= len(frame) <= 8 * 1024 * 1024 or not (
                 frame.startswith(b'\xff\xd8') and frame.endswith(b'\xff\xd9')):
             raise ValueError('camera failed to return a usable JPEG')
+        x1, y1, x2, y2 = self.roi
+        if self.rotation or self.roi != (0.0, 0.0, 1.0, 1.0):
+            transform = ('hflip,vflip,' if self.rotation == 180 else '') + (
+                f'crop=iw*{x2-x1}:ih*{y2-y1}:iw*{x1}:ih*{y1},scale=1280:-2')
+            converted = await asyncio.create_subprocess_exec('ffmpeg', '-hide_banner', '-loglevel', 'error',
+                '-i', 'pipe:0', '-vf', transform, '-frames:v', '1', '-f', 'mjpeg', 'pipe:1',
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL, start_new_session=True)
+            try:
+                transformed, _ = await asyncio.wait_for(converted.communicate(frame), timeout=10)
+            except BaseException:
+                try:
+                    os.killpg(converted.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                await converted.wait()
+                raise
+            if converted.returncode != 0 or not 500 <= len(transformed) <= 8 * 1024 * 1024 or not (
+                    transformed.startswith(b'\xff\xd8') and transformed.endswith(b'\xff\xd9')):
+                raise ValueError('camera region preprocessing failed')
+            frame = transformed
         convert = await asyncio.create_subprocess_exec('ffmpeg', '-hide_banner', '-loglevel', 'error',
-            '-i', 'pipe:0', '-vf', 'scale=64:64,format=gray', '-frames:v', '1',
+             '-i', 'pipe:0', '-vf', 'scale=64:64,format=gray', '-frames:v', '1',
             '-f', 'rawvideo', 'pipe:1', stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
             start_new_session=True)

@@ -1,0 +1,172 @@
+"""Fixed, testable publication policy. Never treats diagnostics as votes."""
+import hashlib
+import json
+from pathlib import Path
+
+from .publication import video_assignments
+from .workflow import release
+
+LABELS = ('DIRECT_PUBLISH_VISION', 'DIRECT_PUBLISH_MASTERLIST',
+          'DETENTION_ENGRAM_PUBLISH', 'REMAIN_DETAINED')
+
+
+def claim(observation):
+    if (not isinstance(observation, dict) or observation.get('error') or
+            not isinstance(observation.get('fields'), dict)):
+        return None
+    return observation['fields']
+
+
+def identity(category, fields):
+    if not isinstance(fields, dict) or fields.get('category') != category:
+        return None
+    if category == 'movie':
+        title = fields.get('title')
+        return (category, title.strip().casefold(), fields.get('edition')) if isinstance(title, str) and title.strip() else None
+    if category == 'tv':
+        series, season = fields.get('series'), fields.get('season')
+        if isinstance(series, str) and series.strip() and type(season) is int and season > 0:
+            return category, series.strip().casefold(), season, fields.get('edition')
+    return None
+
+
+def disagreement(category, observations):
+    identities = [identity(category, claim(o)) for o in observations]
+    return bool(len(identities) == 2 and all(identities) and identities[0] != identities[1])
+
+
+def _digest(path):
+    digest = hashlib.sha256()
+    with Path(path).open('rb') as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b''):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def masterlist_facts(reference, *, category, source, scan, snapshot):
+    """Require independently sourced, exact scan/photo scope and explicit mapping."""
+    if not isinstance(reference, dict) or not isinstance(reference.get('provenance'), str):
+        return None
+    if reference['provenance'] not in ('operator-confirmed', 'independent-catalog'):
+        return None
+    if (not scan or not snapshot or reference.get('scan_sha256') != _digest(scan) or
+            reference.get('snapshot_sha256') != _digest(snapshot)):
+        return None
+    mappings = reference.get('sources')
+    if not isinstance(mappings, dict):
+        return None
+    facts = mappings.get(str(source))
+    if (not isinstance(facts, dict) or facts.get('source_id') != source or
+            reference.get('category') != category):
+        return None
+    if category == 'tv':
+        episodes = [(f.get('series'), f.get('season'), f.get('episode'))
+                    for f in mappings.values() if isinstance(f, dict)]
+        if (len(episodes) != len(mappings) or
+                any(not isinstance(series, str) or type(season) is not int or
+                    type(ep) is not int or ep < 1 for series, season, ep in episodes) or
+                len(set(episodes)) != len(episodes)):
+            return None
+    return facts
+
+
+def resolve_engram(category, source, observations, result):
+    """Require a completed independent supported match to ONE conflicting claim."""
+    if not isinstance(result, dict) or result.get('status') != 'complete':
+        return None
+    evidence = result.get('sources', {}).get(str(source), {})
+    facts, support = evidence.get('facts'), evidence.get('support', {})
+    if (not isinstance(facts, dict) or facts.get('source_id') != source or
+            not evidence.get('source_mapping_verified') or
+            not isinstance(support, dict) or not support.get('independent') or
+            support.get('kind') not in ('subtitle-match', 'audio-fingerprint') or
+            not isinstance(support.get('confidence'), (int, float)) or
+            support['confidence'] < .9):
+        return None
+    resolved = identity(category, {**facts, 'category': category})
+    votes = [identity(category, claim(o)) for o in observations]
+    if not resolved or votes.count(resolved) != 1:
+        return None
+    return facts
+
+
+def evaluate(store, cycle, source, observations, *, masterlist=None, engram=None,
+             snapshot=None, publish_root=None, explicit_assignments=None):
+    """Dry-run the same release gates for every candidate; no filesystem writes."""
+    row = store.cycle(cycle)
+    if row is None:
+        raise ValueError('unknown cycle')
+    category = row['category']
+    scope = json.loads(row['evidence'])
+    originals = observations if isinstance(observations, list) else []
+    a, b = (originals + [None, None])[:2]
+    conflict = disagreement(category, (a, b))
+    report = {'cycle': cycle, 'source_id': source, 'vision_model_1': a,
+              'vision_model_2': b, 'masterlist': masterlist, 'engram': engram,
+              'disagreements': {'vision': conflict, 'engram': None},
+              'classification': LABELS[3], 'rule': 'RULE_4', 'blockers': [],
+              'engram_use': 'not_used', 'technical': store.source(cycle, source)}
+    if report['technical'] is None:
+        report['blockers'].append('source not registered')
+        return report
+    if engram is not None:
+        eng = engram.get('sources', {}).get(str(source), {}) if isinstance(engram, dict) else {}
+        eng_id = identity(category, {**eng.get('facts', {}), 'category': category})
+        votes = [identity(category, claim(o)) for o in (a, b)]
+        report['disagreements']['engram'] = (
+            'supports_model_1' if eng_id and eng_id == votes[0] else
+            'supports_model_2' if eng_id and eng_id == votes[1] else
+            'disagrees' if eng_id and any(votes) else 'adds_information' if eng_id else 'no_resolved_identity')
+    if category not in ('movie', 'tv'):
+        report['blockers'].append('real audio tagging/publication not implemented')
+        return report
+    selected = scope.get('source_plan', {}).get('selected', [])
+    candidates = []
+    if snapshot and scope.get('scan_reference') and scope.get('photo_disc_confirmed') is True:
+        vision = video_assignments(category, selected, originals,
+                                   explicit=explicit_assignments)
+        if source in vision:
+            candidates.append((LABELS[0], 'RULE_1', vision[source]))
+    else:
+        report['blockers'].append('confirmed photo-to-scan association missing')
+    if not conflict and any(claim(o) for o in (a, b)) and scope.get('photo_disc_confirmed') is True:
+        references = masterlist if isinstance(masterlist, list) else [masterlist]
+        fitting = []
+        for reference in references:
+            try:
+                facts = masterlist_facts(reference, category=category, source=source,
+                    scan=scope.get('scan_reference') and Path(scope['scan_reference']) / 'scan.txt',
+                    snapshot=snapshot)
+            except (OSError, ValueError):
+                facts = None
+            if facts and all(identity(category, {**facts, 'category': category}) == identity(category, c)
+                             for c in (claim(a), claim(b)) if identity(category, c)):
+                fitting.append((reference, facts))
+        if len(fitting) == 1:
+            report['masterlist_match'] = fitting[0][0]
+            candidates.append((LABELS[1], 'RULE_2', fitting[0][1]))
+        elif references != [None]:
+            report['blockers'].append('masterlist scope, mapping, identity or uniqueness not corroborated')
+    if conflict:
+        report['engram_use'] = 'production_fallback'
+        facts = (resolve_engram(category, source, (a, b), engram)
+                 if scope.get('photo_disc_confirmed') is True else None)
+        if facts:
+            candidates.append((LABELS[2], 'RULE_3', facts))
+        else:
+            report['blockers'].append('Engram did not independently resolve conflicting claims and source mapping')
+    if not candidates:
+        report['blockers'].append('no qualified publication identity and source mapping')
+    for label, rule, facts in candidates:
+        if not publish_root:
+            report['blockers'].append('publication destination not configured')
+            break
+        try:
+            target = release(store, cycle, source, publish_root, category, facts, dry_run=True)
+        except (ValueError, OSError, KeyError, TypeError) as exc:
+            report['blockers'].append(f'{type(exc).__name__}: {exc}')
+            continue
+        report.update(classification=label, rule=rule, blockers=[],
+                      target=str(target), facts=facts)
+        break
+    return report

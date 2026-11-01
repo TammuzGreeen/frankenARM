@@ -48,7 +48,7 @@ def validate(data):
     return result
 
 
-def observe(endpoint, model, images, *, timeout=90):
+def observe(endpoint, model, images, *, timeout=90, prompt_file=None, max_image_bytes=8 * 1024 * 1024):
     """One bounded request; never logs photos or credentials."""
     parsed = urlsplit(endpoint)
     if parsed.scheme != 'http' or parsed.username or parsed.password or parsed.path not in ('', '/') or (
@@ -66,13 +66,19 @@ def observe(endpoint, model, images, *, timeout=90):
     frames = []
     for image in images[:3]:
         path = Path(image)
-        if path.suffix.lower() not in ('.jpg', '.jpeg') or not 100 <= path.stat().st_size <= 8 * 1024 * 1024:
+        if path.suffix.lower() not in ('.jpg', '.jpeg') or not 100 <= path.stat().st_size <= max_image_bytes:
             raise ValueError('invalid retained JPEG')
         frames.append(base64.b64encode(path.read_bytes()).decode('ascii'))
     if not frames:
         raise ValueError('no usable image')
+    prompt = PROMPT
+    if prompt_file:
+        path = Path(prompt_file)
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 16384:
+            raise ValueError('unsafe local prompt file')
+        prompt = path.read_text()
     body = json.dumps({'model': model, 'stream': False, 'format': 'json',
-                       'messages': [{'role': 'user', 'content': PROMPT, 'images': frames}]}).encode()
+                       'messages': [{'role': 'user', 'content': prompt, 'images': frames}]}).encode()
     request = urllib.request.Request(endpoint.rstrip('/') + '/api/chat', body,
                                      {'Content-Type': 'application/json'})
     started = time.monotonic()
@@ -92,11 +98,13 @@ def observe(endpoint, model, images, *, timeout=90):
             'latency_seconds': round(time.monotonic() - started, 2)}
 
 
-async def two_local(endpoint, models, images, *, timeout=90):
+async def two_local(endpoint, models, images, *, timeout=90, prompt_file=None,
+                    max_image_bytes=8 * 1024 * 1024):
     if len(models) != 2 or models[0] == models[1]:
         raise ValueError('two distinct vision models required')
     results = await asyncio.gather(*(asyncio.to_thread(observe, endpoint, model, images,
-                                  timeout=timeout) for model in models), return_exceptions=True)
+                                   timeout=timeout, prompt_file=prompt_file,
+                                   max_image_bytes=max_image_bytes) for model in models), return_exceptions=True)
     return [{'model': model, 'error': str(result)} if isinstance(result, BaseException) else result
             for model, result in zip(models, results)]
 

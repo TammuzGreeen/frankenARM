@@ -15,6 +15,18 @@ Bookworm's supported FFmpeg 5.1 libraries and keeps the private binary outside
 the image. Build the opt-in test image without touching a running Web/Engram
 service:
 
+The official MakeMKV CLI reference at
+<https://makemkv.com/developers/usage.txt> documents `--robot`, `--cache=size`,
+`--minlength=seconds`, `--messages=-stdout`, `--progress=-same`, `info disc:N`,
+`mkv disc:N title folder` and `info disc:9999` for discovery. UARM uses only
+these documented robot arguments. No documented CLI option ensures a custom
+output filename: the adapter verifies the one produced MKV and renames it to
+its reserved detention path after successful probe. The source's
+`settings.conf` and HOME remain private; do not assume an undocumented
+selection-string preference preserves every source stream. Compare actual
+source enumeration and output streams during physical qualification. MakeMKV
+licensing cannot be proved by a linker check.
+
 ```sh
 sudo docker build --network host -f Dockerfile.hardware -t uarm-rip-test:bookworm .
 ```

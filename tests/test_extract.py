@@ -5,6 +5,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from uarm.extract import (AudioCD, ExtractionError, MakeMKV, audio_inventory, makemkv_scan_command,
                           makemkv_title_command, parse_cd_discid, progress, run_process)
@@ -77,6 +78,38 @@ class ExtractionTests(unittest.TestCase):
                     await maker.extract(0, 0, 'a' * 32, Path(tmp) / 'output')
                 self.assertTrue(list((Path(tmp) / 'output').glob('*.mkv')))
             asyncio.run(check())
+
+    def test_private_scan_home_and_verified_output_gets_reserved_name(self):
+        with tempfile.TemporaryDirectory(dir=STATE) as tmp:
+            root = Path(tmp)
+            script = root / 'fake-mkv'
+            script.write_text('#!' + sys.executable + '\n'
+                'import os,sys\n'
+                'if "info" in sys.argv:\n'
+                ' print("TINFO:0,9,0,\\"01:30:00\\"")\n'
+                'else:\n'
+                ' open(os.path.join(sys.argv[-1],"source-title.mkv"),"wb").write(b"synthetic")\n')
+            script.chmod(0o700)
+            private = root / 'private'
+            private.mkdir()
+            settings = private / 'settings.conf'
+            settings.write_text('fixture-only-no-license')
+            settings.chmod(0o600)
+            from uarm.extract import probe_media
+            async def verified(*args, **kwargs):
+                return {'verified': True, 'bytes': len(b'synthetic'), 'duration': 5400,
+                        'streams': [{'codec_type': 'video'}]}
+            async def exercise():
+                maker = MakeMKV(str(script), enabled=True, settings_path=settings,
+                                home=private / 'makemkv-home')
+                await maker.scan(0, root / 'scan')
+                with patch('uarm.extract.probe_media', verified):
+                    return await maker.extract(0, 2, 'a' * 32, root / 'output')
+            path, evidence = asyncio.run(exercise())
+            self.assertEqual(path.name, 'DETAINED_' + 'a' * 32 + '_source2.mkv')
+            self.assertEqual(path.read_bytes(), b'synthetic')
+            self.assertEqual((private / 'makemkv-home/.MakeMKV/settings.conf').stat().st_mode & 0o777, 0o600)
+            self.assertFalse(list((root / 'scan').glob('**/settings.conf')))
 
     def test_stall_kills_child_process_group(self):
         with tempfile.TemporaryDirectory(dir=STATE) as tmp:

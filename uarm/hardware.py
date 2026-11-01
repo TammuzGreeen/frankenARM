@@ -26,6 +26,17 @@ class QualificationError(RuntimeError):
     pass
 
 
+def bookworm_linkage_command(install, image):
+    """Check the *same* private library search path used for the actual rip."""
+    return ['sudo', '-n', 'docker', 'run', '--rm', '--network', 'none',
+            '--read-only', '--cap-drop', 'ALL',
+            '--security-opt', 'no-new-privileges', '--mount',
+            f'type=bind,src={install},dst=/uarm-tools,readonly',
+            '-e', 'LD_LIBRARY_PATH=/uarm-tools/lib',
+            '--entrypoint', '/usr/bin/ldd', image,
+            '/uarm-tools/bin/makemkvcon']
+
+
 def optical_processes(proc=Path('/proc')):
     """Detect orphaned readers before starting; never infer a dead job is done."""
     names = {'makemkvcon', 'mmgplsrv', 'cdparanoia', 'abcde'}
@@ -97,7 +108,8 @@ def require_space(root, *, minimum_bytes):
 
 
 async def capture_snapshot(state_root, camera, *, fuser=subprocess.run,
-                           pid1=Path('/proc/1/comm'), webcam=Webcam, dev_root='/dev'):
+                           pid1=Path('/proc/1/comm'), webcam=Webcam, dev_root='/dev',
+                           with_metrics=False, save=True, camera_options=None):
     """One operator-triggered photo; no drive/tray operation and no auto-close."""
     camera = Path(camera)
     if (camera.parent != Path(dev_root) or not re.fullmatch(r'video\d+', camera.name) or
@@ -110,9 +122,10 @@ async def capture_snapshot(state_root, camera, *, fuser=subprocess.run,
     folder = Path(state_root).resolve() / 'snapshots'
     if folder.is_symlink():
         raise QualificationError('unsafe snapshot directory')
-    frame, _ = await webcam(str(camera), enabled=True).capture()
-    return webcam.save(frame, folder,
-                       'disc-' + os.urandom(16).hex() + '.jpg')
+    frame, gray = await webcam(str(camera), enabled=True, **(camera_options or {})).capture()
+    saved = (webcam.save(frame, folder, 'disc-' + os.urandom(16).hex() + '.jpg')
+             if save else None)
+    return (saved, gray) if with_metrics else saved
 
 
 def checked_snapshot(root, filename):
@@ -158,16 +171,33 @@ class DriveLease:
 
 async def rip_once(store, state_root, *, category, drive, generic, makemkv,
                    recognize=None, qualify=qualify_drive, snapshot=None,
-                   ollama=None, models=(), makemkv_settings=None):
+                   ollama=None, models=(), makemkv_settings=None,
+                   mode='production', confirm_photo_disc=False, masterlist=None,
+                    engram=None, config=None):
     """Scan once, then detain selected titles/tracks; no automatic publication."""
     if category not in ('movie', 'tv', 'music', 'audiobook'):
         raise ValueError('explicit media category required')
+    if mode not in ('production', 'benchmark') or (mode == 'benchmark' and not snapshot):
+        raise QualificationError('benchmark requires a retained disc photograph and two models')
+    from .benchmark import BenchmarkMode
+    from .config import load
+    config = config or load(path=Path(state_root) / '.no-env-for-tests', environ={})
+    persistent = BenchmarkMode(config.path('benchmark_state_root'))
+    if persistent.enabled() and mode != 'benchmark':
+        raise QualificationError('persistent benchmark mode enabled; production hardware is disabled')
+    if mode == 'benchmark' and not persistent.enabled():
+        raise QualificationError('benchmark mode must be explicitly enabled')
+    if persistent.enabled() and not Path(state_root).resolve().is_relative_to(persistent.root / 'runs'):
+        raise QualificationError('active benchmark requires an isolated run directory')
+    if confirm_photo_disc and not snapshot:
+        raise QualificationError('photo confirmation requires a retained disc photograph')
     state_root = Path(state_root).resolve()
+    scan_started = time.monotonic()
     with DriveLease(state_root):
         # Never reconcile a different in-flight process: the lease is held
         # before changing its database state.
         store.reconcile(str(drive))
-        require_space(state_root, minimum_bytes=50 * 1024**3 if category in ('movie', 'tv')
+        require_space(state_root, minimum_bytes=config.min_free_gb * 1024**3 if category in ('movie', 'tv')
                       else 2 * 1024**3)
         tools = (('ffprobe', 'fuser', 'sudo', 'ldd') if category in ('movie', 'tv') else
                  ('ffprobe', 'flac', 'cd-discid', 'cdparanoia', 'fuser', 'sudo'))
@@ -181,7 +211,8 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
         if category in ('movie', 'tv'):
             settings = Path(makemkv_settings) if makemkv_settings else None
             if (settings is None or settings.is_symlink() or not settings.is_file() or
-                    settings.parent.resolve() != state_root / 'private' or
+                     settings.parent.resolve() != (persistent.root / 'private' if mode == 'benchmark'
+                                                   else state_root / 'private') or
                     settings.stat().st_mode & 0o077 or settings.stat().st_uid != os.geteuid()):
                 raise QualificationError('private UARM-only MakeMKV settings (mode 0600) required')
         qualified = qualify(drive, generic)
@@ -193,19 +224,43 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
             libs = Path(makemkv).resolve().parent.parent / 'lib'
             if not libs.is_dir():
                 raise QualificationError('private MakeMKV runtime libraries unavailable')
-            env = {**os.environ, 'LD_LIBRARY_PATH': str(libs)}
-            linkage = subprocess.run(['ldd', str(makemkv)], env=env,
-                                     capture_output=True, text=True, timeout=15, check=False)
+            container = None
+            if config.makemkv_runtime == 'bookworm-container':
+                if (mode != 'benchmark' or state_root.parent != persistent.root / 'runs' or
+                        not re.fullmatch('[0-9a-f]{32}', state_root.name)):
+                    raise QualificationError('isolated Bookworm runtime is benchmark-only')
+                install = Path(makemkv).resolve().parent.parent
+                if config.path('makemkv_install') and config.path('makemkv_install') != install:
+                    raise QualificationError('configured private MakeMKV installation differs from binary')
+                if not shutil.which('docker'):
+                    raise QualificationError('Bookworm container runtime unavailable')
+                container = {'benchmark_root': str(persistent.root), 'install': str(install),
+                             'drive': str(drive), 'generic': str(generic),
+                             'image': config.makemkv_image, 'run_id': state_root.name}
+                linkage = subprocess.run(bookworm_linkage_command(install, config.makemkv_image),
+                    capture_output=True, text=True, timeout=30, check=False)
+            else:
+                env = {**os.environ, 'LD_LIBRARY_PATH': str(libs)}
+                linkage = subprocess.run(['ldd', str(makemkv)], env=env,
+                                         capture_output=True, text=True, timeout=15, check=False)
             if linkage.returncode != 0 or 'not found' in linkage.stdout:
                 raise QualificationError('MakeMKV runtime linkage incomplete')
             extractor = MakeMKV(str(makemkv), enabled=True, library_path=libs,
-                                settings_path=settings)
+                                settings_path=settings, cache=config.makemkv_cache,
+                                min_length=config.video_min_length,
+                                scan_timeout=config.makemkv_scan_timeout,
+                                extract_timeout=config.makemkv_extract_timeout,
+                                home=config.path('makemkv_home') or
+                                (persistent.root / 'private' / 'makemkv-home' if mode == 'benchmark'
+                                 else state_root / 'private' / 'makemkv-home'),
+                                container=container)
             scan = state_root / 'scans' / os.urandom(16).hex()
             _, inventory, _ = await extractor.scan(qualified['disc_index'], scan)
             if not inventory:
                 raise QualificationError('MakeMKV found no source titles')
         else:
-            extractor = AudioCD(str(drive), enabled=True)
+            extractor = AudioCD(str(drive), enabled=True, discid=config.cd_disc_id,
+                                reader=config.cd_paranoia, encoder=config.flac)
             scan = state_root / 'scans' / os.urandom(16).hex()
             scan.mkdir(parents=True, exist_ok=False)
             inventory = audio_inventory(await extractor.toc(scan))
@@ -215,38 +270,59 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
         async def no_identity(_cycle):
             return {}  # Never fabricate recognition from category alone.
         async def local_identity(_cycle):
-            return await two_local(ollama, models, [photo])
-        return await run_real(store, state_root, category, inventory, extractor,
+            return await two_local(ollama, models, [photo], timeout=config.model_timeout,
+                                   prompt_file=config.path('prompt_file'),
+                                   max_image_bytes=config.image_max_bytes)
+        cycle, plan = await run_real(store, state_root, category, inventory, extractor,
                               recognize or (local_identity if photo else no_identity),
                               drive=str(drive), disc_index=qualified['disc_index'],
                               scan_reference=str(scan), snapshot_reference=str(photo) if photo else None,
-                              # A snapshot is not yet proven to match the scanned
-                              # disc cycle. Detain rather than auto-publish.
-                              publish_root=None)
+                              publish_root=None, photo_disc_confirmed=confirm_photo_disc)
+        store.record(cycle, 'seconds_scan_and_preflight', round(time.monotonic() - scan_started, 3))
+        if category in ('movie', 'tv'):
+            from .subtitles import analyze_subtitles
+            store.record(cycle, 'subtitle_evidence',
+                         await analyze_subtitles(store, cycle, state_root))
+        from .modes import assess_cycle
+        await assess_cycle(store, cycle, mode=mode, publish_root=state_root / 'released',
+                           masterlist=masterlist, engram=engram)
+        return cycle, plan
 
 
 def main():
     parser = argparse.ArgumentParser(description='UARM opt-in host-side detained rip')
-    parser.add_argument('--state', required=True)
-    parser.add_argument('--drive', required=True)
-    parser.add_argument('--generic', required=True)
+    parser.add_argument('--state', help='override UARM_STATE')
+    parser.add_argument('--drive', help='override UARM_DRIVE')
+    parser.add_argument('--generic', help='override UARM_GENERIC')
     parser.add_argument('--category', required=True, choices=('movie', 'tv', 'music', 'audiobook'))
-    parser.add_argument('--makemkv', default='')
+    parser.add_argument('--makemkv')
     parser.add_argument('--makemkv-settings', help='private UARM-only settings.conf under state/private')
     parser.add_argument('--snapshot', help='basename of fresh photo under state/snapshots')
+    parser.add_argument('--mode', choices=('production', 'benchmark'), default='production')
+    parser.add_argument('--confirm-photo-disc', action='store_true',
+                        help='operator attests the photographed disc is the one being scanned')
     parser.add_argument('--enable-hardware', action='store_true')
     args = parser.parse_args()
-    if not args.enable_hardware or os.environ.get('UARM_HARDWARE_ENABLED') != '1':
+    config = load()
+    if not args.enable_hardware or not config.hardware_enabled:
         parser.error('hardware disabled: both --enable-hardware and UARM_HARDWARE_ENABLED=1 required')
-    state = Path(args.state).resolve()
+    state = Path(args.state or config.state).resolve()
+    engram = None
+    if config.engram_enabled:
+        from .engram import EngramClient
+        engram = EngramClient(config.engram_url, config.engram_staging,
+                              max_wait=config.engram_timeout,
+                              poll_seconds=config.engram_poll_seconds)
     with Store(state / 'uarm.db') as store:
         cycle, plan = asyncio.run(rip_once(store, state, category=args.category,
-                                           drive=args.drive, generic=args.generic,
-                                           makemkv=args.makemkv, makemkv_settings=args.makemkv_settings,
-                                           snapshot=args.snapshot,
-                                           ollama=os.environ.get('UARM_OLLAMA_URL'),
-                                           models=(os.environ.get('UARM_VISION_MODEL_1'),
-                                                   os.environ.get('UARM_VISION_MODEL_2'))))
+                                            drive=args.drive or config.drive, generic=args.generic or config.generic,
+                                            makemkv=args.makemkv or config.makemkv_path,
+                                            makemkv_settings=args.makemkv_settings or config.makemkv_settings,
+                                           snapshot=args.snapshot, mode=args.mode,
+                                           confirm_photo_disc=args.confirm_photo_disc, engram=engram,
+                                            ollama=config.ollama_url,
+                                            models=(config.vision_model_1, config.vision_model_2),
+                                            config=config))
     print(json.dumps({'cycle': cycle, 'state': 'review',
                       'selected': list(plan.selected) if plan else 'physical TOC tracks'}))
 

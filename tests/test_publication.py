@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 
 from uarm.publication import video_assignments
+from uarm.modes import assess_cycle
 from uarm.real import run_real
 from uarm.scan import Title
 from uarm.store import Store
@@ -63,11 +64,13 @@ class PublicationTests(unittest.TestCase):
             with Store(root / 'uarm.db') as store:
                 cycle, _ = asyncio.run(run_real(store, root, 'movie', [Title(2, 7200)],
                     FakeExtractor(), recognize, drive='/dev/sr0', scan_reference=str(scan),
-                    snapshot_reference=str(photo), publish_root=root / 'released'))
+                    snapshot_reference=str(photo),
+                    photo_disc_confirmed=True))
+                asyncio.run(assess_cycle(store, cycle, mode='production', publish_root=root / 'released'))
                 self.assertEqual(store.source(cycle, 2)['state'], 'released')
                 self.assertEqual(store.cycle(cycle)['state'], 'done')
                 self.assertTrue((root / 'released/movies/Film/Film.mkv').exists())
-                self.assertIn('automatic_release_2', json.loads(store.cycle(cycle)['evidence']))
+                self.assertIn('policy_source_2', json.loads(store.cycle(cycle)['evidence']))
 
 
 if __name__ == '__main__':

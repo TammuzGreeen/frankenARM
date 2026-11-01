@@ -11,6 +11,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && visudo -cf /etc/sudoers.d/uarm-device-owners
 WORKDIR /app
 COPY uarm/ /app/uarm/
+ENV UARM_STATE=/state UARM_BENCHMARK_STATE_ROOT=/state/benchmark
 USER uarm:uarm
 # An operator must provide every drive, state, and --enable-hardware argument
 # explicitly after a separately approved hardware handoff.

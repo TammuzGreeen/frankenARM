@@ -151,7 +151,7 @@ class HardwareTests(unittest.TestCase):
         executable.write_text('fixture')
         executable.chmod(0o700)
         called = []
-        async def fake_models(endpoint, models, images):
+        async def fake_models(endpoint, models, images, **kwargs):
             called.append((endpoint, models, images))
             return [{'model': model, 'fields': {'category': 'movie', 'title': 'Film'}}
                     for model in models]
@@ -175,7 +175,7 @@ class HardwareTests(unittest.TestCase):
             enabled = True
             active = False
             seen = []
-            def __init__(self, device, enabled=False):
+            def __init__(self, device, enabled=False, **kwargs):
                 self.device = device
             async def toc(self, path):
                 return parse_cd_discid('abcd1234 2 150 15150 302')
@@ -215,7 +215,7 @@ class HardwareTests(unittest.TestCase):
         calls = []
         class FakeMaker:
             enabled = True
-            def __init__(self, binary, enabled, library_path, settings_path):
+            def __init__(self, binary, enabled, library_path, settings_path, **kwargs):
                 self.binary = binary
                 self.library_path = library_path
             async def scan(self, disc_index, work):

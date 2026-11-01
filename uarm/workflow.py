@@ -53,7 +53,7 @@ def destination(category, facts, source_id):
     raise ValueError('unsupported category')
 
 
-def release(store, cycle, source, root, category, facts, *, simulation=False):
+def release(store, cycle, source, root, category, facts, *, simulation=False, dry_run=False):
     row = store.source(cycle, source)
     if row is None or row['state'] != 'complete':
         raise ValueError('only technically completed sources can be released')
@@ -113,6 +113,15 @@ def release(store, cycle, source, root, category, facts, *, simulation=False):
             raise ValueError('physical TOC track number differs from source')
     relative = destination(category, facts, source)
     target = root / relative
+    if dry_run:
+        if target.exists() or target.is_symlink():
+            raise FileExistsError('publication destination already exists')
+        for parent in (target.parent, *target.parents):
+            if parent == root.parent:
+                break
+            if parent.is_symlink():
+                raise ValueError('unsafe release directory')
+        return target
     target.parent.mkdir(parents=True, exist_ok=True)
     if target.parent.resolve() != target.parent or target.parent.is_symlink():
         raise ValueError('unsafe release directory')

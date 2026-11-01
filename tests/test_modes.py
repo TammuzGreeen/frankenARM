@@ -1,0 +1,142 @@
+import asyncio
+import hashlib
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from uarm.modes import assess_cycle
+from uarm.store import Store
+
+STATE = Path(__file__).resolve().parents[1] / 'state'
+STATE.mkdir(exist_ok=True)
+
+
+class ModeTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(dir=STATE)
+        self.root = Path(self.tmp.name)
+        self.store = Store(self.root / 'uarm.db')
+        self.scan = self.root / 'scans' / 'fixture'
+        self.scan.mkdir(parents=True)
+        (self.scan / 'scan.txt').write_text('fixture scan, never a disc')
+        self.photo = self.root / 'snapshots' / 'disc-fixture.jpg'
+        self.photo.parent.mkdir()
+        self.photo.write_bytes(b'\xff\xd8' + b'x' * 500 + b'\xff\xd9')
+
+    def tearDown(self):
+        self.store.close()
+        self.tmp.cleanup()
+
+    def make_cycle(self, observations, *, category='movie', confirmed=True):
+        cycle = self.store.create('/dev/fixture', category, {
+            'simulated': False, 'scan_reference': str(self.scan),
+            'snapshot_reference': str(self.photo), 'photo_disc_confirmed': confirmed,
+            'source_plan': {'selected': [1], 'deferred': []},
+            'recognition': observations})
+        path = self.root / 'detention' / cycle / 'source-1' / f'DETAINED_{cycle}_source1.mkv'
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b'synthetic bytes, not media')
+        self.store.reserve(cycle, 1, path)
+        self.store.source_state(cycle, 1, 'complete', {'verified': True, 'process_exit': 0,
+            'bytes': path.stat().st_size, 'duration': 7200,
+            'streams': [{'codec_type': 'video'}], 'sha256': hashlib.sha256(path.read_bytes()).hexdigest()})
+        self.store.state(cycle, 'review')
+        return cycle, path
+
+    def vision(self, model, title=None, **kw):
+        return {'model': model, 'fields': {'category': 'movie', **({'title': title} if title else {}), **kw}}
+
+    def masterlist(self):
+        return {'category': 'movie', 'provenance': 'independent-catalog',
+                'scan_sha256': hashlib.sha256((self.scan / 'scan.txt').read_bytes()).hexdigest(),
+                'snapshot_sha256': hashlib.sha256(self.photo.read_bytes()).hexdigest(),
+                'sources': {'1': {'title': 'Film', 'source_id': 1}}}
+
+    def engram_result(self, title='Film', status='complete'):
+        return {'status': status, 'sources': {'1': {
+            'facts': {'title': title, 'source_id': 1}, 'source_mapping_verified': True,
+            'support': {'independent': True, 'kind': 'subtitle-match', 'confidence': .96}}}}
+
+    def assess(self, cycle, *, mode, engram=None, masterlist=None):
+        return asyncio.run(assess_cycle(self.store, cycle, mode=mode,
+            publish_root=self.root / 'released', engram=engram, masterlist=masterlist))[0]
+
+    def test_benchmark_runs_engram_after_detention_for_vision_A(self):
+        obs = [self.vision('one', 'Film'), self.vision('two', 'Film')]
+        cycle, path = self.make_cycle(obs)
+        class FakeEngram:
+            calls = 0
+            def analyze(inner, store, got, source):
+                inner.calls += 1
+                self.assertEqual(store.source(got, source)['state'], 'complete')
+                return self.engram_result('Other')
+        service = FakeEngram()
+        result = self.assess(cycle, mode='benchmark', engram=service)
+        self.assertEqual((result['classification'], result['engram_use']),
+                         ('DIRECT_PUBLISH_VISION', 'benchmark_only'))
+        self.assertEqual(result['disagreements']['engram'], 'disagrees')
+        self.assertEqual(service.calls, 1)
+        self.assertTrue(path.exists())
+        self.assertFalse((self.root / 'released').exists())
+
+    def test_benchmark_masterlist_B_not_modified_by_engram(self):
+        cycle, path = self.make_cycle([self.vision('one', 'Film'), {'model': 'two', 'error': 'timeout'}])
+        class FakeEngram:
+            def analyze(inner, *args):
+                return self.engram_result('Other')
+        result = self.assess(cycle, mode='benchmark', engram=FakeEngram(), masterlist=self.masterlist())
+        self.assertEqual(result['classification'], 'DIRECT_PUBLISH_MASTERLIST')
+        self.assertTrue(path.exists())
+        self.assertNotIn('published_path', result)
+
+    def test_conflict_engram_C_and_failed_mapping_D(self):
+        obs = [self.vision('one', 'Film'), self.vision('two', 'Other')]
+        cycle, path = self.make_cycle(obs)
+        class FakeEngram:
+            def analyze(inner, *args):
+                return self.engram_result()
+        result = self.assess(cycle, mode='benchmark', engram=FakeEngram())
+        self.assertEqual(result['classification'], 'DETENTION_ENGRAM_PUBLISH')
+        self.assertEqual(result['engram_use'], 'production_fallback')
+        self.assertTrue(path.exists())
+        second, path2 = self.make_cycle(obs)
+        class WeakEngram:
+            def analyze(inner, *args):
+                return self.engram_result(status='unavailable')
+        result = self.assess(second, mode='benchmark', engram=WeakEngram())
+        self.assertEqual(result['classification'], 'REMAIN_DETAINED')
+        self.assertTrue(result['blockers'])
+        self.assertTrue(path2.exists())
+
+    def test_production_direct_skips_engram_and_conflict_uses_it(self):
+        class FakeEngram:
+            calls = 0
+            def analyze(inner, *args):
+                inner.calls += 1
+                return self.engram_result('Second')
+        service = FakeEngram()
+        cycle, path = self.make_cycle([self.vision('one', 'Film'), self.vision('two', 'Film')])
+        outcome = self.assess(cycle, mode='production', engram=service)
+        self.assertEqual(outcome['classification'], 'DIRECT_PUBLISH_VISION')
+        self.assertEqual(service.calls, 0)
+        self.assertFalse(path.exists())
+        other, _ = self.make_cycle([self.vision('one', 'Second'), self.vision('two', 'Other')])
+        outcome = self.assess(other, mode='production', engram=service)
+        self.assertEqual(outcome['classification'], 'DETENTION_ENGRAM_PUBLISH')
+        self.assertEqual(service.calls, 1)
+
+    def test_unconfirmed_photo_or_collision_never_publishes(self):
+        cycle, path = self.make_cycle([self.vision('one', 'Film'), self.vision('two', 'Film')], confirmed=False)
+        result = self.assess(cycle, mode='benchmark')
+        self.assertEqual(result['classification'], 'REMAIN_DETAINED')
+        self.assertIn('confirmed photo-to-scan association missing', result['blockers'])
+        self.assertTrue(path.exists())
+        other, source = self.make_cycle([self.vision('one', 'Film'), self.vision('two', 'Film')])
+        target = self.root / 'released/movies/Film/Film.mkv'
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b'existing media, do not overwrite')
+        result = self.assess(other, mode='benchmark')
+        self.assertEqual(result['classification'], 'REMAIN_DETAINED')
+        self.assertTrue(source.exists())
+        self.assertEqual(target.read_bytes(), b'existing media, do not overwrite')
