@@ -15,7 +15,7 @@ from .benchmark import BenchmarkMode, InsertionGate, durable_json, history, load
 from .config import load
 from .engram import EngramClient
 from .extract import AudioCD
-from .camera import Baseline
+from .camera import Baseline, difference
 from .hardware import DriveLease, capture_snapshot, qualify_drive, rip_once
 from .tray import LinuxTrayReader
 from .supervision import await_continue, continue_run, inspect, process_start
@@ -24,7 +24,7 @@ from .vision import two_local
 
 class BenchmarkMonitor:
     def __init__(self, reader, capture, process, *, samples=3, interval=2, sample=None, settle=0,
-                 threshold=14):
+                 threshold=14, calibration_timeout=60, stable_samples=1):
         self.reader, self.capture, self.process = reader, capture, process
         self.gate = InsertionGate(samples=samples)
         self.interval = interval
@@ -33,15 +33,28 @@ class BenchmarkMonitor:
         self.baseline = Baseline(detection_threshold=threshold) if sample else None
         self.empty_frames = []
         self.settle, self.opened_at = settle, None
+        self.calibration_timeout, self.stable_samples = calibration_timeout, stable_samples
+        self.calibration_expired = False
+        self.last_disc_frame, self.stable_disc_frames = None, 0
 
     async def step(self, *, now=None):
         now = time.monotonic() if now is None else now
-        signal = self.gate.poll(self.reader())
+        raw = self.reader()
+        signal = self.gate.poll(raw)
         if signal == 'open' and self.baseline:
             self.baseline.reference = None
             self.empty_frames.clear()
             self.opened_at = now
-        if self.baseline and self.gate.known == 'open' and self.gate.opened:
+            self.calibration_expired = False
+            self.last_disc_frame, self.stable_disc_frames = None, 0
+        if self.baseline and raw == 2 and self.gate.known == 'open' and self.gate.opened:
+            if self.calibration_expired:
+                return signal
+            if (self.baseline.reference is None and self.opened_at is not None and
+                    now - self.opened_at > self.calibration_timeout):
+                self.calibration_expired = True
+                self.gate.photo = None
+                return 'empty_calibration_failed'
             if self.opened_at is None or now - self.opened_at < self.settle:
                 return signal
             gray = await self.sample()
@@ -50,13 +63,21 @@ class BenchmarkMonitor:
                 if len(self.empty_frames) >= 3:
                     try:
                         self.baseline.calibrate(self.empty_frames[-3:])
+                        return 'ready_empty_tray'
                     except ValueError:
                         self.empty_frames = self.empty_frames[-2:]
                 return signal
             if not self.baseline.inserted(gray):
                 self.gate.photo = None
+                self.last_disc_frame, self.stable_disc_frames = None, 0
                 return signal
-        if self.gate.known == 'open' and self.gate.opened and (
+            self.stable_disc_frames = (self.stable_disc_frames + 1
+                if self.last_disc_frame is not None and difference(self.last_disc_frame, gray) < 3 else 1)
+            self.last_disc_frame = gray
+            if self.stable_disc_frames < self.stable_samples:
+                return 'disc_detected_settling'
+        captured_photo = False
+        if raw == 2 and self.gate.known == 'open' and self.gate.opened and self.gate.photo is None and (
                 signal == 'open' or now - self.last_photo >= self.interval):
             try:
                 captured = await self.capture()
@@ -65,11 +86,14 @@ class BenchmarkMonitor:
                     self.gate.photo = photo if self.baseline.inserted(gray) else None
                 else:
                     self.gate.photo = captured
+                captured_photo = self.gate.photo is not None
                 self.last_photo = now
             except (OSError, ValueError, PermissionError):
                 self.gate.photo = None
         if signal == 'inserted':
             return await self.process(self.gate.photo)
+        if captured_photo:
+            return 'disc_photo_captured'
         return signal
 
 
@@ -97,16 +121,29 @@ async def run_forever(mode, *, makemkv, makemkv_settings, ollama, models, engram
     drive, generic, camera = (marker[key] for key in ('drive', 'generic', 'camera'))
     state = mode.root
     status = state / 'monitor-status.json'
+    preview = state / 'preview.jpg'
     outstanding = reconcile_runs(state)
     if outstanding:
         durable_json(status, {'state': 'reconciliation_required', 'outstanding_run_ids': outstanding})
     async def take_photo():
         return await capture_snapshot(state, camera, with_metrics=True,
-            camera_options={'rotation': config.camera_rotation, 'roi': config.camera_roi})
+            camera_options={'rotation': int(config.camera_rotation), 'roi': config.camera_roi})
 
     async def sample_camera():
-        _, gray = await capture_snapshot(state, camera, with_metrics=True, save=False,
-            camera_options={'rotation': config.camera_rotation, 'roi': config.camera_roi})
+        _, gray, frame = await capture_snapshot(state, camera, with_metrics=True,
+            save=False, with_frame=True,
+            camera_options={'rotation': int(config.camera_rotation), 'roi': config.camera_roi})
+        if preview.is_symlink():
+            raise ValueError('unsafe benchmark preview path')
+        temporary = state / ('.preview-' + uuid.uuid4().hex + '.jpg')
+        try:
+            with temporary.open('xb') as output:
+                output.write(frame)
+                output.flush()
+                os.fsync(output.fileno())
+            os.replace(temporary, preview)
+        finally:
+            temporary.unlink(missing_ok=True)
         return gray
 
     async def process(photo):
@@ -153,9 +190,12 @@ async def run_forever(mode, *, makemkv, makemkv_settings, ollama, models, engram
                 [r['classification'] for r in report['results']], 'cleanup': cleaned}
 
     monitor = BenchmarkMonitor(LinuxTrayReader(drive), take_photo, process,
-                               samples=samples, interval=poll_seconds, sample=sample_camera,
-                               settle=config.camera_settle_seconds, threshold=config.recognition_threshold)
+                                samples=samples, interval=poll_seconds, sample=sample_camera,
+                                settle=config.camera_settle_seconds, threshold=config.recognition_threshold,
+                                calibration_timeout=config.camera_calibration_timeout,
+                                stable_samples=config.camera_stable_samples)
     with DriveLease(state):
+        durable_json(state / 'preview-session.json', {'started_at': time.time()})
         durable_json(status, {'state': 'monitoring', 'at': time.time(),
             'calibration': 'requires empty open tray; not yet verified',
             'operator_action': 'open tray while empty, allow stable calibration, then insert one disc'})
@@ -175,6 +215,18 @@ async def run_forever(mode, *, makemkv, makemkv_settings, ollama, models, engram
                 elif event == 'open':
                     durable_json(status, {'state': 'calibrating_empty_tray', 'at': time.time(),
                         'calibration': 'operator must confirm tray is empty; three stable samples required'})
+                elif event == 'ready_empty_tray':
+                    durable_json(status, {'state': 'ready_for_disc', 'at': time.time(),
+                        'calibration': 'three stable empty-tray frames; insert disc and wait for stable capture before closing'})
+                elif event == 'empty_calibration_failed':
+                    durable_json(status, {'state': 'blocked', 'at': time.time(),
+                        'error': 'empty tray did not calibrate within timeout; close, wait, reopen empty'})
+                elif event == 'disc_detected_settling':
+                    durable_json(status, {'state': 'disc_detected_settling', 'at': time.time(),
+                        'calibration': 'disc detected; leave tray open while image stabilizes'})
+                elif event == 'disc_photo_captured':
+                    durable_json(status, {'state': 'disc_photo_captured', 'at': time.time(),
+                        'operator_action': 'photograph retained; close tray to run both vision models'})
                 elif event == 'closed_without_photo':
                     durable_json(status, {'state': 'blocked', 'at': time.time(),
                                           'error': 'tray closed without a qualified photo'})

@@ -41,6 +41,8 @@ FIELDS = {
     'UARM_CAMERA_ROTATION': ('choice:0,180', '0'),
     'UARM_CAMERA_ROI': ('roi', '0,0,1,1'),
     'UARM_CAMERA_SETTLE_SECONDS': ('nonnegative', '5'),
+    'UARM_CAMERA_CALIBRATION_TIMEOUT': ('positive', '60'),
+    'UARM_CAMERA_STABLE_SAMPLES': ('positive', '3'),
     'UARM_DRIVE_OWNERSHIP': ('choice:host-sudo-fuser', 'host-sudo-fuser'),
     'UARM_TRAY_SAMPLES': ('positive', '3'),
     'UARM_POLL_SECONDS': ('positive', '2'),

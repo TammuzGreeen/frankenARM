@@ -33,6 +33,11 @@ async function refresh() {
     $('benchmark-count').textContent = status.benchmark_runs;
     $('benchmark-monitor').textContent = status.benchmark_monitor;
     $('benchmark-error').textContent = status.benchmark_error || '';
+    $('benchmark-calibration').textContent = status.benchmark_calibration || '';
+    $('benchmark-action').textContent = status.benchmark_operator_action || '';
+    const live = $('benchmark-live-preview');
+    live.hidden = !status.benchmark_preview_available;
+    if (!live.hidden) live.src = `/api/benchmark/preview.jpg?t=${Date.now()}`;
     const checkpoint = $('benchmark-checkpoint');
     checkpoint.hidden = !status.benchmark_run_id;
     if (status.benchmark_run_id) {

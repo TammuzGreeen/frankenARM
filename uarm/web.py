@@ -165,6 +165,24 @@ class App(ThreadingHTTPServer):
 
 
 class Handler(BaseHTTPRequestHandler):
+    def _benchmark_preview(self):
+        root = self.server.config.path('benchmark_state_root')
+        preview, session = root / 'preview.jpg', root / 'preview-session.json'
+        try:
+            from .benchmark import BenchmarkMode
+            if (not BenchmarkMode(root).enabled() or preview.is_symlink() or
+                    session.is_symlink() or not preview.is_file() or not session.is_file()):
+                return None
+            started = json.loads(session.read_text())['started_at']
+            if (type(started) not in (float, int) or
+                    not 0 <= time.time() - preview.stat().st_mtime <= 30 or
+                    preview.stat().st_mtime < started or
+                    not 500 <= preview.stat().st_size <= 8 * 1024 * 1024):
+                return None
+            return preview
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+
     def _authorized(self):
         expected = f'{self.server.server_address[0]}:{self.server.server_port}'
         if self.headers.get('Host') != expected:
@@ -263,6 +281,24 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(data)
             return
+        if route.path == '/api/benchmark/preview.jpg':
+            preview = self._benchmark_preview()
+            try:
+                if preview is None:
+                    raise ValueError('preview unavailable')
+                data = preview.read_bytes()
+                if not (data.startswith(b'\xff\xd8') and data.endswith(b'\xff\xd9')):
+                    raise ValueError('invalid preview')
+            except (OSError, ValueError):
+                self._send({'error': 'no recent tray preview'}, 404)
+                return
+            self.send_response(200)
+            self.send_header('Content-Type', 'image/jpeg')
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if route.path == '/api/status':
             from .benchmark import BenchmarkMode, history
             benchmark_state = self.server.config.path('benchmark_state_root')
@@ -273,6 +309,7 @@ class Handler(BaseHTTPRequestHandler):
                 monitor_status = json.loads(monitor.read_text()) if monitor.is_file() and not monitor.is_symlink() else {}
             except (OSError, ValueError):
                 monitor_status = {'state': 'unreadable monitor status'}
+            preview_recent = self._benchmark_preview() is not None
             with self._store() as store:
                 rows = [dict(r) for r in store.db.execute(
                     "SELECT id,category,state,created_at FROM cycles ORDER BY created_at DESC,id DESC LIMIT 5")]
@@ -291,6 +328,9 @@ class Handler(BaseHTTPRequestHandler):
                          'benchmark_error': monitor_status.get('error', ''),
                          'benchmark_run_id': monitor_status.get('run_id') if
                              monitor_status.get('state') == 'awaiting_operator' else None,
+                         'benchmark_calibration': monitor_status.get('calibration', ''),
+                         'benchmark_operator_action': monitor_status.get('operator_action', ''),
+                         'benchmark_preview_available': preview_recent,
                         'recent': rows, 'simulations_active': int('running' in self.server.active),
                         'physical_active': 'physical' in self.server.active,
                         'physical_error': self.server.hardware_error})

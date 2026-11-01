@@ -53,6 +53,24 @@ class WebTests(unittest.TestCase):
         self.assertEqual(err.exception.code, 409)
         err.exception.close()
 
+    def test_open_tray_preview_only_when_benchmark_mode_is_enabled(self):
+        root = Path(self.tmp.name) / 'benchmark'
+        root.mkdir()
+        preview = root / 'preview.jpg'
+        preview.write_bytes(b'\xff\xd8' + b'synthetic-preview' * 60 + b'\xff\xd9')
+        self.assertFalse(self.get('/api/status')['benchmark_preview_available'])
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            urllib.request.urlopen(self.base + '/api/benchmark/preview.jpg')
+        self.assertEqual(error.exception.code, 404)
+        error.exception.close()
+        BenchmarkMode(root).enable(drive='/dev/sr0', generic='/dev/sg0', camera='/dev/video0')
+        durable_json(root / 'preview-session.json', {'started_at': time.time() - 1})
+        self.assertTrue(self.get('/api/status')['benchmark_preview_available'])
+        with urllib.request.urlopen(self.base + '/api/benchmark/preview.jpg') as response:
+            self.assertEqual(response.read(), preview.read_bytes())
+        durable_json(root / 'preview-session.json', {'started_at': time.time() + 1})
+        self.assertFalse(self.get('/api/status')['benchmark_preview_available'])
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(dir=STATE)
         self.server = App(('127.0.0.1', 0), self.tmp.name)

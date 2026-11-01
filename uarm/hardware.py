@@ -109,7 +109,7 @@ def require_space(root, *, minimum_bytes):
 
 async def capture_snapshot(state_root, camera, *, fuser=subprocess.run,
                            pid1=Path('/proc/1/comm'), webcam=Webcam, dev_root='/dev',
-                           with_metrics=False, save=True, camera_options=None):
+                           with_metrics=False, save=True, camera_options=None, with_frame=False):
     """One operator-triggered photo; no drive/tray operation and no auto-close."""
     camera = Path(camera)
     if (camera.parent != Path(dev_root) or not re.fullmatch(r'video\d+', camera.name) or
@@ -125,7 +125,7 @@ async def capture_snapshot(state_root, camera, *, fuser=subprocess.run,
     frame, gray = await webcam(str(camera), enabled=True, **(camera_options or {})).capture()
     saved = (webcam.save(frame, folder, 'disc-' + os.urandom(16).hex() + '.jpg')
              if save else None)
-    return (saved, gray) if with_metrics else saved
+    return (saved, gray, frame) if with_frame else (saved, gray) if with_metrics else saved
 
 
 def checked_snapshot(root, filename):

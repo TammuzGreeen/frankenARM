@@ -77,10 +77,10 @@ class InsertionGateTests(unittest.TestCase):
 
     def test_camera_baseline_accepts_detected_disc_once(self):
         from uarm.camera import WIDTH, HEIGHT
-        signals = iter((2, 2, 2, 2, 2, 4, 4, 4))
+        signals = iter((2, 2, 2, 2, 2, 2, 2, 4, 4, 4))
         empty = bytes([100] * (WIDTH * HEIGHT))
         disc = bytes([70, 130] * (WIDTH * HEIGHT // 2))
-        frames = iter((empty, empty, empty, empty, disc))
+        frames = iter((empty, empty, empty, empty, disc, disc))
         runs = []
         async def sample():
             return next(frames)
@@ -91,6 +91,52 @@ class InsertionGateTests(unittest.TestCase):
         monitor = BenchmarkMonitor(lambda: next(signals), capture, process,
                                    samples=2, sample=sample, interval=2)
         async def exercise():
-            return [await monitor.step(now=i) for i in range(8)]
+            return [await monitor.step(now=i) for i in range(10)]
         asyncio.run(exercise())
         self.assertEqual(runs, ['new-disc.jpg'])
+
+    def test_disc_requires_stable_frames_before_retaining_one_photo(self):
+        from uarm.camera import WIDTH, HEIGHT
+        empty = bytes([100] * (WIDTH * HEIGHT))
+        disc = bytes([70, 130] * (WIDTH * HEIGHT // 2))
+        signals = iter([2] * 9 + [4, 4])
+        frames = iter([empty] * 4 + [disc] * 6)
+        captures, runs = [], []
+        async def sample():
+            return next(frames)
+        async def capture():
+            captures.append(True)
+            return 'stable-disc.jpg', disc
+        async def process(photo):
+            runs.append(photo)
+        monitor = BenchmarkMonitor(lambda: next(signals), capture, process,
+                                   samples=2, sample=sample, stable_samples=3)
+        async def exercise():
+            return [await monitor.step(now=i) for i in range(11)]
+        events = asyncio.run(exercise())
+        self.assertIn('ready_empty_tray', events)
+        self.assertIn('disc_detected_settling', events)
+        self.assertIn('disc_photo_captured', events)
+        self.assertEqual(len(captures), 1)
+        self.assertEqual(runs, ['stable-disc.jpg'])
+
+    def test_camera_does_not_resample_closed_tray_before_debounce_finishes(self):
+        from uarm.camera import WIDTH, HEIGHT
+        empty = bytes([100] * (WIDTH * HEIGHT))
+        disc = bytes([70, 130] * (WIDTH * HEIGHT // 2))
+        signals = iter([2] * 7 + [4, 4, 4])
+        frames = iter([empty] * 3 + [disc] * 3)
+        calls = []
+        async def sample():
+            calls.append('sample')
+            return next(frames)
+        async def capture():
+            return 'open-disc.jpg', disc
+        async def process(photo):
+            calls.append(photo)
+        monitor = BenchmarkMonitor(lambda: next(signals), capture, process,
+                                   samples=3, sample=sample)
+        async def exercise():
+            return [await monitor.step(now=i) for i in range(10)]
+        asyncio.run(exercise())
+        self.assertEqual(calls[-1], 'open-disc.jpg')

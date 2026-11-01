@@ -41,6 +41,15 @@ empty open tray** after a settling interval; it resets on the next opening and
 is not retained after a restart. Visual similarity cannot establish same-disc
 identity. Only exact-run operator inspection and `CONTINUE`, followed by the
 drive's ready status and fresh host ownership inspection, permits a scan.
+Recognition Helper uses a five-second settle, a 60-second empty-tray calibration
+deadline, and stable image samples before retaining its photos. UARM uses the
+same configurable settle/deadline and requires three consecutive stable disc
+samples at its configured polling interval. Its Web page shows a recent open-tray
+preview, calibration state and operator action; **wait for `ready_for_disc`, then
+insert and leave the tray open until `disc_photo_captured` before closing**.
+The CONTINUE button appears only after both model results are recorded. If a
+disc was already closed when the monitor started, remove it, close the empty
+tray, wait about ten seconds, and reopen the empty tray to establish a new cycle.
 Engram's staging-cleanup API does not
 remove copies already organized into its library. Audio imports are presently
 ineligible in the adapter. In both cases, retain files unless terminal results
