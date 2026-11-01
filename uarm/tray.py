@@ -16,6 +16,14 @@ class LinuxTrayReader:
         finally:
             os.close(fd)
 
+    def disc_type(self):
+        """Linux CDROM_DISC_STATUS: a successful CDDB TOC does not mean CDDA."""
+        fd = os.open(self.device, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        try:
+            return fcntl.ioctl(fd, 0x5327, 0xFFFF)
+        finally:
+            os.close(fd)
+
 
 class TrayCycle:
     """Track confirmed physical transitions; never mistake a post-rip eject for a new cycle."""

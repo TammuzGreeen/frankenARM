@@ -1,11 +1,37 @@
 import asyncio
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+from pathlib import Path
+import tempfile
 
 from uarm.benchmark import InsertionGate
-from uarm.benchmark_runner import BenchmarkMonitor
+from uarm.benchmark_runner import BenchmarkMonitor, detect_category
+
+STATE = Path(__file__).resolve().parents[1] / 'state'
 
 
 class InsertionGateTests(unittest.TestCase):
+    def test_cddb_toc_never_classifies_a_data_disc_as_audio(self):
+        observations = [{'fields': {'category': 'tv'}}, {'fields': {'category': 'tv'}}]
+        with tempfile.TemporaryDirectory(dir=STATE) as root:
+            with patch('uarm.benchmark_runner.AudioCD') as audio:
+                self.assertEqual(asyncio.run(detect_category(root, '/dev/fixture', observations,
+                    reader=SimpleNamespace(disc_type=lambda: 101))), 'tv')
+                audio.assert_not_called()
+                with self.assertRaisesRegex(ValueError, 'optical media type unavailable'):
+                    asyncio.run(detect_category(root, '/dev/fixture', observations,
+                        reader=SimpleNamespace(disc_type=lambda: 0)))
+                audio.assert_not_called()
+            class FakeAudio:
+                def __init__(self, *args, **kwargs):
+                    pass
+                async def toc(self, work):
+                    return {'track_count': 1}
+            with patch('uarm.benchmark_runner.AudioCD', FakeAudio):
+                self.assertEqual(asyncio.run(detect_category(root, '/dev/fixture', observations,
+                    reader=SimpleNamespace(disc_type=lambda: 100))), 'music')
+
     def test_stable_open_close_once_and_restart_never_duplicates(self):
         gate = InsertionGate(samples=2)
         self.assertEqual([gate.poll(x) for x in (4, 4, 4)], [None, None, None])

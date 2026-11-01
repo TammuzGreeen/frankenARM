@@ -50,6 +50,12 @@ insert and leave the tray open until `disc_photo_captured` before closing**.
 The CONTINUE button appears only after both model results are recorded. If a
 disc was already closed when the monitor started, remove it, close the empty
 tray, wait about ten seconds, and reopen the empty tray to establish a new cycle.
+Once the first supervised physical attempt is reviewed, explicitly setting
+`UARM_BENCHMARK_SUPERVISED=0` in the ignored private benchmark configuration
+removes the per-run CONTINUE checkpoint for **subsequent fresh cycles**. Auto
+continuation still requires disc-ready status, host ownership checks, Vision,
+benchmark detention and Engram; it never claims an operator-confirmed photo.
+Production A/B classifications requiring that attestation remain blocked.
 Engram's staging-cleanup API does not
 remove copies already organized into its library. Audio imports are presently
 ineligible in the adapter. In both cases, retain files unless terminal results

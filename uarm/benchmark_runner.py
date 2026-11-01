@@ -97,19 +97,20 @@ class BenchmarkMonitor:
         return signal
 
 
-async def detect_category(root, drive, observations):
-    """A failed CD TOC is only a hypothesis for video, not proof of disc type."""
-    work = Path(root) / 'detection' / os.urandom(16).hex()
-    work.mkdir(parents=True, exist_ok=False)
-    try:
+async def detect_category(root, drive, observations, *, reader=None):
+    """Optical disc status decides audio versus data; a CDDB TOC never does."""
+    disc_type = (reader or LinuxTrayReader(drive)).disc_type()
+    if disc_type == 100:  # CDS_AUDIO: only this is confirmed CDDA.
+        work = Path(root) / 'detection' / os.urandom(16).hex()
+        work.mkdir(parents=True, exist_ok=False)
         await AudioCD(drive, enabled=True).toc(work)
-    except (OSError, ValueError, RuntimeError):
-        kind = 'tv' if all(isinstance(o, dict) and o.get('fields', {}).get('category') == 'tv'
-                           for o in observations) and len(observations) == 2 else 'movie'
-        return kind
-    return ('audiobook' if all(isinstance(o, dict) and
-            o.get('fields', {}).get('category') == 'audiobook' for o in observations)
-            and len(observations) == 2 else 'music')
+        return ('audiobook' if all(isinstance(o, dict) and
+                o.get('fields', {}).get('category') == 'audiobook' for o in observations)
+                and len(observations) == 2 else 'music')
+    if disc_type in (101, 102, 103, 104, 105):  # CDS_DATA_* / XA / MIXED
+        return ('tv' if all(isinstance(o, dict) and o.get('fields', {}).get('category') == 'tv'
+                 for o in observations) and len(observations) == 2 else 'movie')
+    raise ValueError('optical media type unavailable; refusing to guess extraction mode')
 
 
 async def run_forever(mode, *, makemkv, makemkv_settings, ollama, models, engram,
@@ -171,13 +172,17 @@ async def run_forever(mode, *, makemkv, makemkv_settings, ollama, models, engram
                       {'run_id': insertion_id, 'at': begun, 'photo': str(photo),
                        'observations': observations})
         references = load_masterlists(masterlist_dir or state / 'masterlists')
-        durable_json(pending_path, {**pending, 'state': 'awaiting_operator',
+        supervised = config.benchmark_supervised
+        durable_json(pending_path, {**pending,
+            'state': 'awaiting_operator' if supervised else 'recognized_auto_continue',
             'vision': observations, 'masterlist_candidates': references,
-            'disc_readiness': 'CDS_DISC_OK; unqualified until operator checks photo'})
-        durable_json(status, {'state': 'awaiting_operator', 'run_id': insertion_id,
-                             'photo': photo.name, 'at': time.time()})
-        await await_continue(state, insertion_id, reader=LinuxTrayReader(drive),
-                             enabled=mode.enabled, interval=poll_seconds)
+            'disc_readiness': ('CDS_DISC_OK; unqualified until operator checks photo' if supervised
+                               else 'CDS_DISC_OK; no operator photo attestation')})
+        durable_json(status, {'state': 'awaiting_operator' if supervised else 'auto_continuing',
+                             'run_id': insertion_id, 'photo': photo.name, 'at': time.time()})
+        if supervised:
+            await await_continue(state, insertion_id, reader=LinuxTrayReader(drive),
+                                 enabled=mode.enabled, interval=poll_seconds)
         if not mode.enabled() or LinuxTrayReader(drive)() != 4:
             raise ValueError('benchmark disabled or disc no longer ready after approval')
         qualify_drive(drive, generic)
@@ -188,7 +193,7 @@ async def run_forever(mode, *, makemkv, makemkv_settings, ollama, models, engram
             run_id=insertion_id,
             rip=rip_once, engram=engram, drive=drive, generic=generic,
             category=category, makemkv=makemkv, makemkv_settings=makemkv_settings,
-            ollama=ollama, models=models, recognize=recorded, confirm_photo_disc=True,
+            ollama=ollama, models=models, recognize=recorded, confirm_photo_disc=supervised,
             masterlist=references, config=config)
         return {'run_id': report['run_id'], 'classification':
                 [r['classification'] for r in report['results']], 'cleanup': cleaned}
