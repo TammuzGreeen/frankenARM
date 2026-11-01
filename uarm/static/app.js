@@ -60,7 +60,17 @@ async function refresh() {
     if (status.benchmark_live_run_id && !inventoryEditing) {
       const liveRun = status.benchmark_live_run_id;
       const inventory = await api(`/api/benchmark/live/${liveRun}`);
-      if (!inventoryEditing && liveRun === status.benchmark_live_run_id) renderBenchmark(inventory);
+      if (!inventoryEditing && liveRun === status.benchmark_live_run_id) {
+        renderBenchmark(inventory);
+        try {
+          const pending = await api(`/api/benchmark/pending/${liveRun}`);
+          element('p', `Vision 1: ${JSON.stringify(pending.vision?.[0]?.fields || pending.vision?.[0]?.error || 'pending')}`, $('benchmark-inventory'));
+          element('p', `Vision 2: ${JSON.stringify(pending.vision?.[1]?.fields || pending.vision?.[1]?.error || 'pending')}`, $('benchmark-inventory'));
+          element('p', `Masterlist candidates: ${pending.masterlist_candidates?.length ?? 0}`, $('benchmark-inventory'));
+          const photo = element('a', 'Inspect retained disc crop', $('benchmark-inventory')); photo.href = pending.photo_url;
+          const full = element('a', ' · Inspect full frame (if available)', $('benchmark-inventory')); full.href = pending.full_photo_url;
+        } catch (_) { /* A terminal report remains inspectable in history. */ }
+      }
     } else if (!status.benchmark_live_run_id && !inventoryEditing) {
       $('benchmark-inventory').replaceChildren(); inventoryRun = null;
     }

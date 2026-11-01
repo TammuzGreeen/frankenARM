@@ -404,7 +404,9 @@ class Handler(BaseHTTPRequestHandler):
                             'vision': pending.get('vision'),
                             'masterlist_candidates': pending.get('masterlist_candidates'),
                             'disc_readiness': pending.get('disc_readiness'),
-                            'operator_action': 'inspect photo and results; then continue this exact run ID'})
+                             'operator_action': ('inspect photo and results; then continue this exact run ID'
+                                                 if pending['state'] == 'awaiting_operator'
+                                                 else 'diagnostic only; automatic benchmark has no photo attestation')})
             except (ValueError, KeyError, OSError):
                 self._send({'error': 'pending insertion unavailable'}, 404)
             return
@@ -552,7 +554,9 @@ class Handler(BaseHTTPRequestHandler):
                 monitor = mode.root / 'monitor-status.json'
                 try:
                     status = json.loads(monitor.read_text()) if monitor.is_file() and not monitor.is_symlink() else {}
-                    if not body['enabled'] and status.get('state') in ('recognizing', 'auto_continuing', 'awaiting_operator'):
+                    if not body['enabled'] and status.get('state') in (
+                            'recognizing', 'auto_continuing', 'awaiting_operator',
+                            'disc_detected_settling', 'disc_photo_captured', 'tray_closing'):
                         raise ValueError('wait for the active benchmark to finish before disabling mode')
                     if body['enabled'] and not mode.enabled():
                         if self.server.config.engram_enabled and self.server.config.hardware_enabled:
