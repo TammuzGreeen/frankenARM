@@ -32,6 +32,8 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.web_port, 18740)
         self.assertFalse(config.hardware_enabled)
         self.assertTrue(config.benchmark_supervised)
+        self.assertTrue(config.tray_auto)
+        self.assertFalse(load(self.env, environ={'UARM_TRAY_AUTO': '0'}).tray_auto)
         self.assertFalse(load(self.env, environ={'UARM_STATE': self.temp.name,
             'UARM_BENCHMARK_SUPERVISED': '0'}).benchmark_supervised)
         self.assertEqual(config.path('benchmark_state_root'), Path(self.temp.name) / 'benchmark')

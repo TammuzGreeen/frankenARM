@@ -80,14 +80,14 @@ No physical import has yet qualified this new path/cleanup behavior. Engram
 video category is now passed as a scan-derived hint, not an independent
 title/episode match. Disc subtitles alone never qualify independent matching.
 
-`UARM_TRAY_AUTO=1` is an optional **host-supervisor-only** opt-in. When active,
+`UARM_TRAY_AUTO=1` is the **host-supervisor-only** default (set `0` to disable). When active,
 the monitor validates the retained disc JPEG and drive ownership before one
 automatic close. After all selected extractor subprocesses return, the host
 runner rechecks ownership before one eject, without waiting for Engram. If
 either check fails it records an error and leaves manual intervention available.
 Web manual commands queue for the host supervisor; a Web container never
-opens a device. Leave the setting off until host device/ownership qualification
-and a simulated-to-physical operator check have been reviewed. The supervisor
+opens a device. Explicit `UARM_TRAY_AUTO=0` in a private configuration overrides
+this default; check that setting before expecting automatic motion. The supervisor
 must be restarted while idle to load a new setting; restarting it loses
 empty-tray calibration and never reuses a closed disc as a fresh cycle.
 
