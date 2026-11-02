@@ -6,12 +6,23 @@ from pathlib import Path
 import tempfile
 
 from uarm.benchmark import InsertionGate
-from uarm.benchmark_runner import BenchmarkMonitor, detect_category
+from uarm.benchmark_runner import BenchmarkMonitor, detect_category, retain_pair
 
 STATE = Path(__file__).resolve().parents[1] / 'state'
 
 
 class InsertionGateTests(unittest.TestCase):
+    def test_two_originals_and_exact_model_inputs_retained_before_close(self):
+        with tempfile.TemporaryDirectory(dir=STATE) as folder:
+            content = b'\xff\xd8' + b'not-real-image-test' * 70 + b'\xff\xd9'
+            original = b'\xff\xd8' + b'full-only-test' * 70 + b'\xff\xd9'
+            samples = [(b'gray', content, original), (b'gray2', content, original)]
+            photo = asyncio.run(retain_pair(folder, samples))
+            self.assertEqual(photo.read_bytes(), content)
+            self.assertEqual(photo.with_name(photo.stem + '-second.jpg').read_bytes(), content)
+            for suffix in ('-full.jpg', '-second-full.jpg'):
+                self.assertEqual(photo.with_name(photo.stem + suffix).read_bytes(), original)
+
     def test_cddb_toc_never_classifies_a_data_disc_as_audio(self):
         observations = [{'fields': {'category': 'tv'}}, {'fields': {'category': 'tv'}}]
         with tempfile.TemporaryDirectory(dir=STATE) as root:
@@ -57,7 +68,8 @@ class InsertionGateTests(unittest.TestCase):
             gate.poll(raw)
         gate.photo = 'captured-while-open.jpg'
         self.assertEqual([gate.poll(raw) for raw in (1, 1)],
-                         [None, 'closed_without_photo'])
+                         [None, 'waiting_for_disc_ready'])
+        self.assertTrue(gate.opened)
 
     def test_monitor_starts_once_per_reinsertion_and_never_on_restart_closed(self):
         samples = iter((4, 4, 2, 2, 2, 4, 4, 4, 2, 2, 4, 4))
@@ -120,6 +132,81 @@ class InsertionGateTests(unittest.TestCase):
         self.assertIsNone(monitor.baseline.reference)
         asyncio.run(monitor.step(now=6))
         self.assertEqual(captures, ['sample'])
+
+    def test_fresh_opening_calibrates_and_retains_two_stable_frames_without_button(self):
+        from uarm.camera import WIDTH, HEIGHT
+        empty = bytes([70, 130] * (WIDTH * HEIGHT // 2))
+        disc = bytes([140, 200] * (WIDTH * HEIGHT // 2))
+        frames = iter([(empty, b'empty-crop', b'empty-full')] * 3 +
+                      [(disc, b'disc-crop', b'disc-full')] * 19)
+        retained, processed = [], []
+        async def sample(): return next(frames)
+        async def save_pair(pairs):
+            retained.extend(pairs)
+            return 'two-photos.jpg'
+        async def process(photo): processed.append(photo)
+        reader = iter([4] * 3 + [2] * 22 + [4] * 3)
+        monitor = BenchmarkMonitor(lambda: next(reader), lambda: None, process,
+            samples=2, sample=sample, capture_pair=save_pair)
+        async def exercise():
+            return [await monitor.step(now=i) for i in range(28)]
+        events = asyncio.run(exercise())
+        self.assertIn('ready_empty_tray', events)
+        self.assertIn('disc_photo_captured', events)
+        self.assertEqual(retained, [(disc, b'disc-crop', b'disc-full')] * 2)
+        self.assertEqual(processed, ['two-photos.jpg'])
+
+    def test_ten_calibration_frames_must_all_be_stable(self):
+        from uarm.camera import WIDTH, HEIGHT
+        a = bytes([70, 130] * (WIDTH * HEIGHT // 2))
+        b = bytes([110, 170] * (WIDTH * HEIGHT // 2))
+        frames = iter([a] * 9 + [b] * 12)
+        async def sample(): return next(frames), b'crop', b'original'
+        async def save_pair(_): raise AssertionError('no disc present')
+        signals = iter([4, 4, 2, 2] + [2] * 19)
+        monitor = BenchmarkMonitor(lambda: next(signals), lambda: None, lambda _: None,
+            samples=2, sample=sample, capture_pair=save_pair, calibration_samples=10)
+        events = asyncio.run(self._steps(monitor, 23))
+        self.assertEqual(events.count('ready_empty_tray'), 1)
+        self.assertIsNotNone(monitor.baseline.reference)
+
+    def test_unstable_disc_frame_discards_previous_pair_candidate(self):
+        from uarm.camera import WIDTH, HEIGHT
+        empty = bytes([70, 130] * (WIDTH * HEIGHT // 2))
+        disc = bytes([140, 200] * (WIDTH * HEIGHT // 2))
+        jitter = bytes([170, 230] * (WIDTH * HEIGHT // 2))
+        frames = iter([empty] * 3 + [disc] * 12 + [jitter] + [disc] * 16)
+        retained = []
+        async def sample():
+            gray = next(frames)
+            return gray, b'crop', b'original'
+        async def save_pair(pairs):
+            retained.extend(pairs)
+            return 'new-streak.jpg'
+        signals = iter([4, 4, 2, 2] + [2] * 32)
+        monitor = BenchmarkMonitor(lambda: next(signals), lambda: None, lambda _: None,
+            samples=2, sample=sample, capture_pair=save_pair)
+        events = asyncio.run(self._steps(monitor, 36))
+        self.assertEqual(events.count('disc_photo_captured'), 1)
+        self.assertEqual(len(retained), 2)
+
+    def test_already_open_startup_waits_for_close_and_fresh_opening(self):
+        from uarm.benchmark import InsertionGate
+        gate = InsertionGate(samples=2, require_fresh_opening=True)
+        self.assertEqual([gate.poll(raw) for raw in (2, 2, 2)], [None, None, None])
+        self.assertFalse(gate.opened)
+        self.assertEqual([gate.poll(raw) for raw in (4, 4, 2, 2)],
+                         [None, None, None, 'open'])
+
+    def test_delayed_disc_ready_does_not_lose_captured_photo_or_repeat_cycle(self):
+        from uarm.benchmark import InsertionGate
+        gate = InsertionGate(samples=2)
+        self.assertEqual([gate.poll(raw) for raw in (4, 4, 2, 2)][-1], 'open')
+        gate.photo = 'retained-photo.jpg'
+        self.assertEqual([gate.poll(raw) for raw in (1, 1)][-1], 'waiting_for_disc_ready')
+        self.assertEqual(gate.photo, 'retained-photo.jpg')
+        self.assertEqual([gate.poll(raw) for raw in (4, 4)][-1], 'inserted')
+        self.assertFalse(gate.opened)
 
     @staticmethod
     async def _steps(monitor, count):

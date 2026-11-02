@@ -56,14 +56,25 @@ def masterlist_facts(reference, *, category, source, scan, snapshot, trusted_mat
                 (category == 'movie' and not isinstance(anchor.get('title'), str))):
             return None
     elif ((isinstance(reference.get('file'), str) and reference['file'].startswith('import-')) or
-          reference.get('provenance') not in ('operator-confirmed', 'independent-catalog') or
-          not scan or not snapshot or reference.get('scan_sha256') != _digest(scan) or
-          reference.get('snapshot_sha256') != _digest(snapshot)):
+          (not reference.get('source_observations') and (
+           reference.get('provenance') not in ('operator-confirmed', 'independent-catalog') or
+           not scan or not snapshot or reference.get('scan_sha256') != _digest(scan) or
+           reference.get('snapshot_sha256') != _digest(snapshot)))):
+        return None
+    from .masterlists import scoped_source
+    if reference.get('source_observations') and not snapshot:
+        return None
+    if reference.get('source_observations') and not (trusted_match and reference.get('trusted') is True):
+        # A copied label and duration table are not independent proof of a
+        # source identity. Untrusted lists remain descriptive review material.
+        return None
+    scoped = scoped_source(reference, source, scan) if reference.get('source_observations') else None
+    if reference.get('source_observations') and scoped is None:
         return None
     mappings = reference.get('sources')
-    if not isinstance(mappings, dict):
+    if not isinstance(mappings, dict) and not scoped:
         return None
-    facts = mappings.get(str(source))
+    facts = scoped or mappings.get(str(source))
     if not isinstance(facts, dict) or facts.get('source_id') != source:
         return None
     if trusted_match and reference.get('trusted') is True:
@@ -76,9 +87,11 @@ def masterlist_facts(reference, *, category, source, scan, snapshot, trusted_mat
         if identity(category, {**facts, 'category': category}) != identity(category, {
                 **anchor, 'category': category}):
             return None
-    elif reference.get('category') != category:
+    elif not scoped and reference.get('category') != category:
         return None
     if category == 'tv':
+        if scoped:
+            return facts  # The full-source uniqueness/version check was scoped above.
         if any(not isinstance(f, dict) or type(f.get('source_id')) is not int or
                str(f['source_id']) != str(key) for key, f in mappings.items()):
             return None
@@ -122,6 +135,8 @@ def evaluate(store, cycle, source, observations, *, masterlist=None, engram=None
         raise ValueError('unknown cycle')
     category = row['category']
     scope = json.loads(row['evidence'])
+    photo_bound = scope.get('photo_disc_confirmed') is True or (
+        scope.get('photo_scan_associated') is True and scope.get('execution_mode') == 'benchmark')
     originals = observations if isinstance(observations, list) else []
     a, b = (originals + [None, None])[:2]
     conflict = disagreement(category, (a, b))
@@ -142,7 +157,7 @@ def evaluate(store, cycle, source, observations, *, masterlist=None, engram=None
             'supports_model_2' if eng_id and eng_id == votes[1] else
             'disagrees' if eng_id and any(votes) else 'adds_information' if eng_id else 'no_resolved_identity')
     if category not in ('movie', 'tv'):
-        report['blockers'].append('real audio tagging/publication not implemented')
+        report['blockers'].append('audio metadata requires source-specific operator review before verified tagging/release')
         return report
     selected = scope.get('source_plan', {}).get('selected', [])
     candidates = []
@@ -150,14 +165,14 @@ def evaluate(store, cycle, source, observations, *, masterlist=None, engram=None
     references = masterlist if isinstance(masterlist, list) else [masterlist]
     trusted_match = match_references(references, originals, category)
     report['trusted_masterlist'] = {k: v for k, v in trusted_match.items() if k != 'reference'}
-    if snapshot and scope.get('scan_reference') and scope.get('photo_disc_confirmed') is True:
+    if snapshot and scope.get('scan_reference') and photo_bound:
         vision = video_assignments(category, selected, originals,
                                    explicit=explicit_assignments)
         if source in vision:
             candidates.append((LABELS[0], 'RULE_1', vision[source]))
     else:
-        report['blockers'].append('confirmed photo-to-scan association missing')
-    if any(claim(o) for o in (a, b)) and scope.get('photo_disc_confirmed') is True:
+        report['blockers'].append('photo-to-scan association missing')
+    if any(claim(o) for o in (a, b)) and photo_bound:
         fitting = []
         for reference in references:
             if not isinstance(reference, dict):
@@ -182,10 +197,10 @@ def evaluate(store, cycle, source, observations, *, masterlist=None, engram=None
             candidates.append((LABELS[1], 'RULE_2', fitting[0][1]))
         elif references != [None]:
             report['blockers'].append('masterlist scope, mapping, identity or uniqueness not corroborated')
-    if conflict:
+    if conflict or (not candidates and engram is not None):
         report['engram_use'] = 'production_fallback'
         facts = (resolve_engram(category, source, (a, b), engram)
-                 if scope.get('photo_disc_confirmed') is True else None)
+                  if photo_bound else None)
         if facts:
             candidates.append((LABELS[2], 'RULE_3', facts))
         else:

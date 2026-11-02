@@ -81,7 +81,7 @@ FIELDS = {
     'UARM_PROMPT_FILE': ('path', ''),
     'UARM_RECOGNITION_THRESHOLD': ('positive', '14'),
     'UARM_MASTERLIST_DIR': ('path', ''),
-    'UARM_METADATA_PROVIDER': ('choice:local,none', 'local'),
+    'UARM_METADATA_PROVIDER': ('choice:local,none,musicbrainz', 'local'),
     'UARM_ENGRAM_ENABLED': ('bool', '0'),
     'UARM_ENGRAM_URL': ('url', ''),
     'UARM_ENGRAM_STAGING': ('path', ''),

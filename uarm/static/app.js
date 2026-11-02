@@ -41,9 +41,6 @@ async function refresh() {
     $('benchmark-count').textContent = status.benchmark_runs;
     $('benchmark-monitor').textContent = status.benchmark_monitor;
     $('benchmark-error').textContent = status.benchmark_error || '';
-    const confirmEmpty = $('benchmark-confirm-empty');
-    confirmEmpty.hidden = !status.benchmark_empty_tray_session;
-    confirmEmpty.dataset.session = status.benchmark_empty_tray_session || '';
     $('benchmark-calibration').textContent = status.benchmark_calibration || '';
     $('benchmark-action').textContent = status.benchmark_operator_action || '';
     $('benchmark-tray-status').textContent = JSON.stringify(status.benchmark_tray || {});
@@ -144,7 +141,7 @@ function benchmarkReview(data, row, wrap) {
   const form = document.createElement('form'); wrap.appendChild(form);
   element('p', 'Operator suggestion only. Does not modify identity evidence, filename, extraction, Engram or publication.', form);
   const names = {tv:['series','season','episode','version'], movie:['title','version'],
-    music:['artist','album','track','track_title'], audiobook:['author','book','part','track','track_title']}[data.category] || [];
+    music:['artist','album','disc','track','track_title'], audiobook:['author','narrator','performer','book','part','disc','track','track_title']}[data.category] || [];
   for (const name of names) {
     const label = element('label', name.replaceAll('_',' '), form);
     const input = document.createElement('input'); input.name = name;
@@ -159,7 +156,7 @@ function benchmarkReview(data, row, wrap) {
     event.preventDefault();
     const facts = {};
     for (const input of form.querySelectorAll('input')) {
-      const value = input.value.trim(); if (value) facts[input.name] = ['season','episode','track','part'].includes(input.name) ? Number(value) : value;
+      const value = input.value.trim(); if (value) facts[input.name] = ['season','episode','track','part','disc','disc_total','year'].includes(input.name) ? Number(value) : value;
     }
     try {
       const result = await api('/api/benchmark/review', {method:'POST', headers:{'Content-Type':'application/json'},
@@ -180,6 +177,10 @@ async function detail(id, quiet = false) {
     element('p', `Source plan: ${facts.source_plan?.reason ?? 'unavailable'}`, panel);
     if (facts.source_plan) element('p', `Selected: ${facts.source_plan.selected.join(', ') || 'none'} · Deferred: ${facts.source_plan.deferred.join(', ') || 'none'} · Skipped: ${facts.source_plan.skipped.join(', ') || 'none'}`, panel);
     if (facts.scan_reference) element('p', `Scan evidence: ${facts.scan_reference}`, panel);
+    if (facts.audio_metadata) {
+      element('p', 'Audio TOC and candidate metadata (review before release):', panel);
+      element('pre', JSON.stringify(facts.audio_metadata, null, 2), panel);
+    }
     if (facts.simulated) element('p', 'Synthetic cycle: no physical media or camera photographs', panel);
     for (const row of job.sources) {
       const wrap = element('div', '', panel); wrap.className = 'source';
@@ -215,10 +216,16 @@ function review(job, row, wrap) {
     previewToken = null;
     fields.replaceChildren();
     const names = {movie:['title','version'], tv:['series','season','episode','version'],
-      music:['artist','album','track','track_title'], audiobook:['author','book','part','track','track_title']}[select.value];
+      music:['artist','album','disc','track','track_title'], audiobook:['author','narrator','performer','book','part','disc','track','track_title']}[select.value];
     for (const name of names) {
       const label = element('label', name.replaceAll('_', ' '), fields);
       const input = document.createElement('input'); input.name = name; input.autocomplete = 'off';
+      if (['music','audiobook'].includes(select.value)) {
+        const suggested = job.evidence?.audio_metadata?.facts || {};
+        input.value = String(name === 'track' ? row.source_id :
+          name === 'track_title' ? suggested.track_titles?.[String(row.source_id)] || '' :
+          suggested[name] ?? '');
+      }
       input.addEventListener('input', () => { previewToken = null; }); label.appendChild(input);
     }
     message.textContent = '';
@@ -228,7 +235,7 @@ function review(job, row, wrap) {
     const facts = {source_id: row.source_id};
     for (const input of fields.querySelectorAll('input')) {
       const value = input.value.trim(); if (!value) continue;
-      facts[input.name] = ['season','episode','track','part'].includes(input.name) ? Number(value) : value;
+      facts[input.name] = ['season','episode','track','part','disc','disc_total','year'].includes(input.name) ? Number(value) : value;
     }
     return {cycle:job.id, source_id:row.source_id, category:select.value, facts};
   }
@@ -316,15 +323,6 @@ $('benchmark-toggle').addEventListener('change', async () => {
       body:JSON.stringify({enabled})});
     notice(`Benchmark mode ${result.enabled ? 'enabled' : 'disabled'}. ${result.monitor}`); refresh();
   } catch (error) {$('benchmark-toggle').checked = benchmarkEnabled; notice(error.message, true); refresh();}
-});
-$('benchmark-confirm-empty').addEventListener('click', async () => {
-  const session = $('benchmark-confirm-empty').dataset.session;
-  if (!session || !confirm('Have you physically removed the disc and verified the open tray is EMPTY?')) return;
-  try {
-    await api('/api/benchmark/empty-tray-confirm', {method:'POST',
-      headers:{'Content-Type':'application/json'}, body:JSON.stringify({session,empty:true})});
-    notice('Empty tray confirmed for this opening. Waiting for stable calibration.'); refresh();
-  } catch (error) {notice(error.message, true); refresh();}
 });
 for (const action of ['open','close']) $('benchmark-tray-' + action).addEventListener('click', async () => {
   if (!confirm(`Request ${action} on the designated UARM tray? The host supervisor will recheck ownership and readiness.`)) return;

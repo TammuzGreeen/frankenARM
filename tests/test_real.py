@@ -74,6 +74,24 @@ class RealCoordinatorTests(unittest.TestCase):
         self.assertEqual(self.store.cycle(cycle)['state'], 'review')
         self.assertFalse((self.root / 'released').exists())
 
+    def test_borgia_scan_extracts_six_sources_into_detention_despite_movie_hint(self):
+        episodes = [Title(i, 4900 + i, chapters=5, segments=(i + 1,)) for i in range(6)]
+        play_all = Title(9, sum(t.duration for t in episodes), chapters=30,
+                         segments=tuple(range(1, 7)))
+        async def mistaken(_):
+            return [{'model': 'one', 'fields': {'category': 'movie', 'title': 'Borgia'}},
+                    {'model': 'two', 'fields': {'category': 'movie', 'title': 'Borgia'}}]
+        cycle, plan = asyncio.run(run_real(self.store, self.root, 'movie', episodes + [play_all],
+            FakeRealExtractor(), mistaken, drive='/dev/sr0', benchmark_selection=True))
+        self.assertEqual(plan.selected, tuple(range(6)))
+        self.assertEqual(plan.skipped, (9,))
+        evidence = json.loads(self.store.cycle(cycle)['evidence'])
+        self.assertEqual(evidence['source_plan']['title_decisions'][-1]['status'], 'excluded')
+        self.assertEqual(len(self.store.sources(cycle)), 6)
+        self.assertTrue(all(s['state'] == 'complete' for s in self.store.sources(cycle)))
+        self.assertNotIn('manual_release_0', evidence)
+        self.assertFalse((self.root / 'released').exists())
+
     def test_tray_hook_runs_after_extraction_before_slow_recognition(self):
         events = []
         async def recognize(_):

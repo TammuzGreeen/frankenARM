@@ -61,7 +61,9 @@ def expand(data, source):
                        'edition_name': data.get('edition_name'),
                        'disc_totals': copy.deepcopy(data.get('disc_totals', {})),
                        'historical_source_pairs': copy.deepcopy(data.get('historical_source_pairs', [])),
-                       'reference_origin': copy.deepcopy(data.get('reference_origin'))})
+                        'reference_origin': copy.deepcopy(data.get('reference_origin'))})
+        # Historical source pairs/printed inventory are descriptive, never a
+        # current-disc title-index assignment without exact scan scope.
     return result
 
 
@@ -69,12 +71,13 @@ def load(folder):
     root = Path(folder)
     if not root.is_dir() or root.is_symlink():
         return []
-    files = sorted(path for path in root.iterdir() if path.suffix.lower() in ('.json', '.yaml', '.yml'))
+    files = sorted(path for path in root.rglob('*') if path.suffix.lower() in ('.json', '.yaml', '.yml'))
     if len(files) > 100:
         raise ValueError('too many masterlists')
     result = []
     for path in files:
-        if path.is_symlink() or not path.is_file() or path.stat().st_size > 1024 * 1024:
+        if (path.is_symlink() or not path.resolve().is_relative_to(root.resolve()) or
+                not path.is_file() or path.stat().st_size > 1024 * 1024):
             raise ValueError('unsafe masterlist file')
         if path.suffix.lower() == '.json':
             raw = path.read_bytes()
@@ -95,7 +98,21 @@ def load(folder):
                 record['trusted_origin'] = 'recognition-helper/' + pinned[0]
                 record['trusted_sha256'] = pinned[1]
             result.append(record)
-    return result
+    # Recognition Helper collapses identical imported descriptive references,
+    # without treating a second copy as an independent corroborating source.
+    unique = {}
+    for record in result:
+        fingerprint = json.dumps({k: record.get(k) for k in ('id', 'facts', 'aliases',
+            'episode_names', 'sources', 'edition_name', 'disc_totals')}, sort_keys=True, default=str)
+        previous = unique.get(fingerprint)
+        if previous is None:
+            unique[fingerprint] = record
+        else:
+            previous.setdefault('additional_sources', []).append(record['file'])
+            if record.get('trusted'):
+                previous.update(trusted=True, trusted_origin=record['trusted_origin'],
+                                trusted_sha256=record['trusted_sha256'])
+    return list(unique.values())
 
 
 def import_helper(repository, folder):
@@ -170,8 +187,56 @@ def compare(reference, observations):
     if not support:
         return {'status': 'unmatched', 'broad_franchise_claims': broad}
     return {'status': 'compatible', 'support': support, 'broad_franchise_claims': broad,
-            'canonical': canonical, 'reference_id': reference.get('id'),
-            'confidence': 'descriptive only; provenance and exact source mapping unverified'}
+             'canonical': canonical, 'reference_id': reference.get('id'),
+             'confidence': 'descriptive only; provenance and exact source mapping unverified'}
+
+
+def scoped_source(reference, source, scan):
+    """Recognition Helper's label + complete source/duration signature gate.
+
+    A season name or historical source ID is never sufficient to bind current
+    MakeMKV titles. This reads only the retained, exact run-owned scan.
+    """
+    scope = reference.get('disc_observation', {})
+    rows = reference.get('source_observations', [])
+    if not isinstance(scope, dict) or not isinstance(rows, list) or not rows or not scan:
+        return None
+    from .scan import parse_info
+    disc, titles, _ = parse_info(Path(scan).read_text())
+    signature = [{'source_id': t.source_id, 'duration_seconds': t.duration}
+                 for t in titles]
+    if (not scope.get('label') or scope['label'] != disc.get(2) or
+            scope.get('source_signature') != signature):
+        return None
+    facts = reference.get('facts', {})
+    if facts.get('media_type') != 'tv':
+        return None
+    seen, assignments = set(), {}
+    for row in rows:
+        if not isinstance(row, dict) or type(row.get('source_id')) is not int:
+            return None
+        sid, assignment = row['source_id'], row.get('assignment')
+        if sid not in {t.source_id for t in titles} or sid in assignments or not isinstance(assignment, dict):
+            return None
+        number = assignment.get('number')
+        if (assignment.get('kind') not in ('tv', 'episode') or type(number) is not int or
+                number not in facts.get('episodes', []) or
+                not isinstance(facts.get('series'), str) or type(facts.get('season')) is not int):
+            return None
+        identity = (number, assignment.get('version'))
+        if identity in seen:
+            return None
+        seen.add(identity)
+        assignments[sid] = {'source_id': sid, 'series': facts['series'],
+                            'season': facts['season'], 'episode': number,
+                            **({'version': assignment['version']} if assignment.get('version') else {})}
+    by_episode = {}
+    for value in assignments.values():
+        by_episode.setdefault(value['episode'], []).append(value)
+    if any(len(values) > 1 and (any(not v.get('version') for v in values) or
+            len({v['version'] for v in values}) != len(values)) for values in by_episode.values()):
+        return None
+    return assignments.get(source)
 
 
 def match_references(references, observations, category):

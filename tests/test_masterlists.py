@@ -3,13 +3,41 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from uarm.masterlists import compare, expand, load, import_helper, match_references
+from uarm.masterlists import compare, expand, load, import_helper, match_references, scoped_source
 from uarm.masterlist_export import individual, bundle, discdb_handoff
 
 STATE = Path(__file__).resolve().parents[1] / 'state'
 
 
 class MasterlistTests(unittest.TestCase):
+    def test_recursive_deployed_references_deduplicate_identical_disc_records(self):
+        with tempfile.TemporaryDirectory(dir=STATE) as location:
+            folder = Path(location)
+            document = {'id': 'voyager-fixture', 'series': 'Voyager', 'season': 2,
+                        'discs': [{'number': 1, 'episodes': [{'number': 1}]}]}
+            for child in ('legacy', 'github/masterlist-drafts/voyager'):
+                target = folder / child / 'voyager.json'
+                target.parent.mkdir(parents=True)
+                target.write_text(json.dumps(document))
+            references = load(folder)
+            self.assertEqual(len(references), 1)
+            self.assertEqual(len(references[0]['additional_sources']), 1)
+
+    def test_exact_disc_signature_only_allows_explicit_episode_association(self):
+        with tempfile.TemporaryDirectory(dir=STATE) as location:
+            scan = Path(location) / 'scan.txt'
+            scan.write_text('CINFO:2,0,"EU_FIXTURE"\nTINFO:0,9,0,"01:21:00"\n'
+                            'TINFO:1,9,0,"01:21:01"\n')
+            ref = {'facts': {'media_type': 'tv', 'series': 'Borgia', 'season': 1,
+                             'episodes': [1, 2]},
+                   'disc_observation': {'label': 'EU_FIXTURE', 'source_signature': [
+                       {'source_id': 0, 'duration_seconds': 4860},
+                       {'source_id': 1, 'duration_seconds': 4861}]},
+                   'source_observations': [{'source_id': 0, 'assignment': {'kind': 'tv', 'number': 2}}]}
+            self.assertEqual(scoped_source(ref, 0, scan)['episode'], 2)
+            self.assertIsNone(scoped_source(ref, 1, scan))
+            ref['disc_observation']['label'] = 'OTHER'
+            self.assertIsNone(scoped_source(ref, 0, scan))
     def test_pinned_helper_import_repeatable_and_lossless(self):
         helper = Path(__file__).resolve().parents[2] / 'recognition-helper'
         if not helper.is_dir():

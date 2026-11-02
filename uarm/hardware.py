@@ -180,7 +180,7 @@ async def capture_snapshot(state_root, camera, *, fuser=subprocess.run,
              if save else None)
     if with_original and saved is not None:
         webcam.save(original, folder, saved.stem + '-full.jpg')
-    return (saved, gray, frame) if with_frame else (saved, gray) if with_metrics else saved
+    return ((saved, gray, frame, original) if with_original else (saved, gray, frame)) if with_frame else (saved, gray) if with_metrics else saved
 
 
 def checked_snapshot(root, filename):
@@ -227,7 +227,8 @@ class DriveLease:
 async def rip_once(store, state_root, *, category, drive, generic, makemkv,
                    recognize=None, qualify=qualify_drive, snapshot=None,
                    ollama=None, models=(), makemkv_settings=None,
-                   mode='production', confirm_photo_disc=False, masterlist=None,
+                    mode='production', confirm_photo_disc=False, auto_association=False,
+                    category_future=None, masterlist=None,
                      engram=None, config=None, on_disc_reads_finished=None):
     """Scan once, then detain selected titles/tracks; no automatic publication."""
     if category not in ('movie', 'tv', 'music', 'audiobook'):
@@ -246,6 +247,10 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
         raise QualificationError('active benchmark requires an isolated run directory')
     if confirm_photo_disc and not snapshot:
         raise QualificationError('photo confirmation requires a retained disc photograph')
+    if auto_association and (mode != 'benchmark' or not snapshot):
+        raise QualificationError('automatic association requires the supervised benchmark photo cycle')
+    if category_future is not None and mode != 'benchmark':
+        raise QualificationError('deferred technical category is benchmark-only')
     state_root = Path(state_root).resolve()
     scan_started = time.monotonic()
     with DriveLease(state_root):
@@ -255,7 +260,7 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
         require_space(state_root, minimum_bytes=config.min_free_gb * 1024**3 if category in ('movie', 'tv')
                       else 2 * 1024**3)
         tools = (('ffprobe', 'fuser', 'sudo', 'ldd') if category in ('movie', 'tv') else
-                 ('ffprobe', 'flac', 'cd-discid', 'cdparanoia', 'fuser', 'sudo'))
+                  ('ffprobe', 'flac', 'metaflac', 'cd-discid', 'cdparanoia', 'fuser', 'sudo'))
         missing = [tool for tool in tools if not shutil.which(tool)]
         if missing:
             raise QualificationError('required runtime tools unavailable: ' + ', '.join(missing))
@@ -263,6 +268,7 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
         if photo and (not ollama or len(models) != 2 or models[0] == models[1]):
             raise QualificationError('two distinct local vision models required for photo')
         settings = None
+        audio_toc = None
         if category in ('movie', 'tv'):
             settings = Path(makemkv_settings) if makemkv_settings else None
             if (settings is None or settings.is_symlink() or not settings.is_file() or
@@ -318,10 +324,17 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
                                 reader=config.cd_paranoia, encoder=config.flac)
             scan = state_root / 'scans' / os.urandom(16).hex()
             scan.mkdir(parents=True, exist_ok=False)
-            inventory = audio_inventory(await extractor.toc(scan))
+            audio_toc = await extractor.toc(scan)
+            inventory = audio_inventory(audio_toc)
         # Recheck ownership after scanning; no other process may have taken the
         # drive in between. A cooperating UARM runner remains under the lease.
         qualify(drive, generic)
+        if category_future is not None:
+            resolved = await category_future()
+            if (resolved not in (('movie', 'tv') if category in ('movie', 'tv')
+                                 else ('music', 'audiobook'))):
+                raise QualificationError('identified category contradicts scanned optical media type')
+            category = resolved
         async def no_identity(_cycle):
             return {}  # Never fabricate recognition from category alone.
         async def local_identity(_cycle):
@@ -346,8 +359,23 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
                                scan_reference=str(scan), snapshot_reference=str(photo) if photo else None,
                                 publish_root=None, photo_disc_confirmed=confirm_photo_disc,
                                 on_disc_reads_finished=on_disc_reads_finished or safe_eject,
-                                benchmark_selection=mode == 'benchmark')
+                                 benchmark_selection=mode == 'benchmark',
+                                 auto_association=auto_association)
         store.record(cycle, 'seconds_scan_and_preflight', round(time.monotonic() - scan_started, 3))
+        if audio_toc is not None:
+            from .audio_metadata import lookup, reconcile
+            metadata, disc_id = None, None
+            error = None
+            if config.metadata_provider == 'musicbrainz':
+                try:
+                    metadata, disc_id = await asyncio.to_thread(lookup, audio_toc)
+                except (OSError, ValueError, KeyError, TimeoutError) as exc:
+                    error = type(exc).__name__ + ': catalogue unavailable; manual review required'
+            observations = json.loads(store.cycle(cycle)['evidence']).get('recognition', [])
+            audio_report = reconcile(audio_toc, observations, metadata, disc_id)
+            if error:
+                audio_report['catalogue_error'] = error
+            store.record(cycle, 'audio_metadata', audio_report)
         if category in ('movie', 'tv'):
             from .subtitles import analyze_subtitles
             store.record(cycle, 'subtitle_evidence',

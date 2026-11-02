@@ -26,6 +26,17 @@ def difference(a, b):
     return sum(abs(x - y) for x, y in zip(a, b)) / len(a)
 
 
+def frame_quality(gray):
+    """Original helper's light/contrast/white-fraction checks on sampled ROI."""
+    if len(gray) != WIDTH * HEIGHT:
+        return False
+    mean = sum(gray) / len(gray)
+    variance = sum((v - mean) ** 2 for v in gray) / len(gray)
+    return (5 < mean < 250 and variance > 64 and
+            sum(v > 250 for v in gray) / len(gray) < .55 and
+            frame_metrics(gray)['edge_strength'] > 3)
+
+
 class Baseline:
     def __init__(self, *, detection_threshold=14):
         self.reference = None

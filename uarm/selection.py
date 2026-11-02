@@ -9,6 +9,7 @@ class Plan:
     deferred: tuple[int, ...]
     skipped: tuple[int, ...]
     reason: str
+    evidence: tuple[dict, ...] = ()
 
 
 def select(titles, kind='unknown', movie_min=600, tv_min=900):
@@ -36,6 +37,32 @@ def select(titles, kind='unknown', movie_min=600, tv_min=900):
     strong_tv = len(cluster) >= 3 and not overlap and (independent or len(cluster) >= 4)
     combined = set()
     possible = set()
+    # Inspect long-form programmes as well: Borgia-style 80+ minute episodes
+    # cannot be excluded merely because they exceed the ordinary TV window.
+    # Only an exact, disjoint segment union establishes the compilation.
+    for long in unique:
+        if long.duration <= 4500 or not long.segments:
+            continue
+        parts = [t for t in unique if t is not long and tv_min <= t.duration < long.duration * .6
+                 and t.segments and set(t.segments).issubset(long.segments)]
+        if len(parts) < 3 or len({segment for t in parts for segment in t.segments}) != sum(len(t.segments) for t in parts):
+            continue
+        if abs(sum(t.duration for t in parts) - long.duration) > max(5, long.duration * .02):
+            continue
+        chapters_match = (long.chapters is not None and all(t.chapters is not None for t in parts)
+                          and long.chapters == sum(t.chapters for t in parts))
+        distinct_playlist = not long.playlist or all(t.playlist != long.playlist for t in parts)
+        if (set(long.segments) == set().union(*(set(t.segments) for t in parts))
+                and chapters_match and distinct_playlist):
+            combined.add(long.source_id)
+            # Explicitly established individual programme sources, even with a
+            # misleading movie label. No episode identities are inferred.
+            if not cluster or len(parts) > len(cluster):
+                cluster = parts
+                strong_tv = True
+                independent = True
+        else:
+            possible.add(long.source_id)
     for t in unique:
         if t in cluster or len(cluster) < 3:
             continue
@@ -51,9 +78,17 @@ def select(titles, kind='unknown', movie_min=600, tv_min=900):
             for t in unique if t not in cluster):
         kind = 'tv'
     eligible = [t for t in unique if t.source_id not in combined]
+    competing_long = bool(cluster) and any(t not in cluster and t.source_id not in combined and
+        t.duration > max(c.duration for c in cluster) * 1.5 for t in unique)
     selected = []
     reason = ''
-    if kind == 'tv' and strong_tv and not possible:
+    if strong_tv and combined and not possible and len(cluster) >= 3:
+        selected = [t.source_id for t in cluster if t.duration >= tv_min]
+        reason = 'disjoint episode segments and chapter/duration sum establish combined Play All; identities pending'
+    elif strong_tv and not possible and not competing_long and len(cluster) >= 4:
+        selected = [t.source_id for t in cluster if t.duration >= tv_min]
+        reason = 'four or more distinct similarly sized programme titles; movie hint cannot suppress technical cluster'
+    elif kind == 'tv' and strong_tv and not possible:
         # Only freeze a cluster when technical evidence distinguishes its combined title.
         selected = [t.source_id for t in cluster if t.duration >= tv_min]
         reason = 'independent episode-duration cluster; identity and episode mapping still pending'
@@ -74,6 +109,15 @@ def select(titles, kind='unknown', movie_min=600, tv_min=900):
     if not selected:
         reason = 'ambiguous source structure: wait for additional evidence, not arbitrary selection'
     skipped = duplicate | combined
+    details = tuple({'source_id': t.source_id,
+        'status': 'selected' if t.source_id in selected else 'excluded' if t.source_id in skipped else 'deferred',
+        'reason': ('duplicate segment/stream source' if t.source_id in duplicate else
+                   'established combined Play All by disjoint segment union and chapter/duration sum'
+                   if t.source_id in combined else 'possible compilation; relationship not established'
+                   if t.source_id in possible else reason if t.source_id in selected else
+                   'technical candidate unresolved; retain for review'),
+        'duration': t.duration, 'playlist': t.playlist, 'segments': t.segments,
+        'chapters': t.chapters, 'streams': t.streams} for t in rows)
     return Plan(kind, tuple(sorted(selected)), tuple(t.source_id for t in rows
-                if t.source_id not in skipped and t.source_id not in selected),
-                tuple(sorted(skipped)), reason)
+                 if t.source_id not in skipped and t.source_id not in selected),
+                 tuple(sorted(skipped)), reason, details)

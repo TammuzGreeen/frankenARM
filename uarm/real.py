@@ -15,7 +15,7 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
                     *, drive, disc_index=0, scan_reference=None,
                     snapshot_reference=None, publish_root=None, explicit_assignments=None,
                      photo_disc_confirmed=False, on_disc_reads_finished=None,
-                     benchmark_selection=False):
+                      benchmark_selection=False, auto_association=False):
     """Overlap recognition and extraction, but never auto-release real output.
 
     ``extractor`` is a previously qualified MakeMKV or AudioCD instance.
@@ -51,15 +51,18 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
         raise ValueError('duplicate source ID')
     cycle = store.create(drive, category, {'simulated': False,
                                            'scan_reference': scan_reference,
-                                           'snapshot_reference': snapshot_reference,
-                                           'photo_disc_confirmed': photo_disc_confirmed is True and bool(snapshot_reference)})
+                                            'snapshot_reference': snapshot_reference,
+                                            'photo_disc_confirmed': photo_disc_confirmed is True and bool(snapshot_reference),
+                                            'photo_scan_associated': auto_association is True and bool(snapshot_reference)
+                                               and bool(scan_reference)})
     source_plan = {'selected': list(chosen),
                    'deferred': list(plan.deferred) if plan else [],
                    'skipped': list(plan.skipped) if plan else [],
                     'reason': plan.reason if plan else 'physical CD TOC order',
                     'technical_selection_kind': 'unknown' if benchmark_selection and plan else category,
-                   'source_inventory': [{'source_id': t.source_id, 'duration': t.duration}
-                                        for t in inventory]}
+                    'source_inventory': [{'source_id': t.source_id, 'duration': t.duration}
+                                         for t in inventory],
+                    'title_decisions': list(plan.evidence) if plan else []}
     store.record(cycle, 'source_plan', source_plan)
     store.decisions(cycle, source_plan)
     store.state(cycle, 'extracting')

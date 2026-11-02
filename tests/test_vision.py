@@ -15,6 +15,16 @@ STATE.mkdir(exist_ok=True)
 
 
 class VisionTests(unittest.TestCase):
+    def test_partial_observation_enriched_by_unique_compatible_reference(self):
+        ref = {'id': 'voyager/s2d1', 'facts': {'media_type': 'tv', 'series': 'Voyager',
+                'season': 2, 'episodes': [1, 2], 'disc': 1}, 'aliases': []}
+        observations = [{'model': 'one', 'fields': {'category': 'tv', 'series': 'Voyager',
+                        'season': 2, 'disc': 1}}, {'model': 'two', 'error': 'invalid response'}]
+        decision = reconcile(observations, references=[ref])
+        self.assertEqual(decision['fields']['episodes'], [1, 2])
+        self.assertEqual(decision['reference']['status'], 'compatible')
+        self.assertEqual(decision['attribution']['episodes'], ['descriptive reference:voyager/s2d1'])
+
     def test_partial_compatible(self):
         a = {'model': 'a', 'fields': {'series': 'Star Trek', 'season': 2}}
         b = {'model': 'b', 'fields': {'series': 'Star Trek: Voyager', 'episodes': [1, 2]}}
@@ -42,13 +52,14 @@ class VisionTests(unittest.TestCase):
             validate({'season': True})
         with self.assertRaises(ValueError):
             validate({'episodes': [1, 1]})
-        self.assertEqual(validate({'author': 'Author', 'performer': 'Not Author'}), {'author': 'Author'})
+        self.assertEqual(validate({'author': 'Author', 'performer': 'Not Author'}),
+                         {'author': 'Author', 'performer': 'Not Author'})
 
     def test_bounded_two_model_requests(self):
         class Model(BaseHTTPRequestHandler):
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-                response = json.dumps({'message': {'content': json.dumps({
+                response = json.dumps({'done': True, 'message': {'content': json.dumps({
                     'category': 'movie', 'title': 'Synthetic Film' if body['model'] == 'a' else 'Synthetic Film'})}}).encode()
                 self.send_response(200); self.send_header('Content-Length', str(len(response)))
                 self.end_headers(); self.wfile.write(response)

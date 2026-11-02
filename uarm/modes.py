@@ -16,6 +16,7 @@ async def assess_cycle(store, cycle, *, mode, publish_root, masterlist=None,
     row = store.cycle(cycle)
     if not row or row['state'] != 'review' or json.loads(row['evidence']).get('simulated') is not False:
         raise ValueError('only a detained real review cycle can be assessed')
+    store.record(cycle, 'execution_mode', mode)
     scope = json.loads(row['evidence'])
     observations = scope.get('recognition', [])
     if not isinstance(observations, list):
@@ -26,8 +27,8 @@ async def assess_cycle(store, cycle, *, mode, publish_root, masterlist=None,
         kwargs = dict(masterlist=masterlist, snapshot=scope.get('snapshot_reference'),
                       publish_root=publish_root, explicit_assignments=explicit_assignments)
         base = evaluate(store, cycle, sid, observations, **kwargs)
-        should_invoke = (row['category'] in ('movie', 'tv')) and (mode == 'benchmark' or (base['classification'] == 'REMAIN_DETAINED' and
-                                                disagreement(row['category'], observations)))
+        should_invoke = (row['category'] in ('movie', 'tv')) and (mode == 'benchmark' or
+            base['classification'] == 'REMAIN_DETAINED')
         result = None
         if should_invoke:
             engram_started = time.monotonic()
@@ -72,5 +73,4 @@ async def assess_cycle(store, cycle, *, mode, publish_root, masterlist=None,
         store.record(cycle, f'policy_source_{sid}', outcome)
     if mode == 'production' and report and all(r['classification'] != 'REMAIN_DETAINED' for r in report):
         store.state(cycle, 'done')
-    store.record(cycle, 'execution_mode', mode)
     return report

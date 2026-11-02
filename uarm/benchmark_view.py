@@ -68,12 +68,13 @@ def save_review(state, run_id, source, facts):
     if not any(row['source_id'] == source for row in view['sources']):
         raise ValueError('source not in scan inventory')
     if set(facts) - {'title', 'series', 'season', 'episode', 'version', 'artist',
-                     'album', 'track', 'track_title', 'author', 'book', 'part'}:
+                     'album', 'track', 'track_title', 'author', 'book', 'part',
+                     'narrator', 'performer', 'disc', 'disc_total', 'year'}:
         raise ValueError('unsupported review field')
     if any(type(v) is not str or len(v) > 120 for k, v in facts.items()
-           if k not in ('season', 'episode', 'track', 'part')) or any(
+            if k not in ('season', 'episode', 'track', 'part', 'disc', 'disc_total', 'year')) or any(
            type(v) is not int or not 1 <= v <= 999 for k, v in facts.items()
-           if k in ('season', 'episode', 'track', 'part')):
+            if k in ('season', 'episode', 'track', 'part', 'disc', 'disc_total', 'year')):
         raise ValueError('invalid review value')
     # A complete source-bound identity is required to display a suggested name.
     suggestion = destination(view['category'], {**facts, 'source_id': source}, source).name

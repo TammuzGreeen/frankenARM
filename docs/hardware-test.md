@@ -155,35 +155,28 @@ actions `enable`, `start`, `status`, `inspect`, `continue`, `history`, `disable`
 Only an explicit operator instruction to end benchmarking permits `disable`.
 `enable` requires `UARM_HARDWARE_ENABLED=1`,
 `UARM_BENCHMARK_ENABLED=1`, `UARM_BENCHMARK_AUTORUN=1` and complete configuration but does not open
-devices; `start` additionally requires two distinct local models and private
-loopback Engram with fingerprint/disc contribution flags verified disabled.
+devices; `start` additionally requires two distinct local models. Engram is
+optional; its adapter refuses imports unless privacy flags are verified disabled.
 Before running video, provide a separately licensed private settings file at
 `state/benchmark/private/makemkv-settings.conf` (0600, runner-owned); never
 reuse ARM's key. Configure its path in `.env` and the private
 binary with `--makemkv`. Use only the qualified host process namespace, camera,
 drive and isolated benchmark/Engram storage; default Compose is device-free.
 
-The monitor recognizes stable open-to-closed tray transitions and saves a photo
-while open. Calibration requires three stable samples of an **operator-verified
-empty open tray** after a settling interval; it resets on the next opening and
-is not retained after a restart. Visual similarity cannot establish same-disc
-identity. Only exact-run operator inspection and `CONTINUE`, followed by the
-drive's ready status and fresh host ownership inspection, permits a scan.
-Recognition Helper uses a five-second settle, a 60-second empty-tray calibration
-deadline, and stable image samples before retaining its photos. UARM uses the
-same configurable settle/deadline and requires three consecutive stable disc
-samples at its configured polling interval. Its Web page shows a recent open-tray
-preview, calibration state and operator action; **wait for `ready_for_disc`, then
-insert and leave the tray open until `disc_photo_captured` before closing**.
-The CONTINUE button appears only after both model results are recorded. If a
-disc was already closed when the monitor started, remove it, close the empty
-tray, wait about ten seconds, and reopen the empty tray to establish a new cycle.
-Once the first supervised physical attempt is reviewed, explicitly setting
-`UARM_BENCHMARK_SUPERVISED=0` in the ignored private benchmark configuration
-removes the per-run CONTINUE checkpoint for **subsequent fresh cycles**. Auto
-continuation still requires disc-ready status, host ownership checks, Vision,
-benchmark detention and Engram; it never claims an operator-confirmed photo.
-Production A/B classifications requiring that attestation remain blocked.
+The monitor requires a fresh empty opening (an already-open tray at supervisor
+startup does not calibrate). After settling it automatically calibrates from
+ten stable usable frames, then waits for 16 stable disc-present frames; two
+retained full-resolution originals, two crops and exact model inputs precede
+automatic close. The operator inserts only after `ready_for_disc`, leaving the
+tray open until capture/closure. No routine empty-view or recognition approval
+button is required. On failure, manually close and reopen empty, as in
+Recognition Helper. Vision starts after closure and overlaps the subsequent
+optical scan; uncertain model results do not prevent technically eligible
+detained extraction. A software photo/scan association permits hypothetical
+benchmark policy evaluation but **never** authorizes production publication.
+Legacy `inspect`/`continue` endpoints can only address already-pending old
+checkpoints; they are not part of new routine cycles. After post-rip eject,
+remove the disc, manually close, and reopen empty for the next cycle.
 
 The authenticated Web dashboard has a persistent benchmark-mode toggle. It
 only changes the mode marker; it does not start a host monitor or open devices.

@@ -36,8 +36,30 @@ class SelectionTests(unittest.TestCase):
                     for n, i in enumerate((0, 3, 4, 6), 1)]
         combined = Title(9, 19666, chapters=20, segments=(1, 2, 3, 4))
         plan = select(episodes + [combined], 'unknown')
-        self.assertEqual(plan.selected, ())  # >75-minute episodes require further evidence
-        self.assertNotIn(9, plan.selected)
+        self.assertEqual(plan.selected, (0, 3, 4, 6))  # exact disjoint segment/chapter relationship
+        self.assertIn(9, plan.skipped)
+
+    def test_six_borgia_episodes_over_75_minutes_override_wrong_movie_label(self):
+        episodes = [Title(i, 4900 + i, chapters=5, segments=(i + 1,)) for i in range(6)]
+        combined = Title(9, sum(t.duration for t in episodes), chapters=30,
+                         segments=tuple(range(1, 7)))
+        plan = select(episodes + [combined], 'movie')
+        self.assertEqual(plan.selected, tuple(range(6)))
+        self.assertEqual(plan.skipped, (9,))
+        self.assertIn('Play All', plan.evidence[-1]['reason'])
+
+    def test_uncorroborated_long_compilation_is_not_selected_as_movie(self):
+        episodes = [Title(i, 4900 + i, segments=(i + 1,)) for i in range(6)]
+        combined = Title(9, sum(t.duration for t in episodes), segments=tuple(range(1, 7)))
+        plan = select(episodes + [combined], 'movie')
+        self.assertEqual(plan.selected, ())
+        self.assertEqual(plan.deferred, tuple(range(6)) + (9,))
+        self.assertIn('possible compilation', plan.evidence[-1]['reason'])
+
+    def test_genuine_single_movie_with_extra(self):
+        plan = select([Title(2, 7300), Title(3, 180)], 'movie')
+        self.assertEqual(plan.selected, (2,))
+        self.assertEqual(plan.deferred, (3,))
 
     def test_four_episodes_with_play_all(self):
         episodes = [Title(i, 3000, chapters=5, segments=(n,)) for n, i in enumerate((0, 3, 4, 6), 1)]
@@ -54,6 +76,10 @@ class SelectionTests(unittest.TestCase):
 
     def test_six_short_episodes(self):
         self.assertEqual(select([Title(i, 1000, segments=(i,)) for i in range(6)]).selected, tuple(range(6)))
+
+    def test_four_similar_titles_with_wrong_movie_hint_are_still_candidates(self):
+        titles = [Title(i, 2627 + i * 3, chapters=8) for i in range(4)]
+        self.assertEqual(select(titles, 'movie').selected, (0, 1, 2, 3))
 
 
 class LifecycleTests(unittest.TestCase):

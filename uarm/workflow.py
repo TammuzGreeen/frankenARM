@@ -76,8 +76,6 @@ def release(store, cycle, source, root, category, facts, *, simulation=False, dr
                isinstance(evidence.get('sha256'), str) and len(evidence['sha256']) == 64 and
                isinstance(evidence.get('streams'), list)):
         raise ValueError('missing real technical verification')
-    if not simulation and category in ('music', 'audiobook'):
-        raise ValueError('real audio release requires verified tagging, not yet implemented')
     if not simulation:
         scan = Path(cycle_evidence['scan_reference'])
         expected_scans = store.path.parent.resolve() / 'scans'
@@ -112,6 +110,9 @@ def release(store, cycle, source, root, category, facts, *, simulation=False, dr
         if category in ('music', 'audiobook') and facts.get('track') != source:
             raise ValueError('physical TOC track number differs from source')
     relative = destination(category, facts, source)
+    if not simulation and category in ('music', 'audiobook'):
+        from .audio_tags import planned_tags
+        planned_tags(category, facts)  # Reject incomplete metadata in the preview too.
     target = root / relative
     if dry_run:
         if target.exists() or target.is_symlink():
@@ -122,6 +123,21 @@ def release(store, cycle, source, root, category, facts, *, simulation=False, dr
             if parent.is_symlink():
                 raise ValueError('unsafe release directory')
         return target
+    if not simulation and category in ('music', 'audiobook'):
+        # The preview was pure. Tag only a completed, hash-verified, TOC-bound
+        # source after the destination has been checked for collisions.
+        from .audio_tags import tag_completed_flac
+        if target.exists() or target.is_symlink():
+            raise FileExistsError('publication destination already exists')
+        tag_record = tag_completed_flac(original, category, facts)
+        with original.open('rb') as audio:
+            new_hash = hashlib.sha256()
+            for block in iter(lambda: audio.read(1024 * 1024), b''):
+                new_hash.update(block)
+        evidence.update(sha256=new_hash.hexdigest(), bytes=original.stat().st_size,
+                        tagging=tag_record)
+        store.source_state(cycle, source, 'complete', evidence)
+        store.record(cycle, 'audio_tag_source_' + str(source), tag_record)
     target.parent.mkdir(parents=True, exist_ok=True)
     if target.parent.resolve() != target.parent or target.parent.is_symlink():
         raise ValueError('unsafe release directory')

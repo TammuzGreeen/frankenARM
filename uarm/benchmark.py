@@ -53,13 +53,15 @@ class BenchmarkMode:
 
 class InsertionGate:
     """One event per stable open->closed transition; fail closed on restart."""
-    def __init__(self, *, samples=3):
+    def __init__(self, *, samples=3, require_fresh_opening=False):
         self.samples = samples
         self.candidate = None
         self.count = 0
         self.known = None
         self.opened = False
         self.photo = None
+        self.require_fresh_opening = require_fresh_opening
+        self.closed_seen = False
 
     def poll(self, raw):
         state = 'open' if raw == 2 else 'disc' if raw == 4 else 'empty' if raw == 1 else 'unknown'
@@ -72,9 +74,14 @@ class InsertionGate:
             return None
         self.known = state
         if state == 'open':
+            if self.require_fresh_opening and not self.closed_seen:
+                return None  # Already open at startup: require a fresh close -> open.
             self.opened = True
             self.photo = None
             return 'open'
+        self.closed_seen = True
+        if state == 'empty' and self.opened and self.photo is not None:
+            return 'waiting_for_disc_ready'  # Optical drive may take time to spin up.
         if self.opened:
             self.opened = False
             return 'inserted' if state == 'disc' and self.photo else 'closed_without_photo'
@@ -296,6 +303,13 @@ async def run_benchmark(state, *, camera, snapshot, rip, engram, run_id=None, **
                     with full.open('rb') as src, full_copy.open('xb') as dst:
                         for block in iter(lambda: src.read(1024 * 1024), b''):
                             dst.write(block)
+    for suffix in ('-second.jpg', '-second-full.jpg'):
+        second = verified.with_name(verified.stem + suffix)
+        if (second.is_file() and not second.is_symlink() and
+                500 <= second.stat().st_size <= 8 * 1024 * 1024):
+            with second.open('rb') as src, photo.with_name(photo.stem + suffix).open('xb') as dst:
+                for block in iter(lambda: src.read(1024 * 1024), b''):
+                    dst.write(block)
     from .store import Store
     with Store(root / 'uarm.db') as store:
         try:
@@ -306,8 +320,13 @@ async def run_benchmark(state, *, camera, snapshot, rip, engram, run_id=None, **
             results = [records.get(f'policy_source_{r["source_id"]}') for r in store.sources(cycle)]
             entries = manifest(store, cycle, root)
             document = {'run_id': run_id, 'started_at': started, 'finished_at': time.time(),
-                         'drive': config['drive'], 'camera': config['camera'],
-                         'full_frame_photo': full_copy.name if full_copy else None,
+                          'drive': config['drive'], 'camera': config['camera'],
+                          'full_frame_photo': full_copy.name if full_copy else None,
+                         'model_input_photos': [p.name for p in
+                             (photo, photo.with_name(photo.stem + '-second.jpg')) if p.is_file()],
+                         'original_photos': [p.name for p in
+                             (photo.with_name(photo.stem + '-full.jpg'),
+                              photo.with_name(photo.stem + '-second-full.jpg')) if p.is_file()],
                         'category': evidence['category'], 'cycle': cycle,
                         'cycle_state': evidence['state'], 'evidence': records,
                         'sources': store.sources(cycle), 'manifest': entries,

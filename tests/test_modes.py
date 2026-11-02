@@ -80,6 +80,38 @@ class ModeTests(unittest.TestCase):
         self.assertTrue(path.exists())
         self.assertFalse((self.root / 'released').exists())
 
+    def test_auto_photo_scan_association_is_hypothetical_benchmark_only(self):
+        cycle, path = self.make_cycle([self.vision('one', 'Film'),
+                                       self.vision('two', 'Film')], confirmed=False)
+        self.store.record(cycle, 'photo_scan_associated', True)
+        outcome = self.assess(cycle, mode='benchmark')
+        self.assertEqual(outcome['classification'], 'DIRECT_PUBLISH_VISION')
+        self.assertTrue(path.is_file())
+        self.assertFalse((self.root / 'released').exists())
+        cycle2, _ = self.make_cycle([self.vision('one', 'Film'),
+                                     self.vision('two', 'Film')], confirmed=False)
+        self.store.record(cycle2, 'photo_scan_associated', True)
+        self.assertEqual(self.assess(cycle2, mode='production')['classification'], 'REMAIN_DETAINED')
+
+    def test_one_failed_vision_model_can_be_qualified_only_by_independent_engram(self):
+        obs = [self.vision('one', 'Film'), {'model': 'two', 'error': 'unavailable'}]
+        cycle, path = self.make_cycle(obs)
+        class FakeEngram:
+            def analyze(inner, store, got, source):
+                return self.engram_result()
+        result = self.assess(cycle, mode='benchmark', engram=FakeEngram())
+        self.assertEqual(result['classification'], 'DETENTION_ENGRAM_PUBLISH')
+        self.assertTrue(path.is_file())
+        self.assertFalse((self.root / 'released').exists())
+        weak, _ = self.make_cycle(obs)
+        class WeakEngram:
+            def analyze(inner, store, got, source):
+                report = self.engram_result()
+                report['sources']['1']['support']['confidence'] = 0.0
+                return report
+        self.assertEqual(self.assess(weak, mode='benchmark', engram=WeakEngram())
+                         ['classification'], 'REMAIN_DETAINED')
+
     def test_benchmark_masterlist_B_not_modified_by_engram(self):
         cycle, path = self.make_cycle([self.vision('one', 'Film'), {'model': 'two', 'error': 'timeout'}])
         class FakeEngram:
@@ -188,7 +220,7 @@ class ModeTests(unittest.TestCase):
         cycle, path = self.make_cycle([self.vision('one', 'Film'), self.vision('two', 'Film')], confirmed=False)
         result = self.assess(cycle, mode='benchmark')
         self.assertEqual(result['classification'], 'REMAIN_DETAINED')
-        self.assertIn('confirmed photo-to-scan association missing', result['blockers'])
+        self.assertIn('photo-to-scan association missing', result['blockers'])
         self.assertTrue(path.exists())
         other, source = self.make_cycle([self.vision('one', 'Film'), self.vision('two', 'Film')])
         target = self.root / 'released/movies/Film/Film.mkv'
