@@ -72,7 +72,7 @@ class InsertionGateTests(unittest.TestCase):
         self.assertTrue(gate.opened)
 
     def test_monitor_starts_once_per_reinsertion_and_never_on_restart_closed(self):
-        samples = iter((4, 4, 2, 2, 2, 4, 4, 4, 2, 2, 4, 4))
+        samples = iter((4, 4, 2, 2, 2, 4, 4, 4, 2, 2, 1, 1, 2, 2, 4, 4))
         photos, runs = [], []
         async def capture():
             photos.append('photo')
@@ -83,7 +83,7 @@ class InsertionGateTests(unittest.TestCase):
         monitor = BenchmarkMonitor(lambda: next(samples), capture, process,
                                    samples=2, interval=100)
         async def exercise():
-            return [await monitor.step(now=i) for i in range(12)]
+            return [await monitor.step(now=i) for i in range(16)]
         events = asyncio.run(exercise())
         self.assertEqual([e['photo'] for e in events if isinstance(e, dict)],
                          ['photo-1', 'photo-2'])
@@ -196,7 +196,47 @@ class InsertionGateTests(unittest.TestCase):
         self.assertEqual([gate.poll(raw) for raw in (2, 2, 2)], [None, None, None])
         self.assertFalse(gate.opened)
         self.assertEqual([gate.poll(raw) for raw in (4, 4, 2, 2)],
+                         [None, None, None, None])  # Reopening a closed disc is not empty.
+        self.assertEqual([gate.poll(raw) for raw in (1, 1, 2, 2)],
                          [None, None, None, 'open'])
+
+    def test_post_eject_open_never_calibrates_until_disc_removed_and_empty_closed(self):
+        gate = InsertionGate(samples=2, require_fresh_opening=True)
+        self.assertEqual([gate.poll(raw) for raw in (1, 1, 2, 2)][-1], 'open')
+        gate.photo = 'captured.jpg'
+        self.assertEqual([gate.poll(raw) for raw in (4, 4)][-1], 'inserted')
+        self.assertEqual([gate.poll(raw) for raw in (2, 2)][-1], 'post_rip_open')
+        self.assertFalse(gate.opened)
+        self.assertTrue(gate.await_empty_return)
+        # A disc left in the tray and reclosed cannot qualify the next opening.
+        self.assertEqual([gate.poll(raw) for raw in (4, 4, 2, 2)][-1], 'post_rip_open')
+        self.assertTrue(gate.await_empty_return)
+        self.assertEqual([gate.poll(raw) for raw in (1, 1, 2, 2)][-1], 'open')
+        self.assertFalse(gate.await_empty_return)
+
+    def test_monitor_never_samples_post_eject_disc_as_empty(self):
+        from uarm.camera import WIDTH, HEIGHT
+        samples = []
+        async def sample():
+            samples.append(True)
+            return bytes([100] * (WIDTH * HEIGHT))
+        signals = iter([2, 2, 2, 1, 1, 2, 2])
+        monitor = BenchmarkMonitor(lambda: next(signals), lambda: None,
+                                   lambda _: None, samples=2, sample=sample,
+                                   require_fresh_opening=True)
+        for raw in (1, 1, 2, 2):
+            monitor.gate.poll(raw)
+        monitor.gate.photo = 'captured.jpg'
+        for raw in (4, 4):
+            monitor.gate.poll(raw)
+        monitor.baseline.reference = bytes([100] * (WIDTH * HEIGHT))
+        events = asyncio.run(self._steps(monitor, 3))
+        self.assertEqual(events, [None, 'post_rip_open', None])
+        self.assertEqual(samples, [])
+        self.assertIsNone(monitor.baseline.reference)
+        events = asyncio.run(self._steps(monitor, 4))
+        self.assertIn('open', events)
+        self.assertEqual(len(samples), 1)
 
     def test_delayed_disc_ready_does_not_lose_captured_photo_or_repeat_cycle(self):
         from uarm.benchmark import InsertionGate

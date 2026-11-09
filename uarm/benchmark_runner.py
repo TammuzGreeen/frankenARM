@@ -79,6 +79,12 @@ class BenchmarkMonitor:
             self.empty_verified = not self.require_empty_confirmation
             self.disc_samples = []
             self.closed_at = None
+        if signal == 'post_rip_open' and self.baseline:
+            self.baseline.reference = None
+            self.empty_frames.clear()
+            self.opened_at = None
+            self.disc_samples.clear()
+            self.last_disc_frame, self.stable_disc_frames = None, 0
         if self.baseline and raw == 2 and self.gate.known == 'open' and self.gate.opened:
             if not self.empty_verified:
                 return signal if signal == 'open' else 'awaiting_empty_tray_confirmation'
@@ -340,6 +346,9 @@ async def run_forever(mode, *, makemkv, makemkv_settings, ollama, models, engram
                 elif event == 'open':
                     durable_json(status, {'state': 'calibrating_empty_tray', 'at': time.time(),
                         'calibration': 'fresh empty opening observed; measuring stable usable frames'})
+                elif event == 'post_rip_open':
+                    durable_json(status, {'state': 'awaiting_empty_tray_reset', 'at': time.time(),
+                        'operator_action': 'remove ejected disc, close tray empty, then reopen empty for calibration'})
                 elif event == 'ready_empty_tray':
                     durable_json(status, {'state': 'ready_for_disc', 'at': time.time(),
                         'calibration': 'ten stable empty-tray frames; insert disc and wait for stable capture before closing'})

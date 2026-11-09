@@ -62,6 +62,8 @@ class InsertionGate:
         self.photo = None
         self.require_fresh_opening = require_fresh_opening
         self.closed_seen = False
+        self.await_empty_return = False
+        self.post_run_opened = False
 
     def poll(self, raw):
         state = 'open' if raw == 2 else 'disc' if raw == 4 else 'empty' if raw == 1 else 'unknown'
@@ -74,17 +76,30 @@ class InsertionGate:
             return None
         self.known = state
         if state == 'open':
+            if self.await_empty_return:
+                self.post_run_opened = True
+                self.opened = False
+                self.photo = None
+                return 'post_rip_open'  # Ejected disc may still occupy the tray.
             if self.require_fresh_opening and not self.closed_seen:
-                return None  # Already open at startup: require a fresh close -> open.
+                return None  # Require an observed empty close before calibration.
             self.opened = True
             self.photo = None
             return 'open'
-        self.closed_seen = True
+        if state == 'empty':
+            self.closed_seen = True
+            if self.await_empty_return and self.post_run_opened:
+                self.await_empty_return = False
+                self.post_run_opened = False
         if state == 'empty' and self.opened and self.photo is not None:
             return 'waiting_for_disc_ready'  # Optical drive may take time to spin up.
         if self.opened:
             self.opened = False
-            return 'inserted' if state == 'disc' and self.photo else 'closed_without_photo'
+            if state == 'disc' and self.photo:
+                self.await_empty_return = True
+                self.post_run_opened = False
+                return 'inserted'
+            return 'closed_without_photo'
         return None
 
 

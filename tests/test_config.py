@@ -2,6 +2,7 @@ import tempfile
 import unittest
 import io
 import json
+from types import SimpleNamespace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -37,7 +38,8 @@ class ConfigTests(unittest.TestCase):
         self.assertFalse(load(self.env, environ={'UARM_STATE': self.temp.name,
             'UARM_BENCHMARK_SUPERVISED': '0'}).benchmark_supervised)
         self.assertEqual(config.path('benchmark_state_root'), Path(self.temp.name) / 'benchmark')
-        self.assertTrue(preflight(config)[0]['ok'])
+        with patch('uarm.config.shutil.disk_usage', return_value=SimpleNamespace(free=100 * 1024**3)):
+            self.assertTrue(preflight(config)[0]['ok'])
 
     def test_invalid_values_and_missing_hardware_fail_without_leaking_values(self):
         self.env.write_text('UARM_MODE=benchmark\nUARM_BENCHMARK_ENABLED=1\n'

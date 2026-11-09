@@ -176,7 +176,9 @@ detained extraction. A software photo/scan association permits hypothetical
 benchmark policy evaluation but **never** authorizes production publication.
 Legacy `inspect`/`continue` endpoints can only address already-pending old
 checkpoints; they are not part of new routine cycles. After post-rip eject,
-remove the disc, manually close, and reopen empty for the next cycle.
+`awaiting_empty_tray_reset` forbids camera calibration while the ejected disc
+may still be on the tray. Remove the disc, physically close the tray empty,
+then reopen it for a fresh calibration. Reclosing a disc does not reset the gate.
 
 The authenticated Web dashboard has a persistent benchmark-mode toggle. It
 only changes the mode marker; it does not start a host monitor or open devices.
