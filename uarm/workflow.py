@@ -53,7 +53,8 @@ def destination(category, facts, source_id):
     raise ValueError('unsupported category')
 
 
-def release(store, cycle, source, root, category, facts, *, simulation=False, dry_run=False):
+def release(store, cycle, source, root, category, facts, *, simulation=False, dry_run=False,
+            manual_correction=False):
     row = store.source(cycle, source)
     if row is None or row['state'] != 'complete':
         raise ValueError('only technically completed sources can be released')
@@ -64,7 +65,11 @@ def release(store, cycle, source, root, category, facts, *, simulation=False, dr
                                                       if simulation else ('review', 'done')):
         raise ValueError('cycle is not ready for release')
     cycle_evidence = json.loads(cycle_row['evidence'])
-    if category != cycle_row['category']:
+    video_correction = (manual_correction and category in ('movie', 'tv') and
+                        cycle_row['category'] in ('movie', 'tv', 'unknown'))
+    audio_correction = (manual_correction and category in ('music', 'audiobook') and
+                        cycle_row['category'] in ('music', 'audiobook'))
+    if category != cycle_row['category'] and not (video_correction or audio_correction):
         raise ValueError('release category differs from scanned cycle')
     if simulation:
         if not evidence.get('simulated') or not cycle_evidence.get('simulated'):

@@ -3,6 +3,32 @@ const $ = id => document.getElementById(id);
 let activeCycle = null, offset = 0, activeTab = 'dashboard', editing = false;
 let pendingSnapshot = null;
 let benchmarkEnabled = false, inventoryRun = null, inventoryEditing = false;
+let cameraSince = 0;
+function stopCamera() {
+  const live = $('benchmark-live-preview'); live.removeAttribute('src');
+  cameraSince = 0;
+}
+function cameraPreview(status) {
+  const live = $('benchmark-live-preview');
+  if (document.hidden || status.physical_active) { stopCamera(); live.hidden = true; return; }
+  if (status.benchmark_enabled) {
+    stopCamera(); live.hidden = !status.benchmark_preview_available;
+    if (!live.hidden) live.src = `/api/benchmark/preview.jpg?t=${Date.now()}`;
+    $('camera-tile-status').textContent = 'Recent benchmark tray sample (not live).';
+    return;
+  }
+  if (!status.camera_stream_available) {
+    stopCamera(); live.hidden = true;
+    $('camera-tile-status').textContent = 'Host camera preview unavailable; no camera device is mounted in Web.';
+    return;
+  }
+  live.hidden = false;
+  $('camera-tile-status').textContent = 'Host-owned live preview; pauses for physical camera capture.';
+  if (!cameraSince || Date.now() - cameraSince > 24000) {
+    live.src = `/api/camera/live?t=${Date.now()}`; cameraSince = Date.now();
+  }
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden) stopCamera(); else refresh(); });
 const notice = (text, bad = false) => { $('message').textContent = text; $('message').className = bad ? 'bad' : 'good'; };
 async function api(path, options) {
   const r = await fetch(path, options);
@@ -44,10 +70,7 @@ async function refresh() {
     $('benchmark-calibration').textContent = status.benchmark_calibration || '';
     $('benchmark-action').textContent = status.benchmark_operator_action || '';
     $('benchmark-tray-status').textContent = JSON.stringify(status.benchmark_tray || {});
-    const live = $('benchmark-live-preview');
-    live.hidden = !status.benchmark_preview_available;
-    $('camera-tile-status').textContent = live.hidden ? 'Waiting for a fresh open-tray image.' : 'Live open-tray sample; inspect the retained checkpoint photo before continuing.';
-    if (!live.hidden) live.src = `/api/benchmark/preview.jpg?t=${Date.now()}`;
+    cameraPreview(status);
     const checkpoint = $('benchmark-checkpoint');
     checkpoint.hidden = !status.benchmark_run_id;
     if (status.benchmark_run_id) {
@@ -347,13 +370,14 @@ $('simulate').addEventListener('click', async () => {
   catch (err) {notice(err.message,true);}
 });
 $('physical-start').addEventListener('click', async () => {
-  try {await api('/api/physical/start', {method:'POST',headers:{'Content-Type':'application/json'},
+  try {stopCamera(); await api('/api/physical/start', {method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({category:$('physical-category').value, ...(pendingSnapshot ? {snapshot:pendingSnapshot} : {})})});
     pendingSnapshot = null; notice('Physical rip requested; outputs remain detained unless fully qualified.'); refresh();}
   catch (err) {notice(err.message,true);}
 });
 $('physical-photo').addEventListener('click', async () => {
-  try {const result = await api('/api/physical/photo', {method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+  try {stopCamera(); await new Promise(resolve => setTimeout(resolve, 400));
+    const result = await api('/api/physical/photo', {method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
     pendingSnapshot = result.snapshot;
     $('photo-message').textContent = `Retained photo ${result.snapshot}; confirm it shows the intended disc before closing the tray.`;
     const image = document.createElement('img'); image.src = result.url; image.alt = 'Captured disc photograph';

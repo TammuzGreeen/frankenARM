@@ -337,6 +337,52 @@ class WebTests(unittest.TestCase):
         self.assertIn('released/movies/Fixture/Fixture.mkv',
                       self.post('/api/release', body)['filename'])
 
+    def test_corrected_video_category_publishes_verified_production_only(self):
+        with Store(Path(self.tmp.name) / 'uarm.db') as store:
+            scan = Path(self.tmp.name) / 'scans' / 'fixture'
+            scan.mkdir(parents=True)
+            (scan / 'scan.txt').write_text('fixture only')
+            cycle = store.create('/dev/sr0', 'movie',
+                                 {'simulated': False, 'scan_reference': str(scan)})
+            path = Path(self.tmp.name) / 'detention' / cycle / 'source-2' / f'DETAINED_{cycle}_source2.mkv'
+            path.parent.mkdir(parents=True)
+            content = b'fixture only; not a physical rip'
+            path.write_bytes(content)
+            store.reserve(cycle, 2, path)
+            store.source_state(cycle, 2, 'complete', {'verified': True, 'process_exit': 0,
+                'bytes': len(content), 'duration': 7200, 'streams': [{'codec_type': 'video'}],
+                'sha256': hashlib.sha256(content).hexdigest()})
+            store.state(cycle, 'review')
+        body = {'cycle':cycle, 'source_id':2, 'category':'tv',
+                'facts':{'series':'Fixture', 'season':1, 'episode':2, 'source_id':2}}
+        preview = self.post('/api/preview', body)
+        self.assertIn('released/tv/Fixture/Season 01/Fixture - S01E02.mkv', preview['filename'])
+        wrong = {**body, 'category':'music', 'facts':{'artist':'Fixture', 'album':'Other', 'track':2, 'source_id':2}}
+        with self.assertRaises(urllib.error.HTTPError) as err:
+            self.post('/api/preview', wrong)
+        self.assertEqual(err.exception.code, 400)
+        err.exception.close()
+        body['preview_token'] = preview['preview_token']
+        self.assertEqual(self.post('/api/release', body)['filename'], preview['filename'])
+        self.assertFalse(path.exists())
+        self.assertEqual(Path(preview['filename']).read_bytes(), content)
+        with self.assertRaises(urllib.error.HTTPError) as err:
+            self.post('/api/preview', body)
+        self.assertEqual(err.exception.code, 400)
+        err.exception.close()
+
+    def test_live_camera_requires_host_socket_and_benchmark_disabled(self):
+        with self.assertRaises(urllib.error.HTTPError) as err:
+            urllib.request.urlopen(self.base + '/api/camera/live', timeout=5)
+        self.assertEqual(err.exception.code, 503)
+        err.exception.close()
+        BenchmarkMode(Path(self.tmp.name) / 'benchmark').enable(
+            drive='/dev/sr0', generic='/dev/sg0', camera='/dev/video0')
+        with self.assertRaises(urllib.error.HTTPError) as err:
+            urllib.request.urlopen(self.base + '/api/camera/live', timeout=5)
+        self.assertEqual(err.exception.code, 409)
+        err.exception.close()
+
     def test_real_audio_release_is_blocked_pending_tagging(self):
         with Store(Path(self.tmp.name) / 'uarm.db') as store:
             scan = Path(self.tmp.name) / 'scans' / 'audio-fixture'

@@ -9,6 +9,7 @@ import json
 import os
 import secrets
 import signal
+import socket
 import stat
 import threading
 import time
@@ -223,6 +224,42 @@ class Handler(BaseHTTPRequestHandler):
         if not self._authorized():
             return
         route = urlsplit(self.path)
+        if route.path == '/api/camera/live':
+            from .benchmark import BenchmarkMode
+            if (BenchmarkMode(self.server.config.path('benchmark_state_root')).enabled() or
+                    'physical' in self.server.active):
+                self._send({'error': 'camera preview paused during hardware work'}, 409)
+                return
+            path = self.server.state_root / 'camera-preview.sock'
+            started = False
+            try:
+                if path.is_symlink() or not path.is_socket():
+                    raise OSError('host preview unavailable')
+                with socket.socket(socket.AF_UNIX) as preview:
+                    preview.settimeout(6)
+                    preview.connect(str(path))
+                    preview.sendall(b'PREVIEW\n')
+                    if preview.recv(6) != b'READY\n':
+                        raise OSError('host preview busy')
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'multipart/x-mixed-replace; boundary=frame')
+                    self.send_header('Cache-Control', 'no-store')
+                    self.send_header('X-Content-Type-Options', 'nosniff')
+                    self.end_headers()
+                    started = True
+                    until = time.monotonic() + 22
+                    while time.monotonic() < until and 'physical' not in self.server.active:
+                        frame = preview.recv(65536)
+                        if not frame:
+                            break
+                        self.wfile.write(frame)
+            except (OSError, ValueError, BrokenPipeError):
+                if not started:
+                    try:
+                        self._send({'error': 'host preview unavailable'}, 503)
+                    except OSError:
+                        pass
+            return
         if route.path == '/':
             data = (Path(__file__).parent / 'static' / 'index.html').read_bytes()
             self.send_response(200)
@@ -389,7 +426,10 @@ class Handler(BaseHTTPRequestHandler):
                               monitor_status.get('state') in ('auto_continuing', 'completed_or_blocked') else None,
                          'benchmark_calibration': monitor_status.get('calibration', ''),
                          'benchmark_operator_action': monitor_status.get('operator_action', ''),
-                          'benchmark_preview_available': preview_recent,
+                    'benchmark_preview_available': preview_recent,
+                    'camera_stream_available': (not benchmark_on and
+                        not (self.server.state_root / 'camera-preview.sock').is_symlink() and
+                        (self.server.state_root / 'camera-preview.sock').is_socket()),
                           'benchmark_tray': tray_status,
                           'benchmark_tray_auto_configured': self.server.config.tray_auto,
                         'recent': rows, 'simulations_active': int('running' in self.server.active),
@@ -836,27 +876,31 @@ class Handler(BaseHTTPRequestHandler):
                     if row is None:
                         raise ValueError('cycle not found')
                     category = body.get('category', row['category'])
-                    name = str(destination(category, facts, source))
                     current = store.source(cycle, source)
                     if current is None or current['state'] != 'complete':
                         raise ValueError('source is not technically complete')
                     if row['state'] not in ('review', 'done'):
                         raise ValueError('cycle is not ready for review')
+                    from .benchmark import BenchmarkMode
+                    if BenchmarkMode(self.server.config.path('benchmark_state_root')).enabled() and self.path == '/api/release':
+                        raise ValueError('benchmark mode forbids publication')
+                    evidence = json.loads(row['evidence'])
+                    if evidence.get('execution_mode') == 'benchmark' and self.path == '/api/release':
+                        raise ValueError('benchmark media cannot be published')
+                    simulation = bool(evidence.get('simulated'))
+                    target_root = self.server.state_root / ('released-simulated' if simulation else 'released')
+                    name = (str(destination(category, facts, source)) if evidence.get('execution_mode') == 'benchmark'
+                            else str(release(store, cycle, source, target_root, category, facts,
+                                             simulation=simulation, dry_run=True, manual_correction=True)))
                     token = self.server.preview_token(cycle, source, category, facts,
-                                                      [current['path'], current['state'], current['evidence']])
+                                                       [current['path'], current['state'], current['evidence']])
                     if self.path == '/api/release':
-                        from .benchmark import BenchmarkMode
-                        if BenchmarkMode(self.server.config.path('benchmark_state_root')).enabled() or (
-                                not json.loads(row['evidence']).get('simulated') and
-                                row['evidence'] and json.loads(row['evidence']).get('execution_mode') == 'benchmark'):
-                            raise ValueError('benchmark media cannot be published')
                         if not isinstance(body.get('preview_token'), str) or not hmac.compare_digest(
-                                body['preview_token'], token):
+                                 body['preview_token'], token):
                             raise ValueError('preview current filename before deliberate release')
-                        simulation = bool(json.loads(row['evidence']).get('simulated'))
                         target = release(store, cycle, source,
-                                         self.server.state_root / ('released-simulated' if simulation else 'released'),
-                                         category, facts, simulation=simulation)
+                                         target_root, category, facts, simulation=simulation,
+                                         manual_correction=True)
                         store.record(cycle, 'manual_release_' + str(source),
                                       {'category': category, 'facts': facts, 'path': str(target)})
                         name = str(target)

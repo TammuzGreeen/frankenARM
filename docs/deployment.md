@@ -12,6 +12,24 @@ The legacy backup handoff at `/home/linus/.local/share/arm-uarm-migration/2026-1
 
 `sudo docker compose up -d --build web` starts only the software-only UARM UI at `http://192.168.9.119:18736`. State lives under `./state/`; no ARM media, databases, devices or Docker socket are mounted. Compose uses `network_mode: host` **only because Docker's bridge setup fails on this host**; the server binds only that host LAN address, not every interface. LAN requests require HTTP Basic authentication: username `uarm`, generated password in private ignored `state/.web-password`. Read it on the host with `cat state/.web-password`; never commit/share it. HTTP is not encrypted, so neither the password nor UI data is protected from interception on an untrusted network. Add TLS before use outside a trusted LAN. Build uses host networking to fetch Debian packages; this does not connect UARM to the old ARM network.
 
+Production review uses ordinary cycle history: select a technically complete detained source,
+correct the metadata (including movie/TV or music/audiobook classification within the same
+media type), preview the full filename, and explicitly release it into `state/released/`.
+The server rechecks the file hash, technical evidence, benchmark isolation and destination
+collision. Benchmark runs remain review-only and cannot be published from this form.
+
+Optional host-owned camera preview: **stop the benchmark supervisor, disable benchmark
+mode and verify no camera owner or physical capture before starting this host process**.
+Run `python3 -m uarm.live_camera --socket state/camera-preview.sock --camera /dev/videoN`
+on the host with the qualified camera node and the approved `--width`, `--height`,
+`--fps`, `--input-format`, `--rotation`, `--roi` values if different from defaults.
+Do not run it in the Web container. It starts FFmpeg only for an authenticated website
+viewer, at most one viewer for 20 seconds per connection, at 3 fps / 640 pixels;
+no footage is retained. The browser reconnects while visible. Stop this host process
+before benchmark monitoring or unrelated camera use. The Web UI pauses preview for
+physical jobs and when the page is hidden. A missing host socket means preview is
+unavailable, not permission to mount the camera into Web.
+
 The image contains Debian abcde 2.9.3, cdparanoia, cd-discid, FLAC, FFmpeg/ffprobe and eject; it does **not** contain MakeMKV or a MakeMKV license. Direct software adapters in `uarm/extract.py` reject device access by default. They are not connected to the running UI. The MakeMKV adapter expects an independently installed and licensed `makemkvcon` and isolated UARM settings, not a patched ARM image. The CDDA adapter reads a physical TOC via cd-discid and extracts per-track WAV via cdparanoia, encodes FLAC with `--verify`, probes and tests it; abcde is installed for future qualified workflows, not silently invoked. MakeMKV and audio outputs remain detained if process/probe fails; tested with mock tools only.
 
 Physical prerequisites before changing Compose: a dedicated MakeMKV key and actual tool output/stream-preservation checks, verified disc/drive matching, tested camera/tray integration (isolated adapters currently exist but are not connected to the service), verified model inference and reconciliation, restart-safe *real process* reconciliation, enough **separate UARM media space** (host had ~192 GB free at the latest inspection; recheck before use), and a user-provided test disc. No production-drive operation has been attempted. Do not enable hardware merely by adding `/dev/sr0` to this image.
