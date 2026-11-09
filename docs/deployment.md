@@ -28,7 +28,9 @@ viewer, at most one viewer for 20 seconds per connection, at 3 fps / 640 pixels;
 no footage is retained. The browser reconnects while visible. Stop this host process
 before benchmark monitoring or unrelated camera use. The Web UI pauses preview for
 physical jobs and when the page is hidden. A missing host socket means preview is
-unavailable, not permission to mount the camera into Web.
+unavailable, not permission to mount the camera into Web. If launched as a transient
+user systemd unit, restart it after a host reboot; this change does not install a
+persistent service or arm a production optical supervisor.
 
 The image contains Debian abcde 2.9.3, cdparanoia, cd-discid, FLAC, FFmpeg/ffprobe and eject; it does **not** contain MakeMKV or a MakeMKV license. Direct software adapters in `uarm/extract.py` reject device access by default. They are not connected to the running UI. The MakeMKV adapter expects an independently installed and licensed `makemkvcon` and isolated UARM settings, not a patched ARM image. The CDDA adapter reads a physical TOC via cd-discid and extracts per-track WAV via cdparanoia, encodes FLAC with `--verify`, probes and tests it; abcde is installed for future qualified workflows, not silently invoked. MakeMKV and audio outputs remain detained if process/probe fails; tested with mock tools only.
 
