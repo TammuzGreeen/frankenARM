@@ -6,6 +6,7 @@ saved. A single viewer owns the camera for at most 20 seconds per connection.
 import os
 import json
 import re
+import signal
 import socketserver
 import stat
 import subprocess
@@ -132,6 +133,8 @@ def main():
     with Preview(args.socket, args.camera, rotation=args.rotation, roi=args.roi,
                  width=args.width, height=args.height, fps=args.fps,
                  input_format=args.input_format) as server:
+        signal.signal(signal.SIGTERM, lambda _sig, _frame:
+                      threading.Thread(target=server.shutdown, daemon=True).start())
         server.serve_forever()
 
 
