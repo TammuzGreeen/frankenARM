@@ -79,7 +79,11 @@ class PreviewHandler(socketserver.BaseRequestHandler):
             while time.monotonic() < until and process.poll() is None:
                 # select prevents an unresponsive camera from pinning the handler.
                 import select
-                if not select.select([process.stdout], [], [], min(1, max(0, until-time.monotonic())))[0]:
+                readable = select.select([process.stdout, self.request], [], [],
+                                         min(1, max(0, until-time.monotonic())))[0]
+                if self.request in readable:
+                    break  # Viewer left; close FFmpeg before a physical photo.
+                if process.stdout not in readable:
                     continue
                 chunk = os.read(process.stdout.fileno(), 65536)
                 if not chunk:

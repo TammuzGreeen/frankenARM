@@ -4,13 +4,17 @@ let activeCycle = null, offset = 0, activeTab = 'dashboard', editing = false;
 let pendingSnapshot = null;
 let benchmarkEnabled = false, inventoryRun = null, inventoryEditing = false;
 let cameraSince = 0;
-function stopCamera() {
+let cameraPauseUntil = 0;
+function stopCamera(pauseMs = 0) {
   const live = $('benchmark-live-preview'); live.removeAttribute('src');
   cameraSince = 0;
+  if (pauseMs) cameraPauseUntil = Date.now() + pauseMs;
 }
 function cameraPreview(status) {
   const live = $('benchmark-live-preview');
-  if (document.hidden || status.physical_active) { stopCamera(); live.hidden = true; return; }
+  if (document.hidden || status.physical_active || Date.now() < cameraPauseUntil) {
+    stopCamera(); live.hidden = true; return;
+  }
   if (status.benchmark_enabled) {
     stopCamera(); live.hidden = !status.benchmark_preview_available;
     if (!live.hidden) live.src = `/api/benchmark/preview.jpg?t=${Date.now()}`;
@@ -370,13 +374,13 @@ $('simulate').addEventListener('click', async () => {
   catch (err) {notice(err.message,true);}
 });
 $('physical-start').addEventListener('click', async () => {
-  try {stopCamera(); await api('/api/physical/start', {method:'POST',headers:{'Content-Type':'application/json'},
+  try {stopCamera(30000); await api('/api/physical/start', {method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({category:$('physical-category').value, ...(pendingSnapshot ? {snapshot:pendingSnapshot} : {})})});
     pendingSnapshot = null; notice('Physical rip requested; outputs remain detained unless fully qualified.'); refresh();}
   catch (err) {notice(err.message,true);}
 });
 $('physical-photo').addEventListener('click', async () => {
-  try {stopCamera(); await new Promise(resolve => setTimeout(resolve, 400));
+  try {stopCamera(30000); await new Promise(resolve => setTimeout(resolve, 1200));
     const result = await api('/api/physical/photo', {method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
     pendingSnapshot = result.snapshot;
     $('photo-message').textContent = `Retained photo ${result.snapshot}; confirm it shows the intended disc before closing the tray.`;
