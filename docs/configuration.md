@@ -54,8 +54,17 @@ Keep `compose.yaml` device-free. Install the non-secret settings from
 models and Ollama address; neither that file nor MakeMKV settings belong in Git
 or the Web image. The host service checks the designated drive, shared camera,
 local models, MakeMKV and writable same-filesystem production storage before
-monitoring. A missing required dependency blocks service startup and reports a
-specific error in `state/benchmark/monitor-status.json`.
+monitoring. A missing required dependency prevents monitoring and reports a
+specific error in `state/benchmark/monitor-status.json` while the service retries.
+When the approved optical drive is disconnected the host service stays alive,
+reports **Waiting for optical drive**, and retries without manual activation.
+`UARM_DRIVE_SERIAL` pins the historically observed ASUS BW-16D1HT serial
+`KLUK3TA3337`; reconnecting under different `/dev/srN` and matching `/dev/sgN`
+names is supported only if the kernel/udev exposes the same `ID_SERIAL_SHORT`.
+The resolver then reruns the original host owner and paired-device preflight and
+starts a fresh empty-tray cycle. If the serial is unavailable or differs, it
+waits fail-closed for physical acceptance/identity inspection; a matching model
+alone is insufficient. No software test can verify reconnection or a physical rip.
 
 Production detention is `/srv/uarm/detained`; release is
 `/srv/uarm/released/{movies,tv,music,audiobooks}`. Only the host supervisor

@@ -335,6 +335,20 @@ class WebTests(unittest.TestCase):
         self.assertIn('verify the local Ollama URL and installed models',
                       status['production_blockers'])
 
+    def test_waiting_for_optical_drive_shows_live_waiting_state(self):
+        root = self.server.config.path('benchmark_state_root')
+        durable_json(root / 'monitor-status.json', {
+            'state': 'waiting_for_optical_drive', 'mode': 'production', 'at': time.time(),
+            'error': 'Waiting for optical drive',
+            'recovery': ['reconnect the approved optical drive']})
+        status = self.get('/api/status')
+        self.assertEqual(status['host_supervisor']['state'], 'waiting_for_optical_drive')
+        self.assertIn('Waiting for optical drive', status['production_blockers'])
+        self.assertNotIn('host hardware supervisor is not reporting a current heartbeat',
+                         status['production_blockers'])
+        with urllib.request.urlopen(self.base + '/app.js') as response:
+            self.assertIn(b'Waiting for optical drive', response.read())
+
     def test_dataset_screen_capture_retakes_and_save_never_calls_hardware(self):
         with urllib.request.urlopen(self.base) as response:
             html = response.read()

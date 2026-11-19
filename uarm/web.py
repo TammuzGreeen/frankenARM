@@ -456,7 +456,10 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 photo = None
             host = {'state': host_state, 'last_reported_at': monitor_status.get('at'),
-                     'drive': monitor_status.get('drive', approved.get('drive')),
+                     'drive': (None if host_state == 'waiting_for_optical_drive' else
+                               monitor_status.get('drive', approved.get('drive'))),
+                     'generic': (None if host_state == 'waiting_for_optical_drive' else
+                                 monitor_status.get('generic', approved.get('generic'))),
                      'camera': monitor_status.get('camera', approved.get('camera')),
                      'tray_observed': monitor_status.get('tray_observed'),
                      'publication_root': monitor_status.get('publication_root'),
@@ -477,8 +480,14 @@ class Handler(BaseHTTPRequestHandler):
                 if isinstance(monitor_status.get('recovery'), list):
                     blockers.extend(message[:180] for message in monitor_status['recovery'][:12]
                                     if isinstance(message, str))
+            if host_state == 'waiting_for_optical_drive':
+                blockers.append('Waiting for optical drive')
+                if isinstance(monitor_status.get('recovery'), list):
+                    blockers.extend(message[:180] for message in monitor_status['recovery'][:12]
+                                    if isinstance(message, str))
             if host_state not in ('monitoring', 'ready_for_disc', 'calibrating_empty_tray',
-                                  'disc_detected_settling', 'scanning_and_recognizing') or (
+                                  'disc_detected_settling', 'scanning_and_recognizing',
+                                  'waiting_for_optical_drive') or (
                     not isinstance(monitor_status.get('at'), (int, float)) or
                     time.time() - monitor_status['at'] > 30):
                 blockers.append('host hardware supervisor is not reporting a current heartbeat')
@@ -863,7 +872,10 @@ class Handler(BaseHTTPRequestHandler):
                     if body['enabled'] and not mode.enabled():
                         if status.get('engram_configured') is not True and not self.server.config.engram_enabled:
                             raise ValueError('benchmark requires configured eligible video Engram fallback')
-                        if self.server.config.hardware_enabled:
+                        if (status.get('drive') and status.get('generic') and status.get('camera')
+                                and time.time() - status.get('at', 0) < 30):
+                            devices = {key: status[key] for key in ('drive', 'generic', 'camera')}
+                        elif self.server.config.hardware_enabled:
                             devices = {key: getattr(self.server.config, key) for key in ('drive', 'generic', 'camera')}
                         elif mode.path.is_file() and not mode.path.is_symlink():
                             # Re-enable only the same, previously approved devices;

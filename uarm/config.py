@@ -38,6 +38,7 @@ FIELDS = {
     'UARM_BENCHMARK_SUPERVISED': ('bool', '1'),
     'UARM_TRAY_AUTO': ('bool', '1'),
     'UARM_DRIVE': ('device', ''),
+    'UARM_DRIVE_SERIAL': ('text', ''),
     'UARM_GENERIC': ('device', ''),
     'UARM_CAMERA': ('device', ''),
     'UARM_CAMERA_ROTATION': ('choice:0,180', '0'),

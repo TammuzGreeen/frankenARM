@@ -12,7 +12,8 @@ import uuid
 from pathlib import Path
 
 from .benchmark import BenchmarkMode, InsertionGate, durable_json, history, load_masterlists, reconcile_runs, run_benchmark
-from .config import load, preflight
+from .config import Config, load, preflight
+from .drive_identity import DriveIdentityError, resolve as resolve_drive
 from .engram import EngramClient
 from .extract import AudioCD
 from .camera import Baseline, difference, frame_quality
@@ -250,7 +251,7 @@ async def run_forever(mode, *, makemkv, makemkv_settings, ollama, models, engram
     def report_status(data):
         durable_json(status, {**data, 'at': time.time(),
             'mode': 'benchmark' if mode.enabled() else 'production',
-            'drive': drive, 'camera': camera,
+            'drive': drive, 'generic': generic, 'camera': camera,
             'engram_configured': engram is not None,
             'publication_root': str(config.path('library_dir')),
             'detention_root': str(config.path('detention_dir'))})
@@ -442,6 +443,13 @@ async def run_forever(mode, *, makemkv, makemkv_settings, ollama, models, engram
         while True:
             event = None
             try:
+                if config.drive_serial:
+                    resolved = resolve_drive(config.drive_serial)
+                    if resolved != (drive, generic):
+                        report_status({'state': 'waiting_for_optical_drive',
+                            'error': 'Waiting for optical drive',
+                            'operator_action': 'reconnect the approved drive; a fresh empty opening is required'})
+                        return  # Outer service loop requalifies paths and starts a fresh monitor.
                 diagnostic_file = state / 'diagnostic-mode.json'
                 if diagnostic_file.is_symlink():
                     raise ValueError('unsafe diagnostic mode marker')
@@ -527,6 +535,8 @@ async def run_forever(mode, *, makemkv, makemkv_settings, ollama, models, engram
                         # JPEG before the existing guarded drive transition.
                         checked_snapshot(state if mode.enabled() else production,
                                          monitor.gate.photo.name)
+                        if config.drive_serial and resolve_drive(config.drive_serial) != (drive, generic):
+                            raise ValueError('approved optical drive changed before tray closure')
                         qualify_drive(drive, generic)
                         action = LinuxTrayReader(drive).command('close')
                         durable_json(state / 'tray-last-action.json', {**action, 'at': time.time(),
@@ -540,6 +550,11 @@ async def run_forever(mode, *, makemkv, makemkv_settings, ollama, models, engram
                 elif event == 'disc_ready_timeout':
                     report_status({'state': 'blocked',
                         'error': 'tray closed but disc never became ready; inspect drive before a fresh empty opening'})
+            except DriveIdentityError as exc:
+                report_status({'state': 'waiting_for_optical_drive',
+                               'error': 'Waiting for optical drive',
+                               'recovery': [str(exc)]})
+                return
             except Exception as exc:
                 report_status({'state': 'blocked',
                                         'error': type(exc).__name__ + ': ' + str(exc)[:160]})
@@ -552,14 +567,21 @@ async def run_forever(mode, *, makemkv, makemkv_settings, ollama, models, engram
             await asyncio.sleep(poll_seconds)
 
 
-async def wait_for_readiness(mode, config, *, interval=30):
+async def wait_for_readiness(mode, config, *, interval=10):
     """Stay alive but fail closed until designated devices and local tools return."""
     while True:
-        checks = await asyncio.to_thread(preflight, config, check_hardware=True,
+        identity_error = None
+        try:
+            pair = await asyncio.to_thread(resolve_drive, config.drive_serial)
+        except DriveIdentityError as exc:
+            pair, identity_error = None, str(exc)
+        candidate = Config({**config.values, 'UARM_DRIVE': pair[0],
+                            'UARM_GENERIC': pair[1]}) if pair else config
+        checks = await asyncio.to_thread(preflight, candidate, check_hardware=True,
                                           check_models=True)
         missing = [item for item in checks if not item['ok'] and
                    not item['check'].startswith('Engram ')]
-        if not missing and config.makemkv_runtime == 'bookworm-container':
+        if pair and not missing and config.makemkv_runtime == 'bookworm-container':
             from .hardware import bookworm_linkage_command
             try:
                 linkage = await asyncio.to_thread(subprocess.run,
@@ -570,12 +592,16 @@ async def wait_for_readiness(mode, config, *, interval=30):
                 linked = False
             if not linked:
                 missing = [{'correction': 'check the configured isolated MakeMKV image and library linkage'}]
-        if not missing:
-            return
+        if pair and not missing:
+            return candidate
+        waiting = pair is None
         durable_json(mode.root / 'monitor-status.json', {
-            'state': 'blocked', 'at': time.time(), 'mode': 'production',
-            'error': 'startup dependency checks failed',
-            'recovery': [item['correction'] for item in missing]})
+            'state': 'waiting_for_optical_drive' if waiting else 'blocked',
+            'at': time.time(), 'mode': 'production',
+            'error': 'Waiting for optical drive' if waiting else 'startup dependency checks failed',
+            'recovery': ([identity_error] if identity_error else
+                         ['reconnect the approved optical drive']) if waiting else
+                        [item['correction'] for item in missing]})
         await asyncio.sleep(interval)
 
 
@@ -636,14 +662,15 @@ def main():
                                    max_wait=config.engram_timeout,
                                    poll_seconds=config.engram_poll_seconds)
         async def serve():
-            await wait_for_readiness(mode, config)
-            await run_forever(mode, makemkv=args.makemkv or config.makemkv_path,
-                makemkv_settings=args.makemkv_settings or config.makemkv_settings,
-                ollama=config.ollama_url,
-                models=(config.vision_model_1, config.vision_model_2),
-                engram=engram, samples=config.tray_samples,
-                poll_seconds=config.poll_seconds,
-                masterlist_dir=config.path('masterlist_dir'), config=config)
+            while True:
+                selected = await wait_for_readiness(mode, config)
+                await run_forever(mode, makemkv=args.makemkv or selected.makemkv_path,
+                    makemkv_settings=args.makemkv_settings or selected.makemkv_settings,
+                    ollama=selected.ollama_url,
+                    models=(selected.vision_model_1, selected.vision_model_2),
+                    engram=engram, samples=selected.tray_samples,
+                    poll_seconds=selected.poll_seconds,
+                    masterlist_dir=selected.path('masterlist_dir'), config=selected)
         asyncio.run(serve())
 
 
