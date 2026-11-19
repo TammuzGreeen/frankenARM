@@ -50,6 +50,16 @@ class Store:
                 raise KeyError(cycle)
             self.db.execute('UPDATE cycles SET state=? WHERE id=?', (state, cycle))
 
+    def technical_category(self, cycle, category):
+        """Refine video/audio identity only after physical extraction, never change extractor kind."""
+        with self.db:
+            row = self.db.execute('SELECT category,state FROM cycles WHERE id=?', (cycle,)).fetchone()
+            if row is None or row['state'] != 'extracting' or category not in (
+                    ('movie', 'tv') if row['category'] in ('movie', 'tv') else
+                    ('music', 'audiobook') if row['category'] in ('music', 'audiobook') else ()):
+                raise ValueError('unsafe category refinement')
+            self.db.execute('UPDATE cycles SET category=? WHERE id=?', (category, cycle))
+
     def record(self, cycle, key, value):
         with self.db:
             row = self.db.execute('SELECT evidence FROM cycles WHERE id=?', (cycle,)).fetchone()

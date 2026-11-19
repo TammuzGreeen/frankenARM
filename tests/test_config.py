@@ -31,6 +31,7 @@ class ConfigTests(unittest.TestCase):
         self.env.write_text('UARM_WEB_PORT=18739\nUARM_STATE=' + self.temp.name + '\n')
         config = load(self.env, environ={'UARM_WEB_PORT': '18740'})
         self.assertEqual(config.web_port, 18740)
+        self.assertEqual(config.mode, 'production')
         self.assertFalse(config.hardware_enabled)
         self.assertTrue(config.benchmark_supervised)
         self.assertTrue(config.tray_auto)
@@ -101,3 +102,25 @@ class ConfigTests(unittest.TestCase):
             self.assertFalse(next(x for x in checks if x['check'] == 'Engram staging permissions')['ok'])
             checks = preflight(c, check_models=True)
             self.assertTrue(next(x for x in checks if x['check'] == 'Engram staging permissions')['ok'])
+
+    def test_production_requires_explicit_separate_detention_and_publication(self):
+        root = Path(self.temp.name)
+        values = {'UARM_STATE':str(root), 'UARM_HARDWARE_ENABLED':'1',
+                  'UARM_DRIVE':'/dev/sr0','UARM_GENERIC':'/dev/sg0',
+                  'UARM_CAMERA':'/dev/video0','UARM_OLLAMA_URL':'http://127.0.0.1:11434',
+                  'UARM_VISION_MODEL_1':'fixture-one','UARM_VISION_MODEL_2':'fixture-two'}
+        with self.assertRaisesRegex(ConfigurationError,'explicit detention and publication'):
+            load(self.env, environ=values)
+        with self.assertRaisesRegex(ConfigurationError,'unsafe library_dir'):
+            load(self.env, environ={**values,'UARM_DETENTION_DIR':'/srv/uarm/detained',
+                                    'UARM_LIBRARY_DIR':'relative/path'})
+        (root / 'redirect').symlink_to(root, target_is_directory=True)
+        with self.assertRaisesRegex(ConfigurationError,'unsafe library_dir'):
+            load(self.env, environ={**values,'UARM_DETENTION_DIR':'/srv/uarm/detained',
+                                    'UARM_LIBRARY_DIR':str(root / 'redirect' / 'released')})
+        with self.assertRaisesRegex(ConfigurationError,'must be separate'):
+            load(self.env, environ={**values,'UARM_DETENTION_DIR':'/srv/uarm/detained',
+                                    'UARM_LIBRARY_DIR':'/srv/uarm/detained/released'})
+        config = load(self.env, environ={**values,'UARM_DETENTION_DIR':'/srv/uarm/detained',
+                                         'UARM_LIBRARY_DIR':'/srv/uarm/released'})
+        self.assertEqual(config.path('library_dir'),Path('/srv/uarm/released'))

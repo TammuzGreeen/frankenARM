@@ -80,7 +80,8 @@ async function refresh() {
     $('benchmark-toggle').disabled = ['recognizing', 'awaiting_operator', 'auto_continuing',
       'disc_detected_settling', 'disc_photo_captured', 'tray_closing'].includes(status.benchmark_monitor);
     $('web-hardware').textContent = 'isolated; no directly mounted drive or camera';
-    $('supervisor').textContent = `${status.host_supervisor.state} (last report: ${status.host_supervisor.last_reported_at ? new Date(status.host_supervisor.last_reported_at * 1000).toLocaleString() : 'unknown'})`;
+    $('supervisor').textContent = `${status.host_supervisor.state} (last report: ${status.host_supervisor.last_reported_at ? new Date(status.host_supervisor.last_reported_at * 1000).toLocaleString() : 'unknown'})` +
+      (status.production_blockers?.length ? ` · Production blocked: ${status.production_blockers.join('; ')}` : '');
     $('physical-benchmark').textContent = status.benchmark_enabled ? status.host_supervisor.state.replaceAll('_', ' ') : 'disabled';
     $('benchmark-count').textContent = status.benchmark_runs;
     $('benchmark-monitor').textContent = status.benchmark_monitor;
@@ -305,7 +306,13 @@ async function history(append = false) {
     $('more').disabled = data.items.length < 20;
   } catch (err) {notice(err.message, true);}
 }
-for (const button of document.querySelectorAll('[data-tab]')) button.addEventListener('click', () => {
+for (const button of document.querySelectorAll('[data-tab]')) button.addEventListener('click', async () => {
+  if ((button.dataset.tab === 'dataset') !== (activeTab === 'dataset')) {
+    try {await api('/api/diagnostic/mode', {method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({enabled: button.dataset.tab === 'dataset'})});}
+    catch (error) {notice(error.message, true); return;}
+  }
   activeTab = button.dataset.tab;
   for (const id of ['dashboard','history','dataset','settings']) $(id).hidden = id !== activeTab;
   if (activeTab === 'history') {offset = 0; history();}

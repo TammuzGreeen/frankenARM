@@ -13,9 +13,10 @@ from .selection import select
 
 async def run_real(store, state_root, category, inventory, extractor, recognize,
                     *, drive, disc_index=0, scan_reference=None,
-                    snapshot_reference=None, publish_root=None, explicit_assignments=None,
+                     snapshot_reference=None, publish_root=None, explicit_assignments=None,
                      photo_disc_confirmed=False, on_disc_reads_finished=None,
-                      benchmark_selection=False, auto_association=False):
+                       benchmark_selection=False, auto_association=False, detention_root=None,
+                       category_future=None):
     """Overlap recognition and extraction, but never auto-release real output.
 
     ``extractor`` is a previously qualified MakeMKV or AudioCD instance.
@@ -31,6 +32,9 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
     if publish_root is not None:
         raise ValueError('publication must pass through the production policy after detention')
     root = Path(state_root).resolve()
+    detention = Path(detention_root).resolve() if detention_root is not None else root / 'detention'
+    if detention_root is not None and (Path(detention_root).is_symlink() or not detention.is_dir()):
+        raise ValueError('production detention root unavailable or unsafe')
     if snapshot_reference:
         snapshot = Path(snapshot_reference)
         if (snapshot.is_symlink() or snapshot.parent.resolve() != root / 'snapshots' or
@@ -53,8 +57,9 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
                                            'scan_reference': scan_reference,
                                             'snapshot_reference': snapshot_reference,
                                             'photo_disc_confirmed': photo_disc_confirmed is True and bool(snapshot_reference),
-                                            'photo_scan_associated': auto_association is True and bool(snapshot_reference)
-                                               and bool(scan_reference)})
+                                             'photo_scan_associated': auto_association is True and bool(snapshot_reference)
+                                                and bool(scan_reference),
+                                             'detention_root': str(detention)})
     source_plan = {'selected': list(chosen),
                    'deferred': list(plan.deferred) if plan else [],
                    'skipped': list(plan.skipped) if plan else [],
@@ -70,7 +75,7 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
     async def write(title):
         source = title.source_id
         began = time.monotonic()
-        folder = root / 'detention' / cycle / f'source-{source}'
+        folder = detention / cycle / f'source-{source}'
         extension = '.mkv' if category in ('movie', 'tv') else '.flac'
         path = folder / f'DETAINED_{cycle}_source{source}{extension}'
         store.reserve(cycle, source, path)
@@ -134,6 +139,12 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
             except (OSError, ValueError, RuntimeError) as exc:
                 store.record(cycle, 'tray_open_error', type(exc).__name__ + ': ' + str(exc)[:160])
         await vision_task
+        if category_future is not None:
+            try:
+                refined = await category_future()
+                store.technical_category(cycle, refined)
+            except Exception as exc:
+                store.record(cycle, 'category_refinement_error', type(exc).__name__)
     except BaseException:
         vision_task.cancel()
         await asyncio.gather(vision_task, return_exceptions=True)

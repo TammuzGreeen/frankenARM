@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 from uarm.modes import assess_cycle
+from uarm.policy import evaluate
 from uarm.store import Store
 
 STATE = Path(__file__).resolve().parents[1] / 'state'
@@ -44,6 +45,41 @@ class ModeTests(unittest.TestCase):
         self.store.state(cycle, 'review')
         return cycle, path
 
+    def test_audio_direct_policy_requires_two_models_toc_and_complete_source_facts(self):
+        observations = [{'model': model, 'fields': {
+            'category': 'music', 'artist': 'Fixture Artist', 'album': 'Fixture Album'}}
+            for model in ('one', 'two')]
+        cycle = self.store.create('/dev/fixture', 'music', {
+            'simulated': False, 'scan_reference': str(self.scan),
+            'snapshot_reference': str(self.photo), 'photo_scan_associated': True,
+            'execution_mode': 'production', 'recognition': observations,
+            'audio_metadata': {'facts': {'category': 'music', 'artist': 'Fixture Artist',
+                'album': 'Fixture Album', 'tracks': [1]}, 'conflicts': {},
+                'physical_track_numbers': [1]}})
+        path = self.root / 'detention' / cycle / 'source-1' / f'DETAINED_{cycle}_source1.flac'
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b'synthetic FLAC fixture, dry-run only')
+        self.store.reserve(cycle, 1, path)
+        self.store.source_state(cycle, 1, 'complete', {'verified': True,
+            'process_exit': 0, 'bytes': path.stat().st_size, 'duration': 180,
+            'sha256': hashlib.sha256(path.read_bytes()).hexdigest(),
+            'streams': [{'codec_type': 'audio'}]})
+        self.store.state(cycle, 'review')
+        outcome = evaluate(self.store, cycle, 1, observations, snapshot=str(self.photo),
+                           publish_root=self.root / 'released')
+        self.assertEqual(outcome['classification'], 'DIRECT_PUBLISH_VISION')
+        self.assertIn('/music/Fixture Artist/Fixture Album/', outcome['target'])
+        self.assertFalse((self.root / 'released').exists())
+        missing = evaluate(self.store, cycle, 1, [observations[0], {'error': 'timeout'}],
+                           snapshot=str(self.photo), publish_root=self.root / 'released')
+        self.assertEqual(missing['classification'], 'REMAIN_DETAINED')
+        self.store.record(cycle, 'audio_metadata', {'facts': {'category': 'music',
+            'artist': 'Fixture Artist', 'album': 'Fixture Album'},
+            'physical_track_numbers': [1], 'conflicts': {'album': ['A', 'B']}})
+        self.assertEqual(evaluate(self.store, cycle, 1, observations,
+            snapshot=str(self.photo), publish_root=self.root / 'released')
+            ['classification'], 'REMAIN_DETAINED')
+
     def vision(self, model, title=None, **kw):
         return {'model': model, 'fields': {'category': 'movie', **({'title': title} if title else {}), **kw}}
 
@@ -80,7 +116,7 @@ class ModeTests(unittest.TestCase):
         self.assertTrue(path.exists())
         self.assertFalse((self.root / 'released').exists())
 
-    def test_auto_photo_scan_association_is_hypothetical_benchmark_only(self):
+    def test_auto_photo_scan_association_is_hypothetical_in_benchmark_and_real_in_production(self):
         cycle, path = self.make_cycle([self.vision('one', 'Film'),
                                        self.vision('two', 'Film')], confirmed=False)
         self.store.record(cycle, 'photo_scan_associated', True)
@@ -91,7 +127,8 @@ class ModeTests(unittest.TestCase):
         cycle2, _ = self.make_cycle([self.vision('one', 'Film'),
                                      self.vision('two', 'Film')], confirmed=False)
         self.store.record(cycle2, 'photo_scan_associated', True)
-        self.assertEqual(self.assess(cycle2, mode='production')['classification'], 'REMAIN_DETAINED')
+        self.assertEqual(self.assess(cycle2, mode='production')['classification'], 'DIRECT_PUBLISH_VISION')
+        self.assertTrue((self.root / 'released' / 'movies' / 'Film' / 'Film.mkv').is_file())
 
     def test_one_failed_vision_model_can_be_qualified_only_by_independent_engram(self):
         obs = [self.vision('one', 'Film'), {'model': 'two', 'error': 'unavailable'}]

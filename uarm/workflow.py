@@ -90,7 +90,10 @@ def release(store, cycle, source, root, category, facts, *, simulation=False, dr
             raise ValueError('physical scan evidence unavailable')
     original = Path(row['path'])
     root = Path(root).resolve()
-    expected_parent = store.path.parent.resolve() / 'detention' / cycle / f'source-{source}'
+    detention = Path(cycle_evidence.get('detention_root', store.path.parent.resolve() / 'detention'))
+    if not detention.is_absolute() or detention.is_symlink() or not detention.is_dir():
+        raise ValueError('unsafe detention root')
+    expected_parent = detention / cycle / f'source-{source}'
     if original.parent != expected_parent or original.parent.resolve() != expected_parent:
         raise ValueError('source is outside its detained cycle')
     if (not original.is_file() or original.is_symlink() or

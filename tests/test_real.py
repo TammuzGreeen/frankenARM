@@ -8,6 +8,7 @@ from uarm.real import run_real
 from uarm.scan import Title
 from uarm.store import Store
 from uarm.tray import TrayTransitionError
+from uarm.workflow import release
 
 
 STATE = Path(__file__).resolve().parents[1] / 'state'
@@ -105,6 +106,71 @@ class RealCoordinatorTests(unittest.TestCase):
             [Title(2, 7200)], FakeRealExtractor(), recognize, drive='/dev/sr0',
             on_disc_reads_finished=eject))
         self.assertEqual(events, ['optical_reads_finished', 'vision_done'])
+
+    def test_production_external_detention_and_category_refinement_overlap_optical_read(self):
+        detention = self.root / 'external-detained'
+        detention.mkdir()
+        events = []
+        class Extractor(FakeRealExtractor):
+            async def extract(self, *args, **kwargs):
+                events.append('extract_started')
+                return await super().extract(*args, **kwargs)
+        async def vision(_):
+            await asyncio.sleep(.03)
+            events.append('vision_finished')
+            return [{'fields': {'category': 'tv'}}]
+        async def category():
+            await asyncio.sleep(.04)
+            return 'tv'
+        async def eject(_):
+            events.append('disc_reads_finished')
+        cycle, _ = asyncio.run(run_real(self.store, self.root, 'movie',
+            [Title(2, 7200)], Extractor(), vision, drive='/dev/sr0',
+            detention_root=detention, category_future=category,
+            on_disc_reads_finished=eject))
+        source = self.store.source(cycle, 2)
+        self.assertEqual(Path(source['path']).parent, detention / cycle / 'source-2')
+        self.assertEqual(self.store.cycle(cycle)['category'], 'tv')
+        self.assertEqual(events, ['extract_started', 'disc_reads_finished', 'vision_finished'])
+        self.assertEqual(json.loads(self.store.cycle(cycle)['evidence'])['detention_root'],
+                         str(detention))
+
+    def test_external_detention_symlink_is_rejected_before_cycle_creation(self):
+        alias = self.root / 'redirect'
+        alias.symlink_to(self.root, target_is_directory=True)
+        async def vision(_):
+            return []
+        with self.assertRaisesRegex(ValueError, 'unsafe'):
+            asyncio.run(run_real(self.store, self.root, 'movie',
+                [Title(2, 7200)], FakeRealExtractor(), vision,
+                drive='/dev/sr0', detention_root=alias))
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM cycles').fetchone()[0], 0)
+
+    def test_verified_external_detention_exclusively_publishes_to_external_library(self):
+        detention, library = self.root / 'external-detained', self.root / 'external-released'
+        detention.mkdir()
+        library.mkdir()
+        scan = self.root / 'scans' / 'fixture'
+        scan.mkdir(parents=True)
+        (scan / 'scan.txt').write_text('synthetic scan fixture')
+        async def vision(_):
+            return []
+        cycle, _ = asyncio.run(run_real(self.store, self.root, 'movie',
+            [Title(2, 7200)], FakeRealExtractor(), vision, drive='/dev/sr0',
+            detention_root=detention, scan_reference=str(scan)))
+        original = Path(self.store.source(cycle, 2)['path'])
+        facts = {'title': 'Fixture Film', 'source_id': 2}
+        target = release(self.store, cycle, 2, library, 'movie', facts)
+        self.assertEqual(target, library / 'movies' / 'Fixture Film' / 'Fixture Film.mkv')
+        self.assertTrue(target.is_file())
+        self.assertFalse(original.exists())
+        self.assertEqual(self.store.source(cycle, 2)['state'], 'released')
+        another, _ = asyncio.run(run_real(self.store, self.root, 'movie',
+            [Title(2, 7200)], FakeRealExtractor(), vision, drive='/dev/sr0',
+            detention_root=detention, scan_reference=str(scan)))
+        with self.assertRaises(FileExistsError):
+            release(self.store, another, 2, library, 'movie', facts)
+        self.assertTrue(Path(self.store.source(another, 2)['path']).is_file())
 
     def test_tray_hook_failure_does_not_mark_an_unsafe_eject(self):
         async def fail(_):

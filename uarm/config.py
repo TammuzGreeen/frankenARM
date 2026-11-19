@@ -22,7 +22,7 @@ class ConfigurationError(ValueError):
 # (type, safe default). Blank means an optional value until the feature is on.
 FIELDS = {
     'UARM_ENV_FILE': ('path', '.env'),
-    'UARM_MODE': ('choice:simulation,production,benchmark', 'simulation'),
+    'UARM_MODE': ('choice:simulation,production,benchmark', 'production'),
     'UARM_STATE': ('path', './state'),
     'UARM_BENCHMARK_STATE_ROOT': ('path', ''),
     'UARM_WEB_HOST': ('text', '127.0.0.1'),
@@ -198,10 +198,28 @@ class Config:
             raise ConfigurationError('Engram authentication interface not verified; auth file unsupported')
         if v['UARM_RETRY_LIMIT']:
             raise ConfigurationError('retries disabled until single-attempt custody can be verified')
-        for name in ('detention_dir', 'library_dir', 'temp_dir', 'benchmark_media_dir',
-                     'benchmark_report_dir', 'audio_temp'):
+        for name in ('temp_dir', 'benchmark_media_dir',
+                      'benchmark_report_dir', 'audio_temp'):
             if self.path(name):
                 raise ConfigurationError('separate ' + name + ' not supported; configure UARM_STATE instead')
+        for name in ('detention_dir', 'library_dir'):
+            path = self.path(name)
+            raw_path = Path(v['UARM_' + name.upper()]) if path else None
+            if path and (not raw_path.is_absolute() or
+                         any(parent.is_symlink() for parent in (raw_path, *raw_path.parents)) or
+                         path == root or path == benchmark or
+                         path.is_relative_to(benchmark)):
+                raise ConfigurationError('unsafe ' + name + ' path')
+        detention, library = self.path('detention_dir'), self.path('library_dir')
+        if detention and library and (detention == library or
+                detention.is_relative_to(library) or library.is_relative_to(detention)):
+            raise ConfigurationError('detention and publication roots must be separate')
+        if v['UARM_MODE'] == 'production' and v['UARM_HARDWARE_ENABLED'] and (
+                not detention or not library):
+            raise ConfigurationError('production requires explicit detention and publication roots')
+        if detention and library and detention.is_dir() and library.is_dir():
+            if detention.stat().st_dev != library.stat().st_dev:
+                raise ConfigurationError('publication requires detention and library on one filesystem')
         if self.path('makemkv_home') and not self.path('makemkv_home').is_relative_to(benchmark / 'private'):
             raise ConfigurationError('MakeMKV HOME must remain under isolated benchmark/private')
         if v['UARM_MODE'] == 'benchmark' and self.path('makemkv_settings') and (
@@ -295,17 +313,32 @@ def preflight(config, *, check_hardware=False, check_models=False):
             from .hardware import qualify_drive, owner_free
             qualify_drive(config.drive, config.generic)
             item('optical identity and exclusive ownership', True, '')
-            owner_free((config.camera,))
-            item('camera exclusive ownership', True, '')
+            socket = root / 'camera-preview.sock'
+            if socket.is_symlink() or not socket.is_socket():
+                owner_free((config.camera,))
+                item('camera exclusive ownership', True, '')
+            else:
+                item('shared host camera socket', True, '')
         except (OSError, ValueError, RuntimeError):
             item('device ownership and identity', False,
                  'verify matching /dev nodes, host PID namespace, sudo -n fuser and no other owner')
         item('MakeMKV executable', bool(config.path('makemkv_path') and
              config.path('makemkv_path').is_file()), 'configure a private, installed MakeMKV executable')
         item('dedicated MakeMKV settings', bool(config.path('makemkv_settings') and
-             config.path('makemkv_settings').is_file() and
-             not config.path('makemkv_settings').stat().st_mode & 0o077),
-             'initialize a runner-owned private settings file (0600)')
+              config.path('makemkv_settings').is_file() and
+              not config.path('makemkv_settings').stat().st_mode & 0o077),
+              'initialize a runner-owned private settings file (0600)')
+        for name, label in (('detention_dir', 'production detention'),
+                            ('library_dir', 'production publication')):
+            directory = config.path(name)
+            item(label, bool(directory and directory.is_dir() and not directory.is_symlink() and
+                             os.access(directory, os.W_OK | os.X_OK)),
+                 'configure an existing runner-writable private production media directory')
+        detention, library = config.path('detention_dir'), config.path('library_dir')
+        item('same-filesystem exclusive publication',
+             bool(detention and library and detention.is_dir() and library.is_dir() and
+                  detention.stat().st_dev == library.stat().st_dev),
+             'place detention and publication on the same filesystem for exclusive hardlink release')
     if check_models:
         url = config.ollama_url
         try:

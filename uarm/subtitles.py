@@ -13,6 +13,8 @@ IMAGE_CODECS = frozenset(('hdmv_pgs_subtitle', 'dvd_subtitle', 'dvb_subtitle', '
 async def analyze_subtitles(store, cycle, root, *, ffmpeg='ffmpeg', max_bytes=1024 * 1024):
     """Convert recognized text streams to run-scoped SRT; retain metadata for all."""
     root = Path(root).resolve()
+    scope = json.loads(store.cycle(cycle)['evidence'])
+    detention = Path(scope.get('detention_root', root / 'detention'))
     records = []
     for source in store.sources(cycle):
         if source['state'] != 'complete':
@@ -20,7 +22,7 @@ async def analyze_subtitles(store, cycle, root, *, ffmpeg='ffmpeg', max_bytes=10
         media = Path(source['path'])
         evidence = json.loads(source['evidence'])
         if (media.suffix.lower() != '.mkv' or media.is_symlink() or
-                media.parent.resolve() != root / 'detention' / cycle / f'source-{source["source_id"]}' or
+                detention.is_symlink() or media.parent.resolve() != detention / cycle / f'source-{source["source_id"]}' or
                 evidence.get('verified') is not True):
             continue
         for stream in evidence.get('streams', []):

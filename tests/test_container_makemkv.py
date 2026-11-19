@@ -63,3 +63,35 @@ class ContainerMakeMKVTests(unittest.TestCase):
                 maker.stop_owned_container(root)
                 self.assertEqual(run.call_count, 2)
                 self.assertEqual(run.call_args[0][0][3], 'stop')
+
+    def test_production_container_maps_only_state_and_detention_never_library(self):
+        with tempfile.TemporaryDirectory(dir=STATE) as temp:
+            base = Path(temp)
+            state, detention, release = (base / name for name in ('state', 'detained', 'released'))
+            scan = state / 'scans' / ('a' * 32)
+            folder = detention / ('b' * 32) / 'source-4'
+            for directory in (scan, folder, release):
+                directory.mkdir(parents=True)
+            binary = state / 'tools' / 'bin' / 'makemkvcon'
+            binary.parent.mkdir(parents=True)
+            binary.touch()
+            drive = base / 'fake-drive'
+            drive.touch()
+            home = state / 'benchmark' / 'private' / 'makemkv-home'
+            home.mkdir(parents=True)
+            maker = MakeMKV(str(binary), enabled=True, container={
+                'production_root': str(state), 'detention_root': str(detention),
+                'install': str(binary.parent.parent), 'drive': str(drive),
+                'generic': str(base / 'fake-generic'), 'image': 'fixture',
+                'run_id': 'c' * 32})
+            command, _ = maker.command([str(binary), 'mkv', str(folder)], folder, home)
+            self.assertIn('type=bind,src=' + str(detention) + ',dst=/detention', command)
+            self.assertEqual(command[-1], '/detention/' + 'b' * 32 + '/source-4')
+            self.assertNotIn(str(release), ' '.join(command))
+            self.assertNotIn('/released', ' '.join(command))
+            with self.assertRaises(ExtractionError):
+                maker.command([str(binary), str(release)], folder, home)
+            with self.assertRaises(ExtractionError):
+                maker.command([str(binary)], release, home)
+            scan_command, _ = maker.command([str(binary), 'info'], scan, home)
+            self.assertIn('/production/', ' '.join(scan_command))

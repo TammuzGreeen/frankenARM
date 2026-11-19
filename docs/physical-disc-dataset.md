@@ -5,7 +5,8 @@ mode, physical ripping, masterlist uploads and the production review form. It us
 the existing host-owned camera service; the Web container has no camera device.
 Neither a scan nor inference nor a media file is created by this feature.
 
-1. Leave rip benchmark mode off and the rip supervisor stopped. Use the webcam
+1. Leave rip benchmark mode off and select the dataset tab: this temporarily
+   suspends the running production supervisor. Use the webcam
    preview at the top of the page to position **one physical disc**, not its cover
    or booklet. Select **Physical-disc dataset capture → New / next disc**.
  2. Select **Capture full-frame snapshot**. The host-owned FFmpeg stream stays
@@ -48,21 +49,24 @@ Neither a scan nor inference nor a media file is created by this feature.
 The V3 runner's `--no-v1-regression` option allows a future independent
 webcam-only run with an explicit `--import-dir` pointing to this directory
 and a **separate** explicit `--output`. Its default behavior still includes
-V1 regression. **Do not execute either benchmark until separately reviewed and
- approved.** Benchmark mode stays disabled; these camera-only changes do not
- authorize scans, ripping, tray actions or inference.
+ V1 regression. This is a separate **model-comparison experiment**, not the
+ Web checkbox's optical-disc benchmark mode. Do not launch model comparisons
+ as part of routine production or diagnostic photography. The original
+ camera-only authorization restriction is superseded by the standing production
+ authorization in `docs/requirements.md`.
 
 The camera-only host installs `requirements-camera.txt` into the ignored
 `state/.camera-deps/` (for example, `python3 -m pip install --target
 state/.camera-deps -r requirements-camera.txt`). The user unit at
 `deploy/uarm-camera-preview.service` holds one native FFmpeg stream. The
-Web container has **no** camera device; its preview and manual captures use
-the private Unix socket. When the explicitly armed benchmark supervisor is
-running, only its read-only camera-sample request is accepted by this socket.
+ Web container has **no** camera device; its preview and manual captures use
+ the private Unix socket. The host supervisor samples this shared camera for
+ production and optional benchmark cycles.
 The supervisor continues to control its own separate tray/drive policy; this
-service never operates the tray. A camera disconnect clears the latest frame
-and triggers a bounded retry. Operator review remains necessary: a sharp
-empty scene is not proof that the disc itself is present.
+ service never operates the tray. A camera disconnect clears the latest frame
+ and triggers a bounded retry. Fresh empty-tray calibration and qualified
+ disc detection must precede automatic closure; sharpness alone is not proof
+ that a disc is present.
 
 The host preview service loads the optional calibrated setting file at
 `state/benchmark-v3-webcam/camera-calibration/optimal.json` on startup. It

@@ -1,5 +1,13 @@
 # Supervised hardware test and persistent benchmark procedure
 
+> **Historical development procedure, superseded for routine operation.**
+> This document records the earlier operator-continued benchmark milestone.
+> Production now uses the autonomous host supervisor described in
+> `docs/requirements.md` and `docs/configuration.md`. Its `continue`, first-run
+> approval and benchmark-only startup instructions below are not requirements
+> for a fresh production disc cycle. The device-ownership, empty-tray
+> qualification, source custody and physical-test cautions remain applicable.
+
 ## Operator confirmation and current qualification (2026-11-01)
 
 The operator physically confirmed READY FOR DISC, insertion of a real disc,

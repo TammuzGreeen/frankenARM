@@ -24,7 +24,11 @@ class HardwareTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(dir=STATE)
         self.root = Path(self.tmp.name)
-        self.config = load(self.root / '.synthetic-env', environ={'UARM_STATE': str(self.root)})
+        (self.root / 'detention').mkdir()
+        (self.root / 'released').mkdir()
+        self.config = load(self.root / '.synthetic-env', environ={
+            'UARM_STATE': str(self.root), 'UARM_DETENTION_DIR': str(self.root / 'detention'),
+            'UARM_LIBRARY_DIR': str(self.root / 'released'), 'UARM_TRAY_AUTO': '0'})
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -251,7 +255,7 @@ class HardwareTests(unittest.TestCase):
                 config=self.config))
             self.assertEqual(called, [('http://127.0.0.1:11434', ('one', 'two'), [photo])])
             self.assertEqual(store.source(cycle, 2)['state'], 'complete')
-            self.assertFalse((self.root / 'released').exists())
+            self.assertEqual(list((self.root / 'released').iterdir()), [])
 
     def test_audio_scan_to_detention_uses_seconds_and_serial_tracks(self):
         class FakeCD:

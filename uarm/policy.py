@@ -136,7 +136,8 @@ def evaluate(store, cycle, source, observations, *, masterlist=None, engram=None
     category = row['category']
     scope = json.loads(row['evidence'])
     photo_bound = scope.get('photo_disc_confirmed') is True or (
-        scope.get('photo_scan_associated') is True and scope.get('execution_mode') == 'benchmark')
+        scope.get('photo_scan_associated') is True and
+        scope.get('execution_mode') in ('benchmark', 'production'))
     originals = observations if isinstance(observations, list) else []
     a, b = (originals + [None, None])[:2]
     conflict = disagreement(category, (a, b))
@@ -157,7 +158,42 @@ def evaluate(store, cycle, source, observations, *, masterlist=None, engram=None
             'supports_model_2' if eng_id and eng_id == votes[1] else
             'disagrees' if eng_id and any(votes) else 'adds_information' if eng_id else 'no_resolved_identity')
     if category not in ('movie', 'tv'):
-        report['blockers'].append('audio metadata requires source-specific operator review before verified tagging/release')
+        audio = scope.get('audio_metadata', {})
+        facts = audio.get('facts', {}) if isinstance(audio, dict) else {}
+        conflicts = audio.get('conflicts', {}) if isinstance(audio, dict) else {}
+        required = ('artist', 'album') if category == 'music' else ('book', 'author', 'disc')
+        votes = [claim(o) for o in (a, b)]
+        agreement = (len(originals) == 2 and all(isinstance(v, dict) and
+            v.get('category') == category and
+            all(v.get(field) == facts.get(field) and v.get(field) not in (None, '')
+                for field in required) for v in votes))
+        if (not photo_bound or not agreement or conflicts or
+                facts.get('category') != category or
+                source not in audio.get('physical_track_numbers', []) or
+                not scope.get('scan_reference')):
+            report['blockers'].append('audio identity, physical TOC or independent model agreement unresolved')
+            return report
+        release_facts = {field: facts[field] for field in required}
+        release_facts.update(source_id=source, track=source,
+                             track_total=len(audio['physical_track_numbers']))
+        if category == 'audiobook':
+            if type(facts.get('disc')) is not int or facts['disc'] < 1:
+                report['blockers'].append('audiobook disc/part number unresolved')
+                return report
+            release_facts['part'] = facts['disc']
+        else:
+            titles = facts.get('track_titles', {})
+            if isinstance(titles, dict) and isinstance(titles.get(str(source)), str):
+                release_facts['track_title'] = titles[str(source)]
+        try:
+            if not publish_root:
+                raise ValueError('publication destination not configured')
+            target = release(store, cycle, source, publish_root, category, release_facts, dry_run=True)
+        except (ValueError, OSError, KeyError, TypeError) as exc:
+            report['blockers'].append(f'{type(exc).__name__}: {exc}')
+            return report
+        report.update(classification=LABELS[0], rule='RULE_1', blockers=[],
+                      target=str(target), facts=release_facts)
         return report
     selected = scope.get('source_plan', {}).get('selected', [])
     candidates = []

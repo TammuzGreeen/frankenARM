@@ -265,18 +265,26 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
         raise QualificationError('active benchmark requires an isolated run directory')
     if confirm_photo_disc and not snapshot:
         raise QualificationError('photo confirmation requires a retained disc photograph')
-    if auto_association and (mode != 'benchmark' or not snapshot):
-        raise QualificationError('automatic association requires the supervised benchmark photo cycle')
-    if category_future is not None and mode != 'benchmark':
-        raise QualificationError('deferred technical category is benchmark-only')
+    if auto_association and not snapshot:
+        raise QualificationError('automatic association requires this cycle’s retained photograph')
     state_root = Path(state_root).resolve()
     scan_started = time.monotonic()
-    with DriveLease(state_root):
+    with DriveLease(config.path('state') if mode == 'benchmark' else state_root):
         # Never reconcile a different in-flight process: the lease is held
         # before changing its database state.
         store.reconcile(str(drive))
         require_space(state_root, minimum_bytes=config.min_free_gb * 1024**3 if category in ('movie', 'tv')
                       else 2 * 1024**3)
+        if mode == 'production':
+            detention, library = config.path('detention_dir'), config.path('library_dir')
+            if not detention or not library or not detention.is_dir() or not library.is_dir():
+                raise QualificationError('production detention and publication roots must exist')
+            if (detention.is_symlink() or library.is_symlink() or
+                    detention.stat().st_dev != library.stat().st_dev or
+                    not os.access(detention, os.W_OK) or not os.access(library, os.W_OK)):
+                raise QualificationError('unsafe or incompatible production storage')
+            require_space(detention, minimum_bytes=config.min_free_gb * 1024**3
+                          if category in ('movie', 'tv') else 2 * 1024**3)
         tools = (('ffprobe', 'fuser', 'sudo', 'ldd') if category in ('movie', 'tv') else
                   ('ffprobe', 'flac', 'metaflac', 'cd-discid', 'cdparanoia', 'fuser', 'sudo'))
         missing = [tool for tool in tools if not shutil.which(tool)]
@@ -290,8 +298,9 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
         if category in ('movie', 'tv'):
             settings = Path(makemkv_settings) if makemkv_settings else None
             if (settings is None or settings.is_symlink() or not settings.is_file() or
-                     settings.parent.resolve() != (persistent.root / 'private' if mode == 'benchmark'
-                                                   else state_root / 'private') or
+                      settings.parent.resolve() not in (
+                          (persistent.root / 'private',) if mode == 'benchmark' else
+                          (state_root / 'private', persistent.root / 'private')) or
                     settings.stat().st_mode & 0o077 or settings.stat().st_uid != os.geteuid()):
                 raise QualificationError('private UARM-only MakeMKV settings (mode 0600) required')
         qualified = qualify(drive, generic)
@@ -305,17 +314,22 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
                 raise QualificationError('private MakeMKV runtime libraries unavailable')
             container = None
             if config.makemkv_runtime == 'bookworm-container':
-                if (mode != 'benchmark' or state_root.parent != persistent.root / 'runs' or
-                        not re.fullmatch('[0-9a-f]{32}', state_root.name)):
-                    raise QualificationError('isolated Bookworm runtime is benchmark-only')
+                if mode == 'benchmark' and (state_root.parent != persistent.root / 'runs' or
+                         not re.fullmatch('[0-9a-f]{32}', state_root.name)):
+                    raise QualificationError('benchmark requires an isolated Bookworm run')
                 install = Path(makemkv).resolve().parent.parent
                 if config.path('makemkv_install') and config.path('makemkv_install') != install:
                     raise QualificationError('configured private MakeMKV installation differs from binary')
                 if not shutil.which('docker'):
                     raise QualificationError('Bookworm container runtime unavailable')
-                container = {'benchmark_root': str(persistent.root), 'install': str(install),
-                             'drive': str(drive), 'generic': str(generic),
-                             'image': config.makemkv_image, 'run_id': state_root.name}
+                container = {'install': str(install), 'drive': str(drive),
+                             'generic': str(generic), 'image': config.makemkv_image,
+                             'run_id': state_root.name if mode == 'benchmark' else os.urandom(16).hex()}
+                if mode == 'benchmark':
+                    container['benchmark_root'] = str(persistent.root)
+                else:
+                    container.update(production_root=str(state_root),
+                                     detention_root=str(config.path('detention_dir')))
                 linkage = subprocess.run(bookworm_linkage_command(install, config.makemkv_image),
                     capture_output=True, text=True, timeout=30, check=False)
             else:
@@ -347,12 +361,6 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
         # Recheck ownership after scanning; no other process may have taken the
         # drive in between. A cooperating UARM runner remains under the lease.
         qualify(drive, generic)
-        if category_future is not None:
-            resolved = await category_future()
-            if (resolved not in (('movie', 'tv') if category in ('movie', 'tv')
-                                 else ('music', 'audiobook'))):
-                raise QualificationError('identified category contradicts scanned optical media type')
-            category = resolved
         async def no_identity(_cycle):
             return {}  # Never fabricate recognition from category alone.
         async def local_identity(_cycle):
@@ -360,7 +368,7 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
                                     prompt_file=config.path('prompt_file'),
                                     max_image_bytes=config.image_max_bytes)
         async def safe_eject(cycle_id):
-            if not config.tray_auto or mode != 'benchmark':
+            if not config.tray_auto:
                 return
             # Extractors have returned and their subprocesses have exited.
             # Never eject if the device is busy, identity changed or status is
@@ -377,8 +385,11 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
                                scan_reference=str(scan), snapshot_reference=str(photo) if photo else None,
                                 publish_root=None, photo_disc_confirmed=confirm_photo_disc,
                                 on_disc_reads_finished=on_disc_reads_finished or safe_eject,
-                                 benchmark_selection=mode == 'benchmark',
-                                 auto_association=auto_association)
+                                  benchmark_selection=mode == 'benchmark' or auto_association,
+                                  auto_association=auto_association,
+                                  detention_root=config.path('detention_dir') if mode == 'production' else None,
+                                  category_future=category_future)
+        category = store.cycle(cycle)['category']
         store.record(cycle, 'seconds_scan_and_preflight', round(time.monotonic() - scan_started, 3))
         if audio_toc is not None:
             from .audio_metadata import lookup, reconcile
@@ -399,7 +410,8 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
             store.record(cycle, 'subtitle_evidence',
                          await analyze_subtitles(store, cycle, state_root))
         from .modes import assess_cycle
-        await assess_cycle(store, cycle, mode=mode, publish_root=state_root / 'released',
+        await assess_cycle(store, cycle, mode=mode, publish_root=(
+                            config.path('library_dir') if mode == 'production' else state_root / 'released'),
                            masterlist=masterlist, engram=engram)
         return cycle, plan
 

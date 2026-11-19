@@ -157,6 +157,7 @@ class WebTests(unittest.TestCase):
         self.assertEqual(status['host_supervisor']['drive'], '/dev/sr0')
         self.assertEqual(status['drive'], '/dev/sr0')
         self.assertIn('isolated', status['mode'])
+        self.assertIn('production_blockers', status)
         self.assertEqual(status['host_supervisor']['drive_availability'],
                          'not independently measured by Web')
         durable_json(root / 'monitor-status.json', {'state': 'auto_continuing'})
@@ -168,6 +169,11 @@ class WebTests(unittest.TestCase):
         self.assertFalse(BenchmarkMode(root).enabled())
         self.server.config.values['UARM_HARDWARE_ENABLED'] = False
         self.server.config.values['UARM_ENGRAM_ENABLED'] = False
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self.post('/api/benchmark/mode', {'enabled': True})
+        self.assertEqual(error.exception.code, 409); error.exception.close()
+        durable_json(root / 'monitor-status.json', {'state': 'completed_or_blocked',
+                                                    'engram_configured': True})
         self.assertTrue(self.post('/api/benchmark/mode', {'enabled': True})['enabled'])
         self.assertEqual(json.loads((root / 'benchmark-mode.json').read_text())['drive'], '/dev/sr0')
         with self.assertRaises(urllib.error.HTTPError) as error:
@@ -301,6 +307,22 @@ class WebTests(unittest.TestCase):
         self.assertEqual(err.exception.code, 403)
         err.exception.close()
 
+    def test_diagnostic_mode_requires_explicit_entry_and_blocks_mode_change_during_cycle(self):
+        root = self.server.config.path('benchmark_state_root')
+        draft = self.post('/api/dataset/new', {})['draft_id']
+        with self.assertRaises(urllib.error.HTTPError) as err:
+            self.post('/api/dataset/capture', {'draft_id': draft})
+        self.assertEqual(err.exception.code, 409)
+        err.exception.close()
+        self.assertTrue(self.post('/api/diagnostic/mode', {'enabled': True})['enabled'])
+        (root / 'cycle-active.json').write_text('{"run_id":"fixture"}')
+        with self.assertRaises(urllib.error.HTTPError) as err:
+            self.post('/api/diagnostic/mode', {'enabled': False})
+        self.assertEqual(err.exception.code, 409)
+        err.exception.close()
+        (root / 'cycle-active.json').unlink()
+        self.assertFalse(self.post('/api/diagnostic/mode', {'enabled': False})['enabled'])
+
     def test_dataset_screen_capture_retakes_and_save_never_calls_hardware(self):
         with urllib.request.urlopen(self.base) as response:
             html = response.read()
@@ -327,6 +349,7 @@ class WebTests(unittest.TestCase):
             self.assertIn(b'image.naturalWidth', script)
             self.assertNotIn(b"fieldControl('franchise'", script)
         draft = self.post('/api/dataset/new', {})['draft_id']
+        self.post('/api/diagnostic/mode', {'enabled':True})
         self.assertEqual(self.get('/api/dataset/save-status?draft_id='+draft)['state'], 'draft')
         jpeg = b'\xff\xd8' + b'fixture-webcam-frame' * 50 + b'\xff\xd9'
         camera = {'camera_device':'/dev/video0', 'width':3840,'height':2160,
@@ -405,6 +428,7 @@ class WebTests(unittest.TestCase):
 
     def test_dataset_music_category_keeps_v3_media_type_unknown_and_sourced_track(self):
         draft = self.post('/api/dataset/new', {})['draft_id']
+        self.post('/api/diagnostic/mode', {'enabled':True})
         jpeg = b'\xff\xd8' + b'fixture-music-webcam-frame' * 50 + b'\xff\xd9'
         camera = {'camera_device':'/dev/video0', 'captured_utc':'2026-11-09T00:00:00+00:00',
                   'full_frame_unprocessed':True,
@@ -619,7 +643,7 @@ class WebTests(unittest.TestCase):
         self.server.shutdown()
         self.server.server_close()
         self.thread.join(timeout=5)
-        settings = {'UARM_HARDWARE_ENABLED':'1', 'UARM_DRIVE':'/dev/sr0',
+        settings = {'UARM_MODE':'simulation', 'UARM_HARDWARE_ENABLED':'1', 'UARM_DRIVE':'/dev/sr0',
                     'UARM_GENERIC':'/dev/sg0', 'UARM_CAMERA':'/dev/video0',
                     'UARM_OLLAMA_URL':'http://127.0.0.1:11434',
                     'UARM_VISION_MODEL_1':'fixture-one', 'UARM_VISION_MODEL_2':'fixture-two',
@@ -650,7 +674,7 @@ class WebTests(unittest.TestCase):
         self.server.shutdown()
         self.server.server_close()
         self.thread.join(timeout=5)
-        settings = {'UARM_HARDWARE_ENABLED': '1', 'UARM_DRIVE': '/dev/sr0',
+        settings = {'UARM_MODE':'simulation', 'UARM_HARDWARE_ENABLED': '1', 'UARM_DRIVE': '/dev/sr0',
                     'UARM_GENERIC': '/dev/sg0', 'UARM_CAMERA': '/dev/video0',
                     'UARM_OLLAMA_URL': 'http://127.0.0.1:11434',
                     'UARM_VISION_MODEL_1': 'fixture-one', 'UARM_VISION_MODEL_2': 'fixture-two'}
@@ -681,7 +705,7 @@ class WebTests(unittest.TestCase):
         self.server.shutdown()
         self.server.server_close()
         self.thread.join(timeout=5)
-        settings = {'UARM_HARDWARE_ENABLED': '1', 'UARM_DRIVE': '/dev/sr0',
+        settings = {'UARM_MODE':'simulation', 'UARM_HARDWARE_ENABLED': '1', 'UARM_DRIVE': '/dev/sr0',
                     'UARM_GENERIC': '/dev/sg0', 'UARM_CAMERA': '/dev/video0',
                     'UARM_OLLAMA_URL': 'http://127.0.0.1:11434',
                     'UARM_VISION_MODEL_1': 'fixture-one', 'UARM_VISION_MODEL_2': 'fixture-two'}

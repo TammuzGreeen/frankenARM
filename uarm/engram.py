@@ -49,11 +49,14 @@ class EngramClient:
         if row is None:
             return {'status': 'unavailable', 'error': 'source missing'}
         evidence = json.loads(row['evidence'])
+        scope = json.loads(store.cycle(cycle)['evidence'])
+        detention = Path(scope.get('detention_root', store.path.parent.resolve() / 'detention'))
         original = Path(row['path'])
         if (row['state'] != 'complete' or evidence.get('verified') is not True or
-                not isinstance(evidence.get('sha256'), str) or original.is_symlink() or
-                original.suffix.lower() != '.mkv' or not original.is_file() or
-                original.parent.resolve() != store.path.parent.resolve() / 'detention' / cycle / f'source-{source}'):
+                 not isinstance(evidence.get('sha256'), str) or original.is_symlink() or
+                 original.suffix.lower() != '.mkv' or not original.is_file() or
+                 not detention.is_absolute() or detention.is_symlink() or
+                 original.parent.resolve() != detention / cycle / f'source-{source}'):
             return {'status': 'ineligible', 'error': 'only verified detained video copies can be imported'}
         candidate = store.path.parent.name
         run_id = (candidate if store.path.parent.parent.name == 'runs' and

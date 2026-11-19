@@ -1,0 +1,102 @@
+"""Synthetic supervisor integration; never qualifies a physical drive or camera."""
+import asyncio
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from uarm.benchmark import BenchmarkMode
+from uarm.benchmark_runner import run_forever
+from uarm.config import load
+
+
+STATE = Path(__file__).resolve().parents[1] / 'state'
+STATE.mkdir(exist_ok=True)
+
+
+class SupervisorIntegrationTests(unittest.TestCase):
+    def test_fresh_calibration_capture_close_and_one_production_cycle(self):
+        with tempfile.TemporaryDirectory(dir=STATE) as temporary:
+            root = Path(temporary)
+            mode = BenchmarkMode(root / 'benchmark')
+            mode.root.mkdir()
+            (mode.root / 'insertions').mkdir()
+            (root / 'snapshots').mkdir()
+            (root / 'detained').mkdir()
+            (root / 'released').mkdir()
+            photo = root / 'snapshots' / ('disc-' + 'a' * 32 + '.jpg')
+            for file in (photo, photo.with_name(photo.stem + '-second.jpg')):
+                file.write_bytes(b'\xff\xd8' + b'x' * 600 + b'\xff\xd9')
+            config = load(root / '.synthetic-env', environ={
+                'UARM_STATE': str(root), 'UARM_DETENTION_DIR': str(root / 'detained'),
+                'UARM_LIBRARY_DIR': str(root / 'released'), 'UARM_DRIVE': '/dev/sr0',
+                'UARM_GENERIC': '/dev/sg0', 'UARM_CAMERA': '/dev/video0'})
+            events = []
+
+            class Reader:
+                def __init__(self, _drive):
+                    pass
+
+                def __call__(self):
+                    return 4
+
+                def disc_type(self):
+                    return 101
+
+                def command(self, action):
+                    events.append(action)
+                    return {'action': action, 'observed_status': 1}
+
+            class Monitor:
+                def __init__(self, _reader, _capture, process, **_kwargs):
+                    self.process = process
+                    self.gate = SimpleNamespace(photo=photo, known='disc')
+                    self.steps = 0
+
+                async def step(self):
+                    self.steps += 1
+                    if self.steps == 1:
+                        return 'open'
+                    if self.steps == 2:
+                        return 'ready_empty_tray'
+                    if self.steps == 3:
+                        return 'disc_photo_captured'
+                    if self.steps == 4:
+                        return await self.process(photo)
+                    raise asyncio.CancelledError()
+
+            async def vision(*_args, **_kwargs):
+                events.append('vision')
+                return [{'error': 'synthetic unavailable'}]
+
+            async def rip(store, _root, **kwargs):
+                events.append('rip')
+                self.assertEqual(kwargs['mode'], 'production')
+                self.assertEqual(kwargs['snapshot'], photo.name)
+                self.assertTrue(kwargs['auto_association'])
+                cycle = store.create('/dev/sr0', 'movie', {'simulated': False})
+                store.state(cycle, 'review')
+                return cycle, None
+
+            async def benchmark(*_args, **_kwargs):
+                self.fail('production must not enter benchmark extraction')
+
+            with (patch('uarm.benchmark_runner.LinuxTrayReader', Reader),
+                  patch('uarm.benchmark_runner.BenchmarkMonitor', Monitor),
+                  patch('uarm.benchmark_runner.qualify_drive', lambda *_: None),
+                  patch('uarm.benchmark_runner.load_masterlists', lambda *_: {}),
+                  patch('uarm.benchmark_runner.two_local', vision),
+                  patch('uarm.benchmark_runner.rip_once', rip),
+                  patch('uarm.benchmark_runner.run_benchmark', benchmark)):
+                with self.assertRaises(asyncio.CancelledError):
+                    asyncio.run(run_forever(mode, makemkv='unused', makemkv_settings='unused',
+                        ollama='http://127.0.0.1:11434', models=('one', 'two'),
+                        engram=None, poll_seconds=0, config=config))
+            self.assertEqual(events.count('close'), 1)
+            self.assertEqual(events.count('rip'), 1)
+            self.assertFalse((mode.root / 'cycle-active.json').exists())
+            status = json.loads((mode.root / 'monitor-status.json').read_text())
+            self.assertEqual(status['mode'], 'production')
+            self.assertEqual(status['state'], 'completed_or_blocked')

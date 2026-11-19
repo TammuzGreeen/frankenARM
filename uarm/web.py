@@ -456,13 +456,26 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 photo = None
             host = {'state': host_state, 'last_reported_at': monitor_status.get('at'),
-                    'drive': approved.get('drive'), 'camera': approved.get('camera'),
+                     'drive': monitor_status.get('drive', approved.get('drive')),
+                     'camera': monitor_status.get('camera', approved.get('camera')),
+                     'tray_observed': monitor_status.get('tray_observed'),
+                     'publication_root': monitor_status.get('publication_root'),
+                     'detention_root': monitor_status.get('detention_root'),
                     'drive_availability': 'not independently measured by Web',
                     'camera_status': ('photo retained for reported run' if photo or monitor_status.get('photo') else
                                       'no current capture reported; availability unmeasured'),
                     'makemkv': 'host-run evidence only; Web cannot test MakeMKV',
-                    'engram': ('configured; live availability unmeasured by Web' if self.server.config.engram_enabled
-                               else 'disabled in Web configuration')}
+                     'engram': ('configured; live availability unmeasured by Web' if self.server.config.engram_enabled
+                                else 'disabled in Web configuration')}
+            config = self.server.config
+            blockers = []
+            if monitor_status.get('mode') not in ('production', 'benchmark'):
+                blockers.append('host hardware supervisor is not configured for production')
+            if host_state not in ('monitoring', 'ready_for_disc', 'calibrating_empty_tray',
+                                  'disc_detected_settling', 'scanning_and_recognizing') or (
+                    not isinstance(monitor_status.get('at'), (int, float)) or
+                    time.time() - monitor_status['at'] > 30):
+                blockers.append('host hardware supervisor is not reporting a current heartbeat')
             tray_error = monitor_status.get('error', '')
             if host_state == 'completed_or_blocked' and isinstance(last_run, str) and re.fullmatch('[0-9a-f]{32}', last_run):
                 report_path = benchmark_state / 'runs' / last_run / 'report.json'
@@ -478,7 +491,9 @@ class Handler(BaseHTTPRequestHandler):
                 rows = [dict(r) for r in store.db.execute(
                     "SELECT id,category,state,created_at FROM cycles ORDER BY created_at DESC,id DESC LIMIT 5")]
             armed = self.server.hardware_enabled and bool(self.server.hardware_drive and self.server.hardware_generic)
-            self._send({'mode': 'Web device access isolated; host benchmark ' + ('enabled' if benchmark_on else 'disabled'),
+            self._send({'mode': 'Web device access isolated; host ' + str(monitor_status.get('mode', 'not running')) +
+                          '; host benchmark ' + ('enabled' if benchmark_on else 'disabled'),
+                         'production_blockers': blockers,
                          'hardware_armed': armed,
                          'host_supervisor': host,
                          'drive': host['drive'] or 'no approved host drive reported',
@@ -686,6 +701,10 @@ class Handler(BaseHTTPRequestHandler):
                 elif self.path == '/api/dataset/capture':
                     if set(body) != {'draft_id'}:
                         raise ValueError('draft ID required')
+                    diagnostic = self.server.config.path('benchmark_state_root') / 'diagnostic-mode.json'
+                    if (diagnostic.is_symlink() or not diagnostic.is_file() or
+                            json.loads(diagnostic.read_text()).get('enabled') is not True):
+                        raise ValueError('enter diagnostic photography before capturing')
                     with self.server.lock:
                         if self.server.active:
                             raise ValueError('another camera or physical job active')
@@ -824,18 +843,21 @@ class Handler(BaseHTTPRequestHandler):
                 return
             mode = BenchmarkMode(self.server.config.path('benchmark_state_root'))
             with self.server.lock:
-                if self.server.active:
+                if self.server.active or (mode.root / 'cycle-active.json').exists():
                     self._send({'error': 'Web job active'}, 409)
                     return
                 monitor = mode.root / 'monitor-status.json'
                 try:
                     status = json.loads(monitor.read_text()) if monitor.is_file() and not monitor.is_symlink() else {}
-                    if not body['enabled'] and status.get('state') in (
-                            'recognizing', 'auto_continuing', 'awaiting_operator',
-                            'disc_detected_settling', 'disc_photo_captured', 'tray_closing'):
-                        raise ValueError('wait for the active benchmark to finish before disabling mode')
+                    if status.get('state') in (
+                             'recognizing', 'auto_continuing', 'awaiting_operator',
+                             'disc_detected_settling', 'disc_photo_captured', 'tray_closing',
+                             'scanning_and_recognizing', 'ready_for_disc'):
+                        raise ValueError('wait for the current disc cycle to finish before changing mode')
                     if body['enabled'] and not mode.enabled():
-                        if self.server.config.engram_enabled and self.server.config.hardware_enabled:
+                        if status.get('engram_configured') is not True and not self.server.config.engram_enabled:
+                            raise ValueError('benchmark requires configured eligible video Engram fallback')
+                        if self.server.config.hardware_enabled:
                             devices = {key: getattr(self.server.config, key) for key in ('drive', 'generic', 'camera')}
                         elif mode.path.is_file() and not mode.path.is_symlink():
                             # Re-enable only the same, previously approved devices;
@@ -851,6 +873,32 @@ class Handler(BaseHTTPRequestHandler):
                                 'monitor': 'mode persisted; a separately qualified host supervisor must run'})
                 except (ValueError, OSError, KeyError) as exc:
                     self._send({'error': str(exc)}, 409)
+            return
+        if self.path == '/api/diagnostic/mode':
+            from .benchmark import BenchmarkMode, durable_json
+            if set(body) != {'enabled'} or type(body['enabled']) is not bool:
+                self._send({'error': 'explicit enabled boolean required'}, 400)
+                return
+            root = self.server.config.path('benchmark_state_root')
+            if body['enabled'] and BenchmarkMode(root).enabled():
+                self._send({'error': 'disable benchmark mode before diagnostic photography'}, 409)
+                return
+            marker = root / 'diagnostic-mode.json'
+            active = root / 'cycle-active.json'
+            with self.server.lock:
+                if self.server.active or active.exists() or active.is_symlink() or marker.is_symlink():
+                    self._send({'error': 'active hardware work or unsafe mode marker'}, 409)
+                    return
+                status = root / 'monitor-status.json'
+                if (status.is_file() and not status.is_symlink() and
+                        json.loads(status.read_text()).get('state') in (
+                            'ready_for_disc', 'disc_detected_settling',
+                            'disc_photo_captured', 'tray_closing', 'scanning_and_recognizing')):
+                    self._send({'error': 'finish the current disc cycle before changing mode'}, 409)
+                    return
+                durable_json(marker, {'enabled': body['enabled'], 'at': time.time()})
+            self._send({'enabled': body['enabled'],
+                        'monitor': 'a fresh empty close and open is required after photography'})
             return
         if self.path == '/api/benchmark/tray':
             from .benchmark import BenchmarkMode, durable_json

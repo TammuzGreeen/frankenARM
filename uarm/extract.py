@@ -172,9 +172,17 @@ class MakeMKV:
         """Run one MakeMKV command in a device-limited Bookworm container."""
         if not self.container:
             return argv, self.environment(home)
-        scope = Path(self.container['benchmark_root']).resolve()
+        production = 'production_root' in self.container
+        scope = Path(self.container['production_root'] if production else
+                     self.container['benchmark_root']).resolve()
         work = Path(work).resolve()
-        if (not work.is_relative_to(scope / 'runs' / self.container['run_id']) or
+        detention = Path(self.container['detention_root']).resolve() if production else None
+        owned_benchmark = not production and work.is_relative_to(scope / 'runs' / self.container['run_id'])
+        owned_scan = production and work.parent == scope / 'scans' and re.fullmatch(
+            r'[0-9a-f]{32}', work.name)
+        owned_source = production and work.parent.parent == detention and re.fullmatch(
+            r'[0-9a-f]{32}', work.parent.name) and re.fullmatch(r'source-[0-9]+', work.name)
+        if (not (owned_benchmark or owned_scan or owned_source) or work.is_symlink() or
                 not re.fullmatch(r'[0-9a-f]{32}', self.container['run_id'])):
             raise ExtractionError('MakeMKV work directory outside owned run')
         install = Path(self.container['install']).resolve()
@@ -186,21 +194,25 @@ class MakeMKV:
             if not path.is_absolute():
                 return str(item)
             resolved = path.resolve()
+            if production and resolved.is_relative_to(detention):
+                return '/detention/' + str(resolved.relative_to(detention))
             if not resolved.is_relative_to(scope):
                 raise ExtractionError('MakeMKV output outside isolated benchmark')
-            return '/benchmark/' + str(resolved.relative_to(scope))
+            return ('/production/' if production else '/benchmark/') + str(resolved.relative_to(scope))
         cid = work / '.uarm-container.cid'
         if cid.exists() or cid.is_symlink():
             raise ExtractionError('MakeMKV container ID already reserved')
         drive, generic = self.container['drive'], self.container['generic']
         image = self.container['image']
         cid_label = self.container['run_id']
+        mount_target = '/production' if production else '/benchmark'
         command = ['sudo', '-n', 'docker', 'run', '--rm', '--network', 'none',
             '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
             '--group-add', str(Path(drive).stat().st_gid),
             '--device', drive, '--device', generic,
             '--tmpfs', '/tmp:size=64m,nosuid,nodev',
-            '--mount', f'type=bind,src={scope},dst=/benchmark',
+            '--mount', f'type=bind,src={scope},dst={mount_target}',
+            *(['--mount', f'type=bind,src={detention},dst=/detention'] if production else []),
             '--mount', f'type=bind,src={install},dst=/uarm-tools,readonly',
             '--cidfile', str(cid), '--label', f'org.uarm.benchmark.run={cid_label}',
             '-e', f'HOME={translate(home)}', '-e', 'LD_LIBRARY_PATH=/uarm-tools/lib',

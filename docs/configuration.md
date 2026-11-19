@@ -3,7 +3,10 @@
 1. Copy `.env.example` to `.env`. Keep `.env` private and uncommitted. Configure
    `UARM_STATE` to a private, writable location. All UARM settings are described
    in the template; environment variables override the file. Copying the
-   example leaves hardware, Engram and persistent benchmarking **disabled**.
+   example leaves Web device access, Engram and persistent benchmarking **disabled**.
+   The normal operating mode is production; the independent host service in
+   `deploy/uarm-hardware.service` supplies the required qualified device and
+   storage settings via ignored `state/production-supervisor.env`.
 2. Validate without opening devices: `python3 -m uarm.config validate`, then
    `python3 -m uarm.config preflight`. Exit status 2 means invalid or missing
    configuration; exit status 1 means a failed check. For explicit hardware
@@ -41,31 +44,32 @@
    validates Compose without starting any service. Set `UARM_WEB_HOST` to an
    explicit trusted interface for LAN access; Basic authentication is not TLS.
 
-## Persistent benchmark mode
+## Production host service and optional benchmark
 
-After qualifying ownership, camera custody, models, privacy, storage and
-MakeMKV licensing, set `UARM_MODE=benchmark`, `UARM_HARDWARE_ENABLED=1`,
-`UARM_BENCHMARK_ENABLED=1`, `UARM_BENCHMARK_AUTORUN=1`, and
-`UARM_ENGRAM_ENABLED=1` in `.env`. Then explicitly run
- `python3 -m uarm.benchmark_runner enable`; `start` starts the foreground
- monitor. `status`, `inspect --run-id <id>` and `history` are read-only.
- `continue --run-id <id>` requires explicit operator inspection of the photo
- and independent model responses; it permits physical scanning of that run
- only. Mode persists in
-`benchmark-mode.json`; it is not disabled when the process exits. Only an
-explicit end-benchmark instruction permits the `disable` action.
+Keep `compose.yaml` device-free. Install the non-secret settings from
+`deploy/production-supervisor.env.example` into ignored
+`state/production-supervisor.env` (mode `0600`) and install the host-only
+`deploy/uarm-hardware.service` as an enabled user unit. The existing private
+`state/benchmark/private/benchmark.env` supplies the configured local Vision
+models and Ollama address; neither that file nor MakeMKV settings belong in Git
+or the Web image. The host service checks the designated drive, shared camera,
+local models, MakeMKV and writable same-filesystem production storage before
+monitoring. A missing required dependency blocks service startup and reports a
+specific error in `state/benchmark/monitor-status.json`.
 
- **Current blockers:** The monitor requires three stable operator-verified
- empty-tray camera samples and a distinguishable disc image on the same
- open/close transition. Only an operator inspecting the captured image and
- confirming the disc has not changed may continue; no unattended first run.
-Engram
-v0.44.0's staging import processes MKV video, not CD audio; its staging
-cleanup cannot remove files it has organized into its library. The adapter
- reports these limitations and retains unsafe media. Synthetic JPEG inference,
- private MakeMKV settings and a host preflight have been checked, but registration
- and optical scanning are not qualified without a real disc. The actual private
- `.env` remains operator-managed; preflight overrides do not persist after
- the shell exits. See `docs/hardware-test.md`.
+Production detention is `/srv/uarm/detained`; release is
+`/srv/uarm/released/{movies,tv,music,audiobooks}`. Only the host supervisor
+touches the drive; the Bookworm MakeMKV adapter mounts working state, detained
+video and the private executable, never the publication library. An empty
+close followed by a fresh empty opening is required on startup and after
+diagnostic photography. Do not insert a disc during calibration. The Web
+checkbox selects benchmark mode per fresh disc cycle; eligible video is
+detained, assessed via Engram and cleaned only after durable reports. Audio is
+never sent to Engram. The dataset tab suspends the hardware monitor and stores
+images and ground truth under `state/benchmark-v3-webcam/`.
+
+The old foreground, operator-continued benchmark instructions in
+`docs/hardware-test.md` describe a historical supervised checkpoint, not the
+default production procedure. Software tests do not qualify a physical rip.
 
 Run `python3 -m unittest discover -s tests -q` before any hardware change.
