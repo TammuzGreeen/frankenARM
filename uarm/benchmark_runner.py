@@ -552,6 +552,33 @@ async def run_forever(mode, *, makemkv, makemkv_settings, ollama, models, engram
             await asyncio.sleep(poll_seconds)
 
 
+async def wait_for_readiness(mode, config, *, interval=30):
+    """Stay alive but fail closed until designated devices and local tools return."""
+    while True:
+        checks = await asyncio.to_thread(preflight, config, check_hardware=True,
+                                          check_models=True)
+        missing = [item for item in checks if not item['ok'] and
+                   not item['check'].startswith('Engram ')]
+        if not missing and config.makemkv_runtime == 'bookworm-container':
+            from .hardware import bookworm_linkage_command
+            try:
+                linkage = await asyncio.to_thread(subprocess.run,
+                    bookworm_linkage_command(config.path('makemkv_install'), config.makemkv_image),
+                    capture_output=True, text=True, timeout=60, check=False)
+                linked = linkage.returncode == 0 and 'not found' not in linkage.stdout
+            except (OSError, subprocess.TimeoutExpired):
+                linked = False
+            if not linked:
+                missing = [{'correction': 'check the configured isolated MakeMKV image and library linkage'}]
+        if not missing:
+            return
+        durable_json(mode.root / 'monitor-status.json', {
+            'state': 'blocked', 'at': time.time(), 'mode': 'production',
+            'error': 'startup dependency checks failed',
+            'recovery': [item['correction'] for item in missing]})
+        await asyncio.sleep(interval)
+
+
 def main():
     parser = argparse.ArgumentParser(description='Persistent, fail-closed UARM hardware supervisor')
     parser.add_argument('action', choices=('enable', 'start', 'run', 'status', 'history', 'inspect', 'continue', 'disable'))
@@ -603,43 +630,21 @@ def main():
         if config.mode != 'production':
             parser.error('UARM_MODE=production required for shared hardware supervisor')
         config.validate(hardware=True)
-        checks = preflight(config, check_hardware=True, check_models=True)
-        missing = [item for item in checks if not item['ok'] and
-                   not item['check'].startswith('Engram ')]
-        if missing:
-            durable_json(mode.root / 'monitor-status.json', {
-                'state': 'blocked', 'at': time.time(), 'mode': 'production',
-                'error': 'startup dependency checks failed',
-                'recovery': [item['correction'] for item in missing]})
-            parser.error('startup dependencies unavailable: ' +
-                         ', '.join(item['check'] for item in missing))
-        if config.makemkv_runtime == 'bookworm-container':
-            from .hardware import bookworm_linkage_command
-            try:
-                linkage = subprocess.run(bookworm_linkage_command(
-                    config.path('makemkv_install'), config.makemkv_image),
-                    capture_output=True, text=True, timeout=60, check=False)
-                linked = linkage.returncode == 0 and 'not found' not in linkage.stdout
-            except (OSError, subprocess.TimeoutExpired):
-                linked = False
-            if not linked:
-                durable_json(mode.root / 'monitor-status.json', {
-                    'state': 'blocked', 'at': time.time(), 'mode': 'production',
-                    'error': 'private MakeMKV Bookworm runtime unavailable',
-                    'recovery': 'check the configured isolated MakeMKV image and library linkage'})
-                parser.error('MakeMKV Bookworm linkage unavailable')
         engram = None
         if config.engram_enabled:
             engram = EngramClient(config.engram_url, config.engram_staging,
-                                  max_wait=config.engram_timeout,
-                                  poll_seconds=config.engram_poll_seconds)
-        asyncio.run(run_forever(mode, makemkv=args.makemkv or config.makemkv_path,
-            makemkv_settings=args.makemkv_settings or config.makemkv_settings,
-            ollama=config.ollama_url,
-            models=(config.vision_model_1, config.vision_model_2),
-            engram=engram, samples=config.tray_samples,
-            poll_seconds=config.poll_seconds,
-            masterlist_dir=config.path('masterlist_dir'), config=config))
+                                   max_wait=config.engram_timeout,
+                                   poll_seconds=config.engram_poll_seconds)
+        async def serve():
+            await wait_for_readiness(mode, config)
+            await run_forever(mode, makemkv=args.makemkv or config.makemkv_path,
+                makemkv_settings=args.makemkv_settings or config.makemkv_settings,
+                ollama=config.ollama_url,
+                models=(config.vision_model_1, config.vision_model_2),
+                engram=engram, samples=config.tray_samples,
+                poll_seconds=config.poll_seconds,
+                masterlist_dir=config.path('masterlist_dir'), config=config)
+        asyncio.run(serve())
 
 
 if __name__ == '__main__':

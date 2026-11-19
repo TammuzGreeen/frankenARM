@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from uarm.benchmark import BenchmarkMode
-from uarm.benchmark_runner import run_forever
+from uarm.benchmark_runner import run_forever, wait_for_readiness
 from uarm.config import load
 
 
@@ -17,6 +17,26 @@ STATE.mkdir(exist_ok=True)
 
 
 class SupervisorIntegrationTests(unittest.TestCase):
+    def test_missing_drive_keeps_supervisor_alive_and_exposes_recovery(self):
+        with tempfile.TemporaryDirectory(dir=STATE) as temporary:
+            root = Path(temporary)
+            mode = BenchmarkMode(root / 'benchmark')
+            config = SimpleNamespace(makemkv_runtime='host')
+            checks = [{'check': 'drive device', 'ok': False,
+                       'correction': 'restore designated /dev/sr0'}]
+            async def interrupted(_interval):
+                state = json.loads((mode.root / 'monitor-status.json').read_text())
+                self.assertEqual(state['recovery'], ['restore designated /dev/sr0'])
+                raise asyncio.CancelledError()
+            with (patch('uarm.benchmark_runner.preflight', return_value=checks),
+                  patch('uarm.benchmark_runner.asyncio.sleep', interrupted)):
+                with self.assertRaises(asyncio.CancelledError):
+                    asyncio.run(wait_for_readiness(mode, config))
+            with patch('uarm.benchmark_runner.preflight',
+                       return_value=[{'check': 'drive device', 'ok': True,
+                                      'correction': ''}]):
+                asyncio.run(wait_for_readiness(mode, config))
+
     def test_fresh_calibration_capture_close_and_one_production_cycle(self):
         with tempfile.TemporaryDirectory(dir=STATE) as temporary:
             root = Path(temporary)
