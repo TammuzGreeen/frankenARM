@@ -62,6 +62,7 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     user: "${UARM_CONTAINER_UID:-1000}:${UARM_CONTAINER_GID:-1000}"
+    restart: unless-stopped
     environment:
       UARM_OLLAMA_UPSTREAM: ${UARM_OLLAMA_UPSTREAM:-}
       UARM_OLLAMA_BRIDGE_PORT: ${UARM_OLLAMA_BRIDGE_PORT:-18738}
