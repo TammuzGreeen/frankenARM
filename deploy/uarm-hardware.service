@@ -13,7 +13,7 @@ EnvironmentFile=-%h/projects/UARM/state/benchmark/private/benchmark.env
 EnvironmentFile=%h/projects/UARM/state/production-supervisor.env
 ExecStart=/usr/bin/python3 -m uarm.benchmark_runner start
 Restart=on-failure
-RestartSec=5
+RestartSec=30
 TimeoutStopSec=40
 
 [Install]

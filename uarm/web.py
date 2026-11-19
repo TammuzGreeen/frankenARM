@@ -471,6 +471,12 @@ class Handler(BaseHTTPRequestHandler):
             blockers = []
             if monitor_status.get('mode') not in ('production', 'benchmark'):
                 blockers.append('host hardware supervisor is not configured for production')
+            if host_state == 'blocked':
+                if isinstance(monitor_status.get('error'), str):
+                    blockers.append(monitor_status['error'][:180])
+                if isinstance(monitor_status.get('recovery'), list):
+                    blockers.extend(message[:180] for message in monitor_status['recovery'][:12]
+                                    if isinstance(message, str))
             if host_state not in ('monitoring', 'ready_for_disc', 'calibrating_empty_tray',
                                   'disc_detected_settling', 'scanning_and_recognizing') or (
                     not isinstance(monitor_status.get('at'), (int, float)) or

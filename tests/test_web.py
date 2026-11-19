@@ -323,6 +323,18 @@ class WebTests(unittest.TestCase):
         (root / 'cycle-active.json').unlink()
         self.assertFalse(self.post('/api/diagnostic/mode', {'enabled': False})['enabled'])
 
+    def test_host_startup_blocker_shows_specific_recovery_in_web_status(self):
+        root = self.server.config.path('benchmark_state_root')
+        durable_json(root / 'monitor-status.json', {'state': 'blocked', 'mode': 'production',
+            'at': time.time(), 'error': 'startup dependency checks failed',
+            'recovery': ['set UARM_DRIVE to the qualified device node',
+                         'verify the local Ollama URL and installed models']})
+        status = self.get('/api/status')
+        self.assertIn('set UARM_DRIVE to the qualified device node',
+                      status['production_blockers'])
+        self.assertIn('verify the local Ollama URL and installed models',
+                      status['production_blockers'])
+
     def test_dataset_screen_capture_retakes_and_save_never_calls_hardware(self):
         with urllib.request.urlopen(self.base) as response:
             html = response.read()
