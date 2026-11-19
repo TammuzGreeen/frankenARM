@@ -12,8 +12,9 @@ from .benchmark import durable_json
 
 FIELDS = ('media_type', 'title', 'franchise', 'series', 'season',
           'disc_number', 'episode_range', 'edition')
-EXTRA_FIELDS = {'music': ('artist', 'album', 'track_number', 'track_title'),
-                'audiobook': ('book_title', 'author', 'track_number', 'track_title')}
+EXTRA_FIELDS = {'movie': ('release_year',),
+                'music': ('artist', 'album', 'track_count', 'track_number', 'track_title'),
+                'audiobook': ('book_title', 'author', 'track_count', 'track_number', 'track_title')}
 ID = re.compile(r'[0-9a-f]{32}\Z')
 MAX_IMAGES = 8
 
@@ -227,7 +228,7 @@ class Dataset:
         category = media_category or truth['media_type']['value']
         if category not in ('tv', 'movie', 'music', 'audiobook'):
             raise ValueError('select a media category')
-        if category in EXTRA_FIELDS:
+        if category in ('music', 'audiobook'):
             if truth['media_type']['status'] != 'unknown':
                 raise ValueError('V3 media type must remain unknown for music or audiobook')
         elif truth['media_type']['status'] == 'validated' and truth['media_type']['value'] != category:
@@ -251,15 +252,17 @@ class Dataset:
                 extra[key] = {'status': 'unknown', 'value': None, 'sources': []}
             else:
                 value = item.get('value')
-                if key == 'track_number':
-                    if type(value) is not int or not 1 <= value <= 999:
-                        raise ValueError('invalid track number')
+                if key in ('track_number', 'track_count', 'release_year'):
+                    if type(value) is not int or not 1 <= value <= (9999 if key == 'release_year' else 999):
+                        raise ValueError('invalid ' + key)
                 elif not isinstance(value, str) or not value.strip() or len(value) > 200:
                     raise ValueError('invalid additional field value: ' + key)
+                try:
+                    provenance = self._source(item.get('source'))
+                except ValueError as exc:
+                    raise ValueError(key + ': ' + str(exc)) from exc
                 extra[key] = {'status': 'validated', 'value': value,
-                              'sources': [self._source(item.get('source'))]}
-        if not any(field['status'] == 'validated' for field in (*truth.values(), *extra.values())):
-            raise ValueError('at least one ground-truth field must be validated')
+                              'sources': [provenance]}
         ids = {r['image_id'] for r in draft['images']}
         printed = None
         if printed_identifier is not None:

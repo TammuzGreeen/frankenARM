@@ -160,3 +160,56 @@ class DatasetTests(unittest.TestCase):
                 additional_fields={'artist': {'status':'unknown','value':'unsourced','source':None}},
                 disc_format={'status':'unknown','value':None,'source':None})
         self.assertFalse(self.dataset.manifest.exists())
+
+    def test_simplified_categories_preserve_v3_unknowns_and_new_optional_fields(self):
+        samples = (
+            ('tv', 'series', 'Star Trek: Voyager', 'episode_range', {'start':1,'end':4}),
+            ('movie', 'title', 'Example Movie', 'release_year', 1996),
+            ('music', 'artist', 'Example Artist', 'track_count', 12),
+            ('audiobook', 'book_title', 'Example Drama', 'track_count', 8),
+        )
+        for category, main, value, extra_name, extra_value in samples:
+            with self.subTest(category=category):
+                draft = self.dataset.new()['draft_id']
+                image = self.dataset.add(draft, self.jpeg, self.metadata, self.inspection, self.crop)
+                fields = {key: {'status':'unknown','value':None,'source':None} for key in FIELDS}
+                extra = {}
+                item = {'status':'validated','value':value,
+                        'source':{'kind':'visible','image_id':image['image_id']}}
+                if main in FIELDS:
+                    fields[main] = item
+                else:
+                    extra[main] = item
+                item = {'status':'validated','value':extra_value,
+                        'source':{'kind':'independent','reference':'Operator catalogue'}}
+                if extra_name in FIELDS:
+                    fields[extra_name] = item
+                else:
+                    extra[extra_name] = item
+                result = self.dataset.save(draft, fields, media_category=category,
+                    additional_fields=extra,
+                    disc_format={'status':'unknown','value':None,'source':None})
+                self.assertEqual(result['images'], 1)
+                row = self.dataset._manifest()['images'][-1]
+                self.assertEqual(row['capture_metadata']['selected_media_category'],category)
+                self.assertEqual(row['ground_truth']['franchise']['status'],'unknown')
+                self.assertEqual(row['ground_truth']['media_type']['status'],'unknown')
+                self.assertEqual(row['capture_metadata']['disc_format'],'unknown')
+                self.assertEqual((self.dataset.root/row['image_path']).read_bytes(),self.jpeg)
+                self.assertEqual((self.dataset.root/row['capture_metadata']['inspection_image_path']).read_bytes(),self.inspection)
+                selected = (row['ground_truth'] if extra_name in FIELDS else
+                            row['capture_metadata']['additional_ground_truth'])
+                self.assertEqual(selected[extra_name]['value'],extra_value)
+                self.assertEqual(selected[extra_name]['sources'][0]['provenance_kind'],'independent')
+
+    def test_empty_optional_fields_do_not_invent_sources_or_values(self):
+        draft = self.dataset.new()['draft_id']
+        image = self.dataset.add(draft, self.jpeg, self.metadata, self.inspection)
+        fields = {key: {'status':'unknown','value':None,'source':None} for key in FIELDS}
+        result = self.dataset.save(draft, fields, media_category='movie',
+            disc_format={'status':'unknown','value':None,'source':None})
+        self.assertEqual(result['images'],1)
+        row = self.dataset._manifest()['images'][0]
+        self.assertEqual(row['capture_metadata']['additional_ground_truth']['release_year']['status'],'unknown')
+        self.assertEqual(row['ground_truth']['title']['sources'],[])
+        self.assertEqual(row['ground_truth']['episode_range']['value'],None)

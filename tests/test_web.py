@@ -308,6 +308,7 @@ class WebTests(unittest.TestCase):
             self.assertNotIn(b'dataset-disc-attest', html)
             self.assertIn(b'dataset-extra-fields', html)
             self.assertIn(b'dataset-advanced-fields', html)
+            self.assertIn(b'Enter only what you know', html)
         with urllib.request.urlopen(self.base+'/app.js') as response:
             script = response.read()
             self.assertEqual(response.headers['Cache-Control'], 'no-store')
@@ -317,6 +318,11 @@ class WebTests(unittest.TestCase):
             self.assertIn(b'AbortController', script)
             self.assertIn(b'Saving disc and ground truth', script)
             self.assertIn(b'field-error', script)
+            self.assertIn(b"$('dataset-category').value", script)
+            self.assertIn(b"['media_type','franchise'].includes(name)", script)
+            self.assertIn(b"-inspection.jpg?v=", script)
+            self.assertIn(b'image.naturalWidth', script)
+            self.assertNotIn(b"fieldControl('franchise'", script)
         draft = self.post('/api/dataset/new', {})['draft_id']
         self.assertEqual(self.get('/api/dataset/save-status?draft_id='+draft)['state'], 'draft')
         jpeg = b'\xff\xd8' + b'fixture-webcam-frame' * 50 + b'\xff\xd9'
@@ -417,6 +423,42 @@ class WebTests(unittest.TestCase):
         self.assertEqual(saved['capture_metadata']['additional_ground_truth']['artist']['value'], 'Fixture Artist')
         self.assertEqual(saved['capture_metadata']['disc_format'], 'cd')
         self.assertNotIn('operator_attested_physical_disc', saved['capture_metadata'])
+
+    def test_default_tv_category_serialization_and_optional_format_create_manifest(self):
+        from uarm.disc_dataset import Dataset
+        dataset = Dataset(self.tmp.name)
+        draft = dataset.new()['draft_id']
+        image = dataset.add(draft, b'\xff\xd8'+b'voyager-fixture'*60+b'\xff\xd9',
+            {'camera_device':'/dev/video0','full_frame_unprocessed':True,
+             'negotiated':{'width':3840,'height':2160,'fps':15,'pixel_format':'MJPG'},
+             'qualification':{'status':'qualified','frames_examined':20,'stable_count':16,
+                              'selected_metrics':{'sharpness':80,'stable':True}}},
+            b'\xff\xd8'+b'upright-fixture'*60+b'\xff\xd9')
+        fields = {key:{'status':'unknown','value':None,'source':None} for key in FIELDS}
+        fields['series']={'status':'validated','value':'Star Trek: Voyager',
+                          'source':{'kind':'visible','image_id':image['image_id']}}
+        fields['season']={'status':'validated','value':2,
+                          'source':{'kind':'visible','image_id':image['image_id']}}
+        fields['disc_number']={'status':'validated','value':1,
+                               'source':{'kind':'visible','image_id':image['image_id']}}
+        fields['episode_range']={'status':'validated','value':{'start':1,'end':4},
+                                 'source':{'kind':'visible','image_id':image['image_id']}}
+        payload={'draft_id':draft,'fields':fields,'media_category':'tv',
+                 'media_category_source':None,'additional_fields':{},
+                 'disc_format':{'status':'validated','value':'dvd',
+                                'source':{'kind':'visible','image_id':image['image_id']}},
+                 'printed_identifier':None,'notes':''}
+        self.assertEqual(self.post('/api/dataset/save',payload)['images'],1)
+        self.assertEqual(self.get('/api/dataset/save-status?draft_id='+draft)['state'],'saved')
+        saved = dataset._manifest()['images'][0]
+        self.assertEqual(saved['ground_truth']['series']['value'],'Star Trek: Voyager')
+        self.assertEqual(saved['ground_truth']['title']['status'],'unknown')
+        self.assertEqual(saved['capture_metadata']['disc_format'],'dvd')
+        self.assertEqual(saved['capture_metadata']['selected_media_category'],'tv')
+        with self.assertRaises(urllib.error.HTTPError) as retry:
+            self.post('/api/dataset/save',payload)
+        retry.exception.close()
+        self.assertEqual(len(dataset._manifest()['images']),1)
 
     def test_dataset_capture_refuses_active_rip_benchmark_mode(self):
         draft = self.post('/api/dataset/new', {})['draft_id']

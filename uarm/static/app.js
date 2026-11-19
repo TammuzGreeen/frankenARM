@@ -295,75 +295,99 @@ for (const button of document.querySelectorAll('[data-tab]')) button.addEventLis
 $('more').addEventListener('click', () => history(true));
 let datasetDraft = null, datasetBusy = false;
 const truthNames = ['media_type','title','franchise','series','season','disc_number','episode_range','edition'];
-const extraNames = ['artist','album','track_number','track_title','book_title','author'];
+const extraNames = ['release_year','artist','album','track_count','track_number','track_title','book_title','author'];
 const datasetVisible = {
   tv: ['series','season','disc_number','episode_range'],
-  movie: ['title','disc_number'],
-  music: ['artist','album','disc_number','track_number','track_title'],
-  audiobook: ['book_title','author','disc_number','track_number','track_title']
+  movie: ['title','release_year','disc_number'],
+  music: ['artist','album','disc_number','track_count'],
+  audiobook: ['book_title','author','disc_number','track_count']
 };
 function renderDatasetFields() {
-  const category = document.querySelector('#dataset-fields [data-field=media_type] select').value;
+  const category = $('dataset-category').value;
   for (const wrap of document.querySelectorAll('#dataset-fields [data-field], #dataset-extra-fields [data-field], #dataset-advanced-fields [data-field]')) {
     const name = wrap.dataset.field;
-    wrap.hidden = name !== 'media_type' && !datasetVisible[category].includes(name) &&
-      !(name === 'edition' || (name === 'franchise' && ['tv','movie'].includes(category)));
+    wrap.hidden = !datasetVisible[category].includes(name) && name !== 'edition';
   }
 }
 function fieldControl(name, parent) {
   const wrap = element('div', '', parent); wrap.className = 'source'; wrap.dataset.field = name;
-  element('strong', name.replaceAll('_', ' '), wrap);
+  const labels = {series:'Full series name', title:'Movie title', season:'Season',
+    disc_number:'Disc number', episode_range:'First and last episode',
+    release_year:'Release year', artist:'Artist', album:'Album title',
+    track_count:'Track count', book_title:'Book or audio-drama title',
+    author:'Author', edition:'Edition', printed_identifier:'Printed identifier',
+    disc_format:'Disc format'};
+  element('strong', labels[name] || name.replaceAll('_', ' '), wrap);
   let value;
-  if (name === 'media_type' || name === 'disc_format') {
+  if (name === 'disc_format') {
     value = document.createElement('select');
-    for (const v of name === 'media_type' ? ['tv','movie','music','audiobook'] : ['dvd','blu-ray','cd']) {
-      const opt = element('option', v, value); opt.value = v;
+    for (const [v,label] of [['','Unknown'],['dvd','DVD'],['blu-ray','Blu-ray'],['cd','CD']]) {
+      const opt = element('option', label, value); opt.value = v;
     }
     wrap.appendChild(value);
   } else if (name === 'episode_range') {
     value = document.createElement('span'); wrap.appendChild(value);
     for (const label of ['start','end']) {
       const input = document.createElement('input'); input.type = 'number'; input.min = '1';
-      input.max = '999'; input.placeholder = label; input.dataset.bound = label; value.appendChild(input);
+      input.max = '999'; input.placeholder = label === 'start' ? 'First episode' : 'Last episode';
+      input.dataset.bound = label; value.appendChild(input);
     }
   } else {
     value = document.createElement('input'); value.autocomplete = 'off';
-    if (['season','disc_number','track_number'].includes(name)) {value.type = 'number'; value.min = '1'; value.max = '999';}
+    if (['season','disc_number','track_count','release_year'].includes(name)) {
+      value.type = 'number'; value.min = '1'; value.max = name === 'release_year' ? '9999' : '999';
+    }
     if (name === 'edition') value.placeholder = 'Optional / leave unknown';
     wrap.appendChild(value);
   }
-  const status = document.createElement('select'); status.dataset.role = 'status'; wrap.appendChild(status);
-  for (const [key, label] of [['unknown','Unknown'],['visible','Visible on retained snapshot'],
-                              ['independent','Independently confirmed']]) {
+  const evidence = document.createElement('details'); evidence.className = 'evidence';
+  element('summary', 'Evidence (optional)', evidence);
+  const status = document.createElement('select'); status.dataset.role = 'status'; evidence.appendChild(status);
+  for (const [key, label] of [['visible','Visible on retained snapshot'],
+                               ['independent','Independently confirmed'],['unknown','Not confirmed']]) {
     const option = element('option', label, status); option.value = key;
   }
-  const evidence = document.createElement('span'); wrap.appendChild(evidence);
+  const evidenceInputs = document.createElement('span'); evidence.appendChild(evidenceInputs);
+  wrap.appendChild(evidence);
   function renderEvidence() {
-    const prior = evidence.querySelector('[data-role=snapshot]')?.value;
-    evidence.replaceChildren();
+    const prior = evidenceInputs.querySelector('[data-role=snapshot]')?.value;
+    const priorReference = evidenceInputs.querySelector('[data-role=reference]')?.value || '';
+    evidenceInputs.replaceChildren();
     if (status.value === 'visible') {
-      const select = document.createElement('select'); select.dataset.role = 'snapshot';
-      for (const row of datasetDraft?.images || []) {
-        const option = element('option', row.image_id.slice(0, 12), select); option.value = row.image_id;
+      const images = datasetDraft?.images || [];
+      if (images.length > 1) {
+        const select = document.createElement('select'); select.dataset.role = 'snapshot';
+        for (const row of images) {
+          const option = element('option', row.image_id.slice(0, 12), select); option.value = row.image_id;
+        }
+        if ([...select.options].some(option => option.value === prior)) select.value = prior;
+        evidenceInputs.appendChild(select);
       }
-      if ([...select.options].some(option => option.value === prior)) select.value = prior;
-      evidence.appendChild(select);
     } else if (status.value === 'independent') {
       const input = document.createElement('input'); input.dataset.role = 'reference';
       input.maxLength = 500; input.placeholder = 'Required source/reference and what it confirms';
-      evidence.appendChild(input);
+      input.value = priorReference; evidenceInputs.appendChild(input);
     }
   }
   status.addEventListener('change', renderEvidence); renderEvidence();
-  if (name === 'media_type') value.addEventListener('change', renderDatasetFields);
   return wrap;
 }
 function resetDatasetForm() {
   const fields = $('dataset-fields'); fields.replaceChildren();
   const advanced = $('dataset-advanced-fields'); advanced.replaceChildren();
   const extra = $('dataset-extra-fields'); extra.replaceChildren();
-  for (const name of truthNames) fieldControl(name, ['franchise','edition'].includes(name) ? advanced : fields);
-  for (const name of extraNames) fieldControl(name, extra);
+  const categoryLabel = element('label', 'Media category ', fields);
+  const category = document.createElement('select'); category.id = 'dataset-category';
+  for (const [key,label] of [['tv','TV series'],['movie','Movie'],['music','Music'],
+                             ['audiobook','Audiobook / audio drama']]) {
+    const option = element('option', label, category); option.value = key;
+  }
+  categoryLabel.appendChild(category);
+  category.addEventListener('change', renderDatasetFields);
+  for (const name of truthNames.filter(name => !['media_type','franchise'].includes(name)))
+    fieldControl(name, name === 'edition' ? advanced : fields);
+  for (const name of extraNames.filter(name => datasetVisible.movie.includes(name) ||
+    datasetVisible.music.includes(name) || datasetVisible.audiobook.includes(name))) fieldControl(name, extra);
   const identifier = $('dataset-identifier'); identifier.replaceChildren();
   fieldControl('printed_identifier', identifier);
   const format = $('dataset-format-field'); format.replaceChildren(); fieldControl('disc_format', format);
@@ -385,7 +409,8 @@ function rememberDatasetForm() {
       snapshot: wrap.querySelector('[data-role=snapshot]')?.value || ''
     };
   }
-  try { sessionStorage.setItem(key, JSON.stringify({values, notes:$('dataset-notes').value})); }
+  try { sessionStorage.setItem(key, JSON.stringify({values, category:$('dataset-category').value,
+    notes:$('dataset-notes').value})); }
   catch (_) { /* In-memory form remains intact if storage is unavailable. */ }
 }
 function recoverDatasetForm() {
@@ -393,60 +418,77 @@ function recoverDatasetForm() {
   try { saved = JSON.parse(sessionStorage.getItem(draftFormKey()) || 'null'); }
   catch (_) { return; }
   if (!saved) return;
+  const category = saved.category || saved.values?.media_type?.value?.[0];
+  if (datasetVisible[category]) $('dataset-category').value = category;
+  renderDatasetFields();
   for (const wrap of document.querySelectorAll('#dataset-form [data-field]')) {
     const row = saved.values?.[wrap.dataset.field];
     if (!row) continue;
     const inputs = [...wrap.querySelectorAll('input:not([data-role=reference]), select:not([data-role])')];
     inputs.forEach((input, index) => { if (row.value[index] !== undefined) input.value = row.value[index]; });
     const status = wrap.querySelector('[data-role=status]');
-    status.value = row.status;
+    status.value = row.status === 'validated' ? 'visible' : row.status;
     status.dispatchEvent(new Event('change'));
     const reference = wrap.querySelector('[data-role=reference]');
     if (reference) reference.value = row.reference;
     const snapshot = wrap.querySelector('[data-role=snapshot]');
     if (snapshot && [...snapshot.options].some(o => o.value === row.snapshot)) snapshot.value = row.snapshot;
+    if (status.value !== 'visible') wrap.querySelector('details').open = true;
   }
   $('dataset-notes').value = saved.notes || '';
   renderDatasetFields();
 }
 function validateDatasetForm() {
   let first = null;
+  const category = $('dataset-category');
+  if (!datasetVisible[category.value]) {
+    $('dataset-message').textContent = 'Select a media category.';
+    category.focus();
+    return false;
+  }
   for (const wrap of document.querySelectorAll('#dataset-form [data-field]')) {
     wrap.querySelector('.field-error')?.remove();
     if (wrap.hidden) continue;
     const name = wrap.dataset.field;
     const status = wrap.querySelector('[data-role=status]').value;
-    if (status === 'unknown') continue;
     const entry = fieldValue(wrap);
     let error = '';
-    if (status === 'independent' && !entry.source.reference)
+    if (status === 'unknown' && hasFieldInput(wrap))
+      error = 'Choose visible or independently confirmed, or clear this value.';
+    else if (status === 'independent' && entry.status === 'validated' && !entry.source.reference)
       error = 'Enter an independent source/reference for this field, or choose Unknown.';
-    else if (name === 'episode_range' && (!entry.value.start && !entry.value.end))
-      error = 'Enter an episode start or end.';
-    else if (['season','disc_number','track_number'].includes(name) && (!Number.isInteger(entry.value) || entry.value < 1 || entry.value > 999))
-      error = 'Enter a number from 1 to 999.';
-    else if (typeof entry.value === 'string' && !entry.value.trim())
-      error = 'Enter a value, or choose Unknown.';
+    else if (entry.status === 'validated' && name === 'episode_range' &&
+      entry.value.start && entry.value.end && entry.value.start > entry.value.end)
+      error = 'First episode must not exceed last episode.';
+    else if (entry.status === 'validated' &&
+      ['season','disc_number','track_count','release_year'].includes(name) &&
+      (!Number.isInteger(entry.value) || entry.value < 1 || entry.value > (name === 'release_year' ? 9999 : 999)))
+      error = 'Enter a positive number in the allowed range.';
     if (error) {
       const message = element('p', `${name.replaceAll('_',' ')}: ${error}`, wrap);
       message.className = 'field-error bad';
+      wrap.querySelector('details').open = true;
       first ||= wrap;
     }
   }
   if (first) { first.scrollIntoView({block:'center'}); first.querySelector('[data-role=reference],input,select')?.focus(); }
   return !first;
 }
+function hasFieldInput(wrap) {
+  return [...wrap.querySelectorAll('input:not([data-role=reference]), select:not([data-role])')]
+    .some(input => input.value.trim() !== '');
+}
 function fieldValue(wrap) {
   if (wrap.hidden) return {status:'unknown', value:null, source:null};
   const name = wrap.dataset.field, status = wrap.querySelector('[data-role=status]').value;
-  if (status === 'unknown') return {status:'unknown', value:null, source:null};
+  if (status === 'unknown' || !hasFieldInput(wrap)) return {status:'unknown', value:null, source:null};
   const value = name === 'episode_range' ? Object.fromEntries([...wrap.querySelectorAll('[data-bound]')]
     .map(input => [input.dataset.bound, input.value ? Number(input.value) : null])) :
-    ['media_type','disc_format'].includes(name) ? wrap.querySelector('select').value :
-    ['season','disc_number','track_number'].includes(name) ? Number(wrap.querySelector('input').value) :
+    name === 'disc_format' ? wrap.querySelector('select').value :
+    ['season','disc_number','track_count','release_year'].includes(name) ? Number(wrap.querySelector('input').value) :
     wrap.querySelector('input').value.trim();
   const source = status === 'visible' ?
-    {kind:'visible', image_id:wrap.querySelector('[data-role=snapshot]').value} :
+    {kind:'visible', image_id:wrap.querySelector('[data-role=snapshot]')?.value || datasetDraft.images[0]?.image_id} :
     {kind:'independent', reference:wrap.querySelector('[data-role=reference]').value.trim()};
   return {status:'validated', value, source};
 }
@@ -486,11 +528,14 @@ function renderDataset(available) {
     const image = document.createElement('img'); image.className = 'photo';
     image.alt = `Full-resolution rotated inspection of capture ${row.image_id}`;
     const base = `/api/dataset/draft/${datasetDraft.draft_id}/${row.image_id}`;
-    const imageUrl = base + (row.inspection ? '-inspection.jpg' : '.jpg');
+    // Always display the already-rotated inspection derivative, never the native
+    // untouched JPEG (which may appear upside-down in a browser).
+    const imageUrl = row.inspection ?
+      `${base}-inspection.jpg?v=${encodeURIComponent(row.inspection.sha256)}` : '';
     wrap.appendChild(image);
     const link = element('a', row.inspection ? 'Open upright inspection at full resolution (browser zoom)' :
-      'Open legacy original at full resolution (unqualified)', wrap);
-    link.href = imageUrl; link.target = '_blank'; link.rel = 'noopener';
+      'Inspection unavailable; retake this legacy snapshot', wrap);
+    if (imageUrl) { link.href = imageUrl; link.target = '_blank'; link.rel = 'noopener'; }
     const original = element('a', ' · Download untouched original', wrap);
     original.href = base + '.jpg'; original.download = `${row.image_id}-original.jpg`;
     if (row.crop) {
@@ -500,11 +545,15 @@ function renderDataset(available) {
     const settings = row.capture_metadata.negotiated || {};
     const dimensions = element('p', 'Loading decoded image dimensions…', wrap);
     const showDimensions = () => {
-      dimensions.textContent = `${row.capture_metadata.captured_utc} · ${image.naturalWidth}×${image.naturalHeight} decoded · ${settings.pixel_format || 'legacy'} ${settings.fps || '?'} fps · original SHA-256 ${row.sha256}`;
+      const width = image.naturalWidth, height = image.naturalHeight;
+      dimensions.textContent = `${row.capture_metadata.captured_utc || 'Capture time unavailable'} · ` +
+        `${width > 0 && height > 0 ? `${width}×${height} decoded` : 'Decoded dimensions unavailable'} · ` +
+        `${settings.pixel_format || 'legacy'} ${settings.fps || '?'} fps · original SHA-256 ${row.sha256}`;
     };
     image.addEventListener('load', showDimensions);
     image.addEventListener('error', () => { dimensions.textContent = 'Image unavailable; cannot verify dimensions.'; });
-    image.src = imageUrl;
+    if (imageUrl) image.src = imageUrl;
+    if (image.complete && image.naturalWidth > 0) showDimensions();
     element('p', qualified ? `${qualified.status}: ${qualified.reason}; sharpness ${qualified.selected_metrics?.sharpness}, peak ${qualified.peak_sharpness}, frames ${qualified.frames_examined}, duration ${qualified.duration_seconds}s` :
       'Legacy snapshot: no quality qualification. Delete / retake before saving.', wrap);
     if (qualified) element('details', '', wrap).appendChild(element('pre', JSON.stringify(row.capture_metadata, null, 2), document.createDocumentFragment()));
@@ -573,22 +622,19 @@ $('dataset-capture').addEventListener('click', async () => {
    const timer = setTimeout(() => controller.abort(), 15000);
    let uncertain = false;
    try {
-    const fields = Object.fromEntries(truthNames.map(name => {
-      const wrap = document.querySelector(`#dataset-form [data-field=${name}]`);
-      return [name, fieldValue(wrap)];
-    }));
-    const category = document.querySelector('#dataset-fields [data-field=media_type] select').value;
-    const categorySource = fields.media_type.status === 'validated' ? fields.media_type.source : null;
-    if (['music','audiobook'].includes(category)) fields.media_type = {status:'unknown',value:null,source:null};
-    const additionalFields = Object.fromEntries(extraNames.filter(name =>
-      datasetVisible[category].includes(name)).map(name =>
-      [name, fieldValue(document.querySelector(`#dataset-extra-fields [data-field=${name}]`))]));
+     const category = $('dataset-category').value;
+     const fields = Object.fromEntries(truthNames.map(name => [name,
+       ['media_type','franchise'].includes(name) ? {status:'unknown',value:null,source:null} :
+       fieldValue(document.querySelector(`#dataset-form [data-field=${name}]`))]));
+     const additionalFields = Object.fromEntries(extraNames.filter(name =>
+       datasetVisible[category].includes(name)).map(name =>
+       [name, fieldValue(document.querySelector(`#dataset-extra-fields [data-field=${name}]`))]));
     const identifier = fieldValue(document.querySelector('#dataset-identifier [data-field]'));
     const discFormat = fieldValue(document.querySelector('#dataset-format-field [data-field]'));
      const saved = await api('/api/dataset/save', {method:'POST',headers:{'Content-Type':'application/json'},
        signal:controller.signal,
-      body:JSON.stringify({draft_id:datasetDraft.draft_id, fields, media_category:category,
-        media_category_source:categorySource, additional_fields:additionalFields, disc_format:discFormat,
+       body:JSON.stringify({draft_id:datasetDraft.draft_id, fields, media_category:category,
+         media_category_source:null, additional_fields:additionalFields, disc_format:discFormat,
         printed_identifier:identifier.status === 'unknown' ? null :
           {value:identifier.value, source:identifier.source}, notes:$('dataset-notes').value})});
      localStorage.removeItem('uarm-dataset-draft');

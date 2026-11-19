@@ -16,15 +16,17 @@ Neither a scan nor inference nor a media file is created by this feature.
      are rejected with a reason. Inspect the upright full-resolution link
     (browser zoom); **Delete / retake this snapshot** if unsuitable.
    You may retain up to eight distinct views of the same physical disc.
-3. Choose TV, movie, music or audiobook. Only category-relevant fields are
-   shown; franchise, edition, identifier and notes are under optional advanced
-   metadata. For each supplied fact select **Visible on retained snapshot**
-   (pick the exact snapshot) or **Independently confirmed** (provide a reference);
-   otherwise leave it **Unknown**. A cover or booklet is not disc evidence.
-   Music and audiobook facts are kept as provenance-bearing supplemental truth:
-   V3's unsupported movie/TV `media_type` remains unknown. Enter a format with
-   provenance if known. At least one fact needs validated, sourced information;
-   the explicit **Save disc and ground truth** action commits it.
+ 3. Choose TV, movie, music or audiobook. Only category-relevant identification
+    fields appear. Franchise is not requested; edition and printed identifier
+    are optional advanced fields. Leave unknown values blank. Entered values
+    default to **Visible on retained snapshot** only if the printed fact is
+    actually in the disc photograph; otherwise open that field's optional
+    Evidence control, select **Independently confirmed**, and provide a source.
+    With multiple photographs, choose which retained image supports a visible
+    fact. A cover or booklet is not disc evidence. Media category is recorded
+    separately and is not automatically presented as photograph-verified V3
+    `media_type`. Supplemental music, audiobook, movie year and track-count
+    fields retain their own provenance. Select a disc format only when known.
 4. Select **Save disc and ground truth**, then **New / next disc**. All retained
    views share a single physical-disc ID and the same validated truth. Drafts
    survive page reload in the same browser; only saved discs enter the manifest.
@@ -41,9 +43,7 @@ Neither a scan nor inference nor a media file is created by this feature.
   is required for qualified snapshots; YUYV capture does not qualify.
   Captures record confirmed negotiated settings, control readouts,
  frame counts, brightness, contrast, motion, sharpness, duration and hashes.
- The old upside-down draft predates these checks and cannot be saved; delete and
- retake it only after operator inspection. The V3
-loader verifies each image hash and groups images by physical-disc ID.
+  The V3 loader verifies each image hash and groups images by physical-disc ID.
 
 The V3 runner's `--no-v1-regression` option allows a future independent
 webcam-only run with an explicit `--import-dir` pointing to this directory
