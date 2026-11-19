@@ -231,6 +231,21 @@ class Handler(BaseHTTPRequestHandler):
         if not self._authorized():
             return
         route = urlsplit(self.path)
+        if route.path == '/api/dataset/save-status':
+            from .disc_dataset import Dataset, ID
+            try:
+                draft_id = parse_qs(route.query).get('draft_id', [''])[0]
+                if not ID.fullmatch(draft_id):
+                    raise ValueError('invalid draft ID')
+                dataset = Dataset(self.server.state_root)
+                rows = [r for r in dataset._manifest()['images']
+                        if r.get('physical_disc_id') == draft_id]
+                self._send({'state': 'saved' if rows else
+                            'draft' if (dataset.drafts / (draft_id + '.json')).is_file() else 'unknown',
+                            'physical_disc_id': draft_id, 'images': len(rows)})
+            except (ValueError, OSError, KeyError, TypeError):
+                self._send({'error': 'dataset save status unavailable'}, 409)
+            return
         if route.path.startswith('/api/dataset/draft/'):
             from .disc_dataset import Dataset
             suffix = route.path.removeprefix('/api/dataset/draft/').split('/')
@@ -323,6 +338,7 @@ class Handler(BaseHTTPRequestHandler):
             data = (Path(__file__).parent / 'static' / 'index.html').read_bytes()
             self.send_response(200)
             self.send_header('Content-Type', 'text/html; charset=utf-8')
+            self.send_header('Cache-Control', 'no-store')
             self.send_header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'")
             self.send_header('Content-Length', str(len(data)))
             self.end_headers()
@@ -333,6 +349,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header('Content-Type', 'text/css; charset=utf-8' if route.path == '/style.css'
                              else 'text/javascript; charset=utf-8')
+            self.send_header('Cache-Control', 'no-store')
             self.send_header('Content-Length', str(len(data)))
             self.end_headers()
             self.wfile.write(data)
@@ -695,11 +712,16 @@ class Handler(BaseHTTPRequestHandler):
                     with self.server.lock:
                         if self.server.active:
                             raise ValueError('camera or physical job active')
+                        self.server.active.add('dataset_save')
+                    try:
                         result = dataset.save(body['draft_id'], body['fields'],
                             disc_format=body['disc_format'], printed_identifier=body['printed_identifier'],
                             notes=body['notes'], media_category=body.get('media_category'),
                             media_category_source=body.get('media_category_source'),
                             additional_fields=body.get('additional_fields'))
+                    finally:
+                        with self.server.lock:
+                            self.server.active.discard('dataset_save')
                 else:
                     self._send({'error': 'not found'}, 404)
                     return

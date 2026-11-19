@@ -371,6 +371,71 @@ function resetDatasetForm() {
   renderDatasetFields();
   $('dataset-notes').value = '';
 }
+function draftFormKey() { return datasetDraft ? `uarm-dataset-form-${datasetDraft.draft_id}` : null; }
+function rememberDatasetForm() {
+  const key = draftFormKey();
+  if (!key) return;
+  const values = {};
+  for (const wrap of document.querySelectorAll('#dataset-form [data-field]')) {
+    values[wrap.dataset.field] = {
+      status: wrap.querySelector('[data-role=status]').value,
+      value: [...wrap.querySelectorAll('input:not([data-role=reference]), select:not([data-role])')]
+        .map(input => input.value),
+      reference: wrap.querySelector('[data-role=reference]')?.value || '',
+      snapshot: wrap.querySelector('[data-role=snapshot]')?.value || ''
+    };
+  }
+  try { sessionStorage.setItem(key, JSON.stringify({values, notes:$('dataset-notes').value})); }
+  catch (_) { /* In-memory form remains intact if storage is unavailable. */ }
+}
+function recoverDatasetForm() {
+  let saved;
+  try { saved = JSON.parse(sessionStorage.getItem(draftFormKey()) || 'null'); }
+  catch (_) { return; }
+  if (!saved) return;
+  for (const wrap of document.querySelectorAll('#dataset-form [data-field]')) {
+    const row = saved.values?.[wrap.dataset.field];
+    if (!row) continue;
+    const inputs = [...wrap.querySelectorAll('input:not([data-role=reference]), select:not([data-role])')];
+    inputs.forEach((input, index) => { if (row.value[index] !== undefined) input.value = row.value[index]; });
+    const status = wrap.querySelector('[data-role=status]');
+    status.value = row.status;
+    status.dispatchEvent(new Event('change'));
+    const reference = wrap.querySelector('[data-role=reference]');
+    if (reference) reference.value = row.reference;
+    const snapshot = wrap.querySelector('[data-role=snapshot]');
+    if (snapshot && [...snapshot.options].some(o => o.value === row.snapshot)) snapshot.value = row.snapshot;
+  }
+  $('dataset-notes').value = saved.notes || '';
+  renderDatasetFields();
+}
+function validateDatasetForm() {
+  let first = null;
+  for (const wrap of document.querySelectorAll('#dataset-form [data-field]')) {
+    wrap.querySelector('.field-error')?.remove();
+    if (wrap.hidden) continue;
+    const name = wrap.dataset.field;
+    const status = wrap.querySelector('[data-role=status]').value;
+    if (status === 'unknown') continue;
+    const entry = fieldValue(wrap);
+    let error = '';
+    if (status === 'independent' && !entry.source.reference)
+      error = 'Enter an independent source/reference for this field, or choose Unknown.';
+    else if (name === 'episode_range' && (!entry.value.start && !entry.value.end))
+      error = 'Enter an episode start or end.';
+    else if (['season','disc_number','track_number'].includes(name) && (!Number.isInteger(entry.value) || entry.value < 1 || entry.value > 999))
+      error = 'Enter a number from 1 to 999.';
+    else if (typeof entry.value === 'string' && !entry.value.trim())
+      error = 'Enter a value, or choose Unknown.';
+    if (error) {
+      const message = element('p', `${name.replaceAll('_',' ')}: ${error}`, wrap);
+      message.className = 'field-error bad';
+      first ||= wrap;
+    }
+  }
+  if (first) { first.scrollIntoView({block:'center'}); first.querySelector('[data-role=reference],input,select')?.focus(); }
+  return !first;
+}
 function fieldValue(wrap) {
   if (wrap.hidden) return {status:'unknown', value:null, source:null};
   const name = wrap.dataset.field, status = wrap.querySelector('[data-role=status]').value;
@@ -392,8 +457,20 @@ async function datasetStatus() {
       (status.capture_available ? '' : ' · Host camera capture unavailable');
     const id = localStorage.getItem('uarm-dataset-draft');
     if (id && !datasetDraft) {
-      try { datasetDraft = await api(`/api/dataset/draft/${encodeURIComponent(id)}`); resetDatasetForm(); }
-      catch (_) {localStorage.removeItem('uarm-dataset-draft');}
+      try {
+        const result = await api(`/api/dataset/save-status?draft_id=${encodeURIComponent(id)}`);
+        if (result.state === 'saved') {
+          localStorage.removeItem('uarm-dataset-draft');
+          try { sessionStorage.removeItem(`uarm-dataset-form-${id}`); } catch (_) {}
+          $('dataset-message').textContent = `Saved disc ${id} with ${result.images} snapshots (confirmed after reconnect).`;
+        } else if (result.state === 'draft') {
+          datasetDraft = await api(`/api/dataset/draft/${encodeURIComponent(id)}`);
+          resetDatasetForm(); recoverDatasetForm();
+        } else throw Error('Draft status uncertain; do not resubmit until checked.');
+      }
+      catch (_) {
+        $('dataset-message').textContent = 'Unable to verify saved draft status. Existing draft ID and form entries are preserved; do not create a duplicate disc.';
+      }
     }
     renderDataset(status.capture_available);
   } catch (err) { $('dataset-message').textContent = err.message; }
@@ -472,9 +549,30 @@ $('dataset-capture').addEventListener('click', async () => {
   } catch (err) {$('dataset-message').textContent = err.message;}
   finally {datasetBusy = false; cameraPauseUntil = 0; await datasetStatus(); refresh();}
 });
-$('dataset-form').addEventListener('submit', async event => {
-  event.preventDefault();
-  try {
+ $('dataset-form').addEventListener('submit', async event => {
+   event.preventDefault();
+   if (datasetBusy || !datasetDraft) return;
+   rememberDatasetForm();
+   if (!validateDatasetForm()) {
+     $('dataset-message').textContent = 'Save blocked: correct the highlighted fields. Your entries are preserved.';
+     return;
+   }
+   const legacy = datasetDraft.images.filter(row =>
+     row.capture_metadata?.qualification?.status !== 'qualified' || !row.inspection);
+   if (legacy.length) {
+     $('dataset-message').textContent = `Save blocked: ${legacy.length} legacy or unqualified snapshot(s) in this draft. Delete / retake those snapshots; the other images and form entries remain intact.`;
+     return;
+   }
+   datasetBusy = true;
+   const button = $('dataset-form').querySelector('[type=submit]');
+   button.disabled = true;
+   $('dataset-message').textContent = 'Saving disc and ground truth…';
+   $('dataset-form').setAttribute('aria-busy', 'true');
+   const draftId = datasetDraft.draft_id;
+   const controller = new AbortController();
+   const timer = setTimeout(() => controller.abort(), 15000);
+   let uncertain = false;
+   try {
     const fields = Object.fromEntries(truthNames.map(name => {
       const wrap = document.querySelector(`#dataset-form [data-field=${name}]`);
       return [name, fieldValue(wrap)];
@@ -487,16 +585,52 @@ $('dataset-form').addEventListener('submit', async event => {
       [name, fieldValue(document.querySelector(`#dataset-extra-fields [data-field=${name}]`))]));
     const identifier = fieldValue(document.querySelector('#dataset-identifier [data-field]'));
     const discFormat = fieldValue(document.querySelector('#dataset-format-field [data-field]'));
-    const saved = await api('/api/dataset/save', {method:'POST',headers:{'Content-Type':'application/json'},
+     const saved = await api('/api/dataset/save', {method:'POST',headers:{'Content-Type':'application/json'},
+       signal:controller.signal,
       body:JSON.stringify({draft_id:datasetDraft.draft_id, fields, media_category:category,
         media_category_source:categorySource, additional_fields:additionalFields, disc_format:discFormat,
         printed_identifier:identifier.status === 'unknown' ? null :
           {value:identifier.value, source:identifier.source}, notes:$('dataset-notes').value})});
-    localStorage.removeItem('uarm-dataset-draft'); datasetDraft = null;
+     localStorage.removeItem('uarm-dataset-draft');
+     try { sessionStorage.removeItem(draftFormKey()); } catch (_) {}
+     datasetDraft = null;
     $('dataset-message').textContent = `Saved disc ${saved.physical_disc_id} with ${saved.images} original snapshots. Select New / next disc.`;
     resetDatasetForm(); await datasetStatus();
-  } catch (err) {$('dataset-message').textContent = err.message;}
-});
+   } catch (err) {
+     if (err.name === 'AbortError' || err instanceof TypeError) {
+       try {
+         const statusController = new AbortController();
+         const statusTimer = setTimeout(() => statusController.abort(), 5000);
+         let result;
+         try {
+           result = await api(`/api/dataset/save-status?draft_id=${encodeURIComponent(draftId)}`,
+             {signal:statusController.signal});
+         } finally { clearTimeout(statusTimer); }
+         if (result.state === 'saved') {
+           localStorage.removeItem('uarm-dataset-draft');
+           try { sessionStorage.removeItem(draftFormKey()); } catch (_) {}
+           datasetDraft = null;
+           $('dataset-message').textContent = `Saved disc ${draftId} with ${result.images} snapshots (confirmed after response timeout).`;
+           resetDatasetForm(); await datasetStatus();
+         } else {
+           $('dataset-message').textContent = 'Save timed out; draft and entries preserved. Check save status before retrying.';
+         }
+       } catch (_) {
+         $('dataset-message').textContent = 'Save status uncertain. Draft and entries preserved; do not submit again until status can be checked.';
+         uncertain = true;
+         return;
+       }
+     } else $('dataset-message').textContent = `Save failed: ${err.message}. Entries preserved.`;
+   } finally {
+     clearTimeout(timer);
+     datasetBusy = false;
+     $('dataset-form').removeAttribute('aria-busy');
+     if (datasetDraft) button.disabled = uncertain;
+     renderDataset(true);
+   }
+ });
+ $('dataset-form').addEventListener('input', rememberDatasetForm);
+ $('dataset-form').addEventListener('change', rememberDatasetForm);
 let masterlistRows = [];
 function renderMasterlists() {
   const list = $('masterlist-list'), selector = $('masterlist-select');

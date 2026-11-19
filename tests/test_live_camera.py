@@ -138,7 +138,7 @@ class LiveCameraTests(unittest.TestCase):
                 self.assertEqual(run.call_count, 4)
             path.write_text(json.dumps({'device':'/dev/video0','controls':
                 {'focus_automatic_continuous':0,'focus_absolute':80,'auto_exposure':3}}))
-            with self.assertRaises(ValueError):
+            with patch('uarm.hardware.owner_free'), self.assertRaises(ValueError):
                 apply_camera_settings(root, '/dev/video0')
 
     def test_sparse_print_is_qualified_but_gaussian_blur_is_not(self):

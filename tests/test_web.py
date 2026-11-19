@@ -255,6 +255,7 @@ class WebTests(unittest.TestCase):
     def test_local_dashboard_history_and_review(self):
         with urllib.request.urlopen(self.base) as response:
             html = response.read()
+            self.assertEqual(response.headers['Cache-Control'], 'no-store')
             self.assertIn(b'Universal Autonomous Ripping Machine', html)
             self.assertIn(b'id="camera-tile"', html)
             self.assertIn(b'id="benchmark-live-preview"', html)
@@ -309,10 +310,15 @@ class WebTests(unittest.TestCase):
             self.assertIn(b'dataset-advanced-fields', html)
         with urllib.request.urlopen(self.base+'/app.js') as response:
             script = response.read()
+            self.assertEqual(response.headers['Cache-Control'], 'no-store')
             self.assertIn(b'image.naturalWidth', script)
             self.assertIn(b'additional_fields:additionalFields', script)
             self.assertNotIn(b'dataset-disc-attest', script)
+            self.assertIn(b'AbortController', script)
+            self.assertIn(b'Saving disc and ground truth', script)
+            self.assertIn(b'field-error', script)
         draft = self.post('/api/dataset/new', {})['draft_id']
+        self.assertEqual(self.get('/api/dataset/save-status?draft_id='+draft)['state'], 'draft')
         jpeg = b'\xff\xd8' + b'fixture-webcam-frame' * 50 + b'\xff\xd9'
         camera = {'camera_device':'/dev/video0', 'width':3840,'height':2160,
                   'captured_utc':'2026-11-09T00:00:00+00:00','full_frame_unprocessed':True,
@@ -341,9 +347,52 @@ class WebTests(unittest.TestCase):
                     'printed_identifier':None,'notes':'Fixture only; no physical media'}
         saved = self.post('/api/dataset/save', payload)
         self.assertEqual(saved['images'], 1)
+        self.assertEqual(self.get('/api/dataset/save-status?draft_id='+draft)['state'], 'saved')
+        self.assertEqual(self.get('/api/dataset/save-status?draft_id='+draft)['images'], 1)
+        with self.assertRaises(urllib.error.HTTPError) as duplicate:
+            self.post('/api/dataset/save', payload)
+        duplicate.exception.close()
         self.assertEqual(self.get('/api/dataset/status')['disc_count'], 1)
         self.assertFalse((Path(self.tmp.name) / 'released').exists())
         self.assertFalse((Path(self.tmp.name) / 'detention').exists())
+
+    def test_failed_tv_provenance_and_legacy_image_preserve_draft_without_manifest(self):
+        from uarm.disc_dataset import Dataset
+        root = Path(self.tmp.name)
+        dataset = Dataset(root)
+        draft = dataset.new()['draft_id']
+        data = b'\xff\xd8' + b'fixture-photo' * 65 + b'\xff\xd9'
+        camera = {'camera_device':'/dev/video0','full_frame_unprocessed':True,
+            'negotiated':{'width':3840,'height':2160,'fps':15,'pixel_format':'MJPG'},
+            'qualification':{'status':'qualified','stable_count':16,'frames_examined':20,
+                             'selected_metrics':{'sharpness':85,'stable':True}}}
+        row = dataset.add(draft,data,camera,data,data)
+        fields = {name:{'status':'unknown','value':None,'source':None} for name in FIELDS}
+        fields['media_type']={'status':'validated','value':'tv',
+            'source':{'kind':'independent','reference':''}}
+        fields['series']={'status':'validated','value':'Voyager',
+            'source':{'kind':'visible','image_id':row['image_id']}}
+        payload={'draft_id':draft,'fields':fields,'media_category':'tv',
+                 'media_category_source':fields['media_type']['source'],
+                 'disc_format':{'status':'unknown','value':None,'source':None},
+                 'printed_identifier':None,'notes':''}
+        with self.assertRaises(urllib.error.HTTPError) as failed:
+            self.post('/api/dataset/save', payload)
+        self.assertIn(b'media_type: independent confirmation needs provenance', failed.exception.read())
+        failed.exception.close()
+        self.assertFalse(dataset.manifest.exists())
+        self.assertEqual(self.get('/api/dataset/save-status?draft_id='+draft)['state'],'draft')
+        self.assertEqual((dataset.drafts/draft/(row['image_id']+'.jpg')).read_bytes(),data)
+        fields['media_type']['source']['reference']='Operator-confirmed disc category'
+        dataset.get(draft)['images']  # Draft and submitted fields have not been destroyed.
+        legacy = dataset.get(draft)
+        legacy['images'][0]['capture_metadata'].pop('qualification')
+        (dataset.drafts/(draft+'.json')).write_text(json.dumps(legacy))
+        with self.assertRaises(urllib.error.HTTPError) as failed:
+            self.post('/api/dataset/save', payload)
+        self.assertIn(b'legacy or unqualified', failed.exception.read())
+        failed.exception.close()
+        self.assertFalse(dataset.manifest.exists())
 
     def test_dataset_music_category_keeps_v3_media_type_unknown_and_sourced_track(self):
         draft = self.post('/api/dataset/new', {})['draft_id']

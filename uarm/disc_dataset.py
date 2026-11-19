@@ -199,7 +199,11 @@ class Dataset:
                 raise ValueError('invalid field value: ' + key)
             if key == 'media_type' and value not in ('movie', 'tv'):
                 raise ValueError('invalid media type')
-            truth[key] = {'status': status, 'value': value, 'sources': [Dataset._source(source)]}
+            try:
+                provenance = Dataset._source(source)
+            except ValueError as exc:
+                raise ValueError(key + ': ' + str(exc)) from exc
+            truth[key] = {'status': status, 'value': value, 'sources': [provenance]}
         return truth
 
     def save(self, draft_id, fields, *, disc_format, printed_identifier=None, notes='',
