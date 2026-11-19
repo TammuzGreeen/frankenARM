@@ -19,7 +19,9 @@ The initiating user specification (October 29, 2026) is the complete authority. 
 - The user has authorized routine implementation, tests, deployment and normal
   operation on the designated `/dev/sr0` + `/dev/sg0` drive and `/dev/video0`
   shared camera, using UARM `state/`, `/srv/uarm/detained` and
-  `/srv/uarm/released/{movies,tv,music,audiobooks}`. Preserve the hardware
+  `/srv/uarm/released/{movies,tv,music,audiobooks}`. Preserve the approved
+  mechanism's identity across Linux optical node renumbering; do not authorize
+  another drive just because it occupies the old device path. Keep hardware
   ownership, filesystem, identification, technical verification, privacy,
   collision and recovery gates. Keep Web device-free and legacy ARM/Recognition
   Helper untouched. Engram is optional and only receives eligible verified
