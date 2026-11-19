@@ -167,12 +167,26 @@ async def capture_snapshot(state_root, camera, *, fuser=subprocess.run,
         raise QualificationError('unqualified host camera device')
     if not shutil.which('ffmpeg'):
         raise QualificationError('camera encoder unavailable')
-    owner_free((camera,), runner=fuser)
+    shared_socket = Path(state_root).resolve() / 'camera-preview.sock'
+    shared = not shared_socket.is_symlink() and shared_socket.is_socket()
+    if not shared:
+        owner_free((camera,), runner=fuser)
     folder = Path(state_root).resolve() / 'snapshots'
     if folder.is_symlink():
         raise QualificationError('unsafe snapshot directory')
     camera_reader = webcam(str(camera), enabled=True, **(camera_options or {}))
-    if with_original:
+    if shared:
+        from .camera_client import capture_host_frame
+        import cv2
+        import numpy as np
+        original, metadata, inspection, frame = await asyncio.to_thread(capture_host_frame, shared_socket)
+        if metadata['camera_device'] != str(camera):
+            raise QualificationError('shared camera does not match configured device')
+        decoded = cv2.imdecode(np.frombuffer(frame, dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
+        if decoded is None:
+            raise QualificationError('shared disc crop unavailable')
+        gray = cv2.resize(decoded, (64,64)).tobytes()
+    elif with_original:
         frame, gray, original = await camera_reader.capture(with_original=True)
     else:
         frame, gray = await camera_reader.capture()
@@ -180,6 +194,10 @@ async def capture_snapshot(state_root, camera, *, fuser=subprocess.run,
              if save else None)
     if with_original and saved is not None:
         webcam.save(original, folder, saved.stem + '-full.jpg')
+    if shared and saved is not None:
+        if not with_original:
+            webcam.save(original, folder, saved.stem + '-full.jpg')
+        webcam.save(inspection, folder, saved.stem + '-inspection.jpg')
     return ((saved, gray, frame, original) if with_original else (saved, gray, frame)) if with_frame else (saved, gray) if with_metrics else saved
 
 

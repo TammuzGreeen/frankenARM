@@ -288,10 +288,215 @@ async function history(append = false) {
 }
 for (const button of document.querySelectorAll('[data-tab]')) button.addEventListener('click', () => {
   activeTab = button.dataset.tab;
-  for (const id of ['dashboard','history','settings']) $(id).hidden = id !== activeTab;
+  for (const id of ['dashboard','history','dataset','settings']) $(id).hidden = id !== activeTab;
   if (activeTab === 'history') {offset = 0; history();}
+  if (activeTab === 'dataset') datasetStatus();
 });
 $('more').addEventListener('click', () => history(true));
+let datasetDraft = null, datasetBusy = false;
+const truthNames = ['media_type','title','franchise','series','season','disc_number','episode_range','edition'];
+const extraNames = ['artist','album','track_number','track_title','book_title','author'];
+const datasetVisible = {
+  tv: ['series','season','disc_number','episode_range'],
+  movie: ['title','disc_number'],
+  music: ['artist','album','disc_number','track_number','track_title'],
+  audiobook: ['book_title','author','disc_number','track_number','track_title']
+};
+function renderDatasetFields() {
+  const category = document.querySelector('#dataset-fields [data-field=media_type] select').value;
+  for (const wrap of document.querySelectorAll('#dataset-fields [data-field], #dataset-extra-fields [data-field], #dataset-advanced-fields [data-field]')) {
+    const name = wrap.dataset.field;
+    wrap.hidden = name !== 'media_type' && !datasetVisible[category].includes(name) &&
+      !(name === 'edition' || (name === 'franchise' && ['tv','movie'].includes(category)));
+  }
+}
+function fieldControl(name, parent) {
+  const wrap = element('div', '', parent); wrap.className = 'source'; wrap.dataset.field = name;
+  element('strong', name.replaceAll('_', ' '), wrap);
+  let value;
+  if (name === 'media_type' || name === 'disc_format') {
+    value = document.createElement('select');
+    for (const v of name === 'media_type' ? ['tv','movie','music','audiobook'] : ['dvd','blu-ray','cd']) {
+      const opt = element('option', v, value); opt.value = v;
+    }
+    wrap.appendChild(value);
+  } else if (name === 'episode_range') {
+    value = document.createElement('span'); wrap.appendChild(value);
+    for (const label of ['start','end']) {
+      const input = document.createElement('input'); input.type = 'number'; input.min = '1';
+      input.max = '999'; input.placeholder = label; input.dataset.bound = label; value.appendChild(input);
+    }
+  } else {
+    value = document.createElement('input'); value.autocomplete = 'off';
+    if (['season','disc_number','track_number'].includes(name)) {value.type = 'number'; value.min = '1'; value.max = '999';}
+    if (name === 'edition') value.placeholder = 'Optional / leave unknown';
+    wrap.appendChild(value);
+  }
+  const status = document.createElement('select'); status.dataset.role = 'status'; wrap.appendChild(status);
+  for (const [key, label] of [['unknown','Unknown'],['visible','Visible on retained snapshot'],
+                              ['independent','Independently confirmed']]) {
+    const option = element('option', label, status); option.value = key;
+  }
+  const evidence = document.createElement('span'); wrap.appendChild(evidence);
+  function renderEvidence() {
+    const prior = evidence.querySelector('[data-role=snapshot]')?.value;
+    evidence.replaceChildren();
+    if (status.value === 'visible') {
+      const select = document.createElement('select'); select.dataset.role = 'snapshot';
+      for (const row of datasetDraft?.images || []) {
+        const option = element('option', row.image_id.slice(0, 12), select); option.value = row.image_id;
+      }
+      if ([...select.options].some(option => option.value === prior)) select.value = prior;
+      evidence.appendChild(select);
+    } else if (status.value === 'independent') {
+      const input = document.createElement('input'); input.dataset.role = 'reference';
+      input.maxLength = 500; input.placeholder = 'Required source/reference and what it confirms';
+      evidence.appendChild(input);
+    }
+  }
+  status.addEventListener('change', renderEvidence); renderEvidence();
+  if (name === 'media_type') value.addEventListener('change', renderDatasetFields);
+  return wrap;
+}
+function resetDatasetForm() {
+  const fields = $('dataset-fields'); fields.replaceChildren();
+  const advanced = $('dataset-advanced-fields'); advanced.replaceChildren();
+  const extra = $('dataset-extra-fields'); extra.replaceChildren();
+  for (const name of truthNames) fieldControl(name, ['franchise','edition'].includes(name) ? advanced : fields);
+  for (const name of extraNames) fieldControl(name, extra);
+  const identifier = $('dataset-identifier'); identifier.replaceChildren();
+  fieldControl('printed_identifier', identifier);
+  const format = $('dataset-format-field'); format.replaceChildren(); fieldControl('disc_format', format);
+  $('dataset-advanced').open = false;
+  renderDatasetFields();
+  $('dataset-notes').value = '';
+}
+function fieldValue(wrap) {
+  if (wrap.hidden) return {status:'unknown', value:null, source:null};
+  const name = wrap.dataset.field, status = wrap.querySelector('[data-role=status]').value;
+  if (status === 'unknown') return {status:'unknown', value:null, source:null};
+  const value = name === 'episode_range' ? Object.fromEntries([...wrap.querySelectorAll('[data-bound]')]
+    .map(input => [input.dataset.bound, input.value ? Number(input.value) : null])) :
+    ['media_type','disc_format'].includes(name) ? wrap.querySelector('select').value :
+    ['season','disc_number','track_number'].includes(name) ? Number(wrap.querySelector('input').value) :
+    wrap.querySelector('input').value.trim();
+  const source = status === 'visible' ?
+    {kind:'visible', image_id:wrap.querySelector('[data-role=snapshot]').value} :
+    {kind:'independent', reference:wrap.querySelector('[data-role=reference]').value.trim()};
+  return {status:'validated', value, source};
+}
+async function datasetStatus() {
+  try {
+    const status = await api('/api/dataset/status');
+    $('dataset-status').textContent = `${status.disc_count} discs · ${status.image_count} snapshots saved · ${status.manifest}` +
+      (status.capture_available ? '' : ' · Host camera capture unavailable');
+    const id = localStorage.getItem('uarm-dataset-draft');
+    if (id && !datasetDraft) {
+      try { datasetDraft = await api(`/api/dataset/draft/${encodeURIComponent(id)}`); resetDatasetForm(); }
+      catch (_) {localStorage.removeItem('uarm-dataset-draft');}
+    }
+    renderDataset(status.capture_available);
+  } catch (err) { $('dataset-message').textContent = err.message; }
+}
+function renderDataset(available) {
+  $('dataset-new').disabled = !!datasetDraft || datasetBusy;
+  $('dataset-capture').disabled = !available || !datasetDraft || datasetBusy || datasetDraft.images.length >= 8;
+  $('dataset-form').hidden = !datasetDraft || !datasetDraft.images.length;
+  const panel = $('dataset-images'); panel.replaceChildren();
+  for (const row of datasetDraft?.images || []) {
+    const wrap = element('div', '', panel); wrap.className = 'source';
+    const qualified = row.capture_metadata.qualification;
+    const image = document.createElement('img'); image.className = 'photo';
+    image.alt = `Full-resolution rotated inspection of capture ${row.image_id}`;
+    const base = `/api/dataset/draft/${datasetDraft.draft_id}/${row.image_id}`;
+    const imageUrl = base + (row.inspection ? '-inspection.jpg' : '.jpg');
+    wrap.appendChild(image);
+    const link = element('a', row.inspection ? 'Open upright inspection at full resolution (browser zoom)' :
+      'Open legacy original at full resolution (unqualified)', wrap);
+    link.href = imageUrl; link.target = '_blank'; link.rel = 'noopener';
+    const original = element('a', ' · Download untouched original', wrap);
+    original.href = base + '.jpg'; original.download = `${row.image_id}-original.jpg`;
+    if (row.crop) {
+      const cropped = element('a', ' · Inspect disc-region crop', wrap);
+      cropped.href = base + '-crop.jpg'; cropped.target = '_blank'; cropped.rel = 'noopener';
+    }
+    const settings = row.capture_metadata.negotiated || {};
+    const dimensions = element('p', 'Loading decoded image dimensions…', wrap);
+    const showDimensions = () => {
+      dimensions.textContent = `${row.capture_metadata.captured_utc} · ${image.naturalWidth}×${image.naturalHeight} decoded · ${settings.pixel_format || 'legacy'} ${settings.fps || '?'} fps · original SHA-256 ${row.sha256}`;
+    };
+    image.addEventListener('load', showDimensions);
+    image.addEventListener('error', () => { dimensions.textContent = 'Image unavailable; cannot verify dimensions.'; });
+    image.src = imageUrl;
+    element('p', qualified ? `${qualified.status}: ${qualified.reason}; sharpness ${qualified.selected_metrics?.sharpness}, peak ${qualified.peak_sharpness}, frames ${qualified.frames_examined}, duration ${qualified.duration_seconds}s` :
+      'Legacy snapshot: no quality qualification. Delete / retake before saving.', wrap);
+    if (qualified) element('details', '', wrap).appendChild(element('pre', JSON.stringify(row.capture_metadata, null, 2), document.createDocumentFragment()));
+    const remove = element('button', 'Delete / retake this snapshot', wrap); remove.type = 'button';
+    remove.disabled = datasetBusy;
+    remove.addEventListener('click', async () => {
+      try {
+        datasetBusy = true; const deleted = await api('/api/dataset/delete', {method:'POST',
+          headers:{'Content-Type':'application/json'}, body:JSON.stringify({draft_id:datasetDraft.draft_id,image_id:row.image_id})});
+        datasetDraft = deleted;
+        for (const field of document.querySelectorAll('#dataset-form [data-field]')) {
+          const status = field.querySelector('[data-role=status]');
+          if (status.value === 'visible') status.dispatchEvent(new Event('change'));
+        }
+        await datasetStatus();
+      } catch (err) { $('dataset-message').textContent = err.message; }
+      finally {datasetBusy = false; renderDataset(available);}
+    });
+  }
+}
+$('dataset-new').addEventListener('click', async () => {
+  try {
+    datasetDraft = await api('/api/dataset/new', {method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+    localStorage.setItem('uarm-dataset-draft', datasetDraft.draft_id);
+    resetDatasetForm(); $('dataset-message').textContent = 'Present one physical disc; capture one or more full-frame snapshots.';
+    await datasetStatus();
+  } catch (err) {$('dataset-message').textContent = err.message;}
+});
+$('dataset-capture').addEventListener('click', async () => {
+  try {
+    datasetBusy = true; stopCamera(30000); renderDataset(false);
+    await new Promise(resolve => setTimeout(resolve, 1200));
+    const row = await api('/api/dataset/capture', {method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({draft_id:datasetDraft.draft_id})});
+    datasetDraft.images.push(row);
+    $('dataset-message').textContent = 'Inspect the full-frame still; delete it to retake before saving.';
+    // Rebuild snapshot selectors to include the newly captured view.
+    for (const wrap of document.querySelectorAll('#dataset-form [data-field]')) {
+      const status = wrap.querySelector('[data-role=status]');
+      if (status.value === 'visible') status.dispatchEvent(new Event('change'));
+    }
+  } catch (err) {$('dataset-message').textContent = err.message;}
+  finally {datasetBusy = false; cameraPauseUntil = 0; await datasetStatus(); refresh();}
+});
+$('dataset-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  try {
+    const fields = Object.fromEntries(truthNames.map(name => {
+      const wrap = document.querySelector(`#dataset-form [data-field=${name}]`);
+      return [name, fieldValue(wrap)];
+    }));
+    const category = document.querySelector('#dataset-fields [data-field=media_type] select').value;
+    const categorySource = fields.media_type.status === 'validated' ? fields.media_type.source : null;
+    if (['music','audiobook'].includes(category)) fields.media_type = {status:'unknown',value:null,source:null};
+    const additionalFields = Object.fromEntries(extraNames.filter(name =>
+      datasetVisible[category].includes(name)).map(name =>
+      [name, fieldValue(document.querySelector(`#dataset-extra-fields [data-field=${name}]`))]));
+    const identifier = fieldValue(document.querySelector('#dataset-identifier [data-field]'));
+    const discFormat = fieldValue(document.querySelector('#dataset-format-field [data-field]'));
+    const saved = await api('/api/dataset/save', {method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({draft_id:datasetDraft.draft_id, fields, media_category:category,
+        media_category_source:categorySource, additional_fields:additionalFields, disc_format:discFormat,
+        printed_identifier:identifier.status === 'unknown' ? null :
+          {value:identifier.value, source:identifier.source}, notes:$('dataset-notes').value})});
+    localStorage.removeItem('uarm-dataset-draft'); datasetDraft = null;
+    $('dataset-message').textContent = `Saved disc ${saved.physical_disc_id} with ${saved.images} original snapshots. Select New / next disc.`;
+    resetDatasetForm(); await datasetStatus();
+  } catch (err) {$('dataset-message').textContent = err.message;}
+});
 let masterlistRows = [];
 function renderMasterlists() {
   const list = $('masterlist-list'), selector = $('masterlist-select');

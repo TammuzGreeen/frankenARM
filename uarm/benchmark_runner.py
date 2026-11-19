@@ -5,8 +5,10 @@ motor controls, ejection, production publication or library mounts exist here.
 """
 import argparse
 import asyncio
+import hashlib
 import json
 import os
+import socket
 import time
 import uuid
 from pathlib import Path
@@ -16,7 +18,7 @@ from .config import load
 from .engram import EngramClient
 from .extract import AudioCD
 from .camera import Baseline, difference, frame_quality
-from .hardware import DriveLease, capture_snapshot, checked_snapshot, qualify_drive, eject_scsi, rip_once
+from .hardware import DriveLease, checked_snapshot, qualify_drive, eject_scsi, rip_once
 from .tray import LinuxTrayReader
 from .supervision import await_continue, continue_run, inspect, process_start
 from .vision import two_local
@@ -29,10 +31,30 @@ async def retain_pair(state, samples):
         raise ValueError('two stable samples required')
     folder = Path(state) / 'snapshots'
     name = 'disc-' + uuid.uuid4().hex
-    for i, (_, crop, original) in enumerate(samples):
+    provenance = []
+    from .live_camera import derivative
+    for i, sample in enumerate(samples):
+        _, crop, original = sample[:3]
         suffix = '' if i == 0 else '-second'
         Webcam.save(crop, folder, name + suffix + '.jpg')
         Webcam.save(original, folder, name + suffix + '-full.jpg')
+        # The model input retains its historical name and bytes. Inspection is
+        # separate from both it and the untouched native camera JPEG.
+        if original.startswith(b'\xff\xd8') and len(original) > 10000:
+            inspection = derivative(original, rotation=sample[3].get('rotation', 180) if len(sample)>3 else 180)
+            Webcam.save(inspection, folder, name + suffix + '-inspection.jpg')
+            provenance.append({'original': name+suffix+'-full.jpg', 'original_sha256': hashlib.sha256(original).hexdigest(),
+                'model_input': name+suffix+'.jpg', 'model_input_sha256': hashlib.sha256(crop).hexdigest(),
+                'inspection': name+suffix+'-inspection.jpg', 'inspection_sha256': hashlib.sha256(inspection).hexdigest(),
+                'rotation': sample[3].get('rotation', 180) if len(sample)>3 else 180,
+                'model_roi': sample[3].get('roi', (0.15,0.1,0.85,0.9)) if len(sample)>3 else None,
+                'model_width': 1280,
+                'quality': sample[3] if len(sample)>3 else None})
+    if provenance:
+        for item in provenance:
+            if item['quality']:
+                item['quality'] = {k:v for k,v in item['quality'].items() if k != 'motion_view'}
+        durable_json(folder / (name + '.json'), {'samples': provenance, 'capture': 'shared native MJPEG'})
     return checked_snapshot(state, name + '.jpg')
 
 
@@ -58,6 +80,9 @@ class BenchmarkMonitor:
         self.disc_samples = []
         self.calibration_samples = calibration_samples
         self.closed_at = None
+        self.baseline_sharpness = None
+        self.last_motion_view = None
+        self.empty_motion_view = None
 
     async def step(self, *, now=None):
         now = time.monotonic() if now is None else now
@@ -79,12 +104,18 @@ class BenchmarkMonitor:
             self.empty_verified = not self.require_empty_confirmation
             self.disc_samples = []
             self.closed_at = None
+            self.baseline_sharpness = None
+            self.last_motion_view = None
+            self.empty_motion_view = None
         if signal == 'post_rip_open' and self.baseline:
             self.baseline.reference = None
             self.empty_frames.clear()
             self.opened_at = None
             self.disc_samples.clear()
             self.last_disc_frame, self.stable_disc_frames = None, 0
+            self.baseline_sharpness = None
+            self.last_motion_view = None
+            self.empty_motion_view = None
         if self.baseline and raw == 2 and self.gate.known == 'open' and self.gate.opened:
             if not self.empty_verified:
                 return signal if signal == 'open' else 'awaiting_empty_tray_confirmation'
@@ -101,7 +132,12 @@ class BenchmarkMonitor:
                 return signal
             reading = await self.sample()
             gray = reading[0] if isinstance(reading, tuple) else reading
-            quality = frame_quality(gray) if self.capture_pair else True
+            from .capture_quality import SEVERE_BLUR_FLOOR
+            row = reading[3] if isinstance(reading, tuple) and len(reading) > 3 else None
+            quality = (row['usable'] and row['sharpness'] >=
+                (max(SEVERE_BLUR_FLOOR, min(40., (self.baseline_sharpness or 80.) * .5))
+                 if self.baseline.reference is not None else SEVERE_BLUR_FLOOR)
+                if row is not None else frame_quality(gray) if self.capture_pair else True)
             if self.baseline.reference is None:
                 if not quality:
                     self.empty_frames.clear()
@@ -112,30 +148,54 @@ class BenchmarkMonitor:
                 if len(self.empty_frames) >= self.calibration_samples:
                     try:
                         self.baseline.calibrate(self.empty_frames[-self.calibration_samples:])
+                        if row is not None:
+                            self.baseline_sharpness = row['sharpness']
+                            self.empty_motion_view = row['motion_view']
                         return 'ready_empty_tray'
                     except ValueError:
                         self.empty_frames = self.empty_frames[-(self.calibration_samples - 1):]
                 return signal
-            if not self.baseline.inserted(gray):
+            if row is not None and self.empty_motion_view is not None:
+                import numpy as np
+                current = np.frombuffer(row['motion_view'],dtype=np.uint8).astype(np.float32)
+                empty = np.frombuffer(self.empty_motion_view,dtype=np.uint8).astype(np.float32)
+                row['change_fraction'] = round(float(np.mean(np.abs(current-empty)>25)),4)
+                present = row['change_fraction'] > .12
+            else:
+                present = self.baseline.inserted(gray)
+            if not present:
                 self.gate.photo = None
                 self.last_disc_frame, self.stable_disc_frames = None, 0
                 self.disc_samples.clear()
                 return signal
-            self.stable_disc_frames = (self.stable_disc_frames + 1
-                if quality and self.last_disc_frame is not None and difference(self.last_disc_frame, gray) < 3
-                else 1 if quality else 0)
+            if row is not None:
+                import numpy as np
+                small = np.frombuffer(row['motion_view'], dtype=np.uint8)
+                stable = (self.last_motion_view is not None and
+                    float(np.mean(np.abs(small.astype(np.float32) - self.last_motion_view))) < 3)
+                self.last_motion_view = small.astype(np.float32)
+            else:
+                stable = self.last_disc_frame is not None and difference(self.last_disc_frame, gray) < 3
+            self.stable_disc_frames = (self.stable_disc_frames + 1 if quality and stable
+                                       else 1 if quality else 0)
             if self.stable_disc_frames <= 1:
                 self.disc_samples.clear()  # No frame from a previous stable streak may enter the pair.
             self.last_disc_frame = gray
             if self.capture_pair:
-                if self.stable_disc_frames in (12, 16):
+                if self.stable_disc_frames >= 12 and self.stable_disc_frames <= 16:
                     self.disc_samples.append(reading)
                 if self.stable_disc_frames < 16:
                     return 'disc_detected_settling'
-                if len(self.disc_samples) != 2:
+                if len(self.disc_samples) < 2:
                     self.disc_samples.clear()
                     return 'disc_detected_settling'
-                self.gate.photo = await self.capture_pair(self.disc_samples)
+                if row is not None:
+                    selected = sorted(self.disc_samples, key=lambda sample: sample[3]['sharpness'], reverse=True)[:2]
+                    self.gate.photo = await self.capture_pair(selected)
+                else:
+                    # Preserve legacy fixture behavior; real camera samples use
+                    # the shared OpenCV quality row above.
+                    self.gate.photo = await self.capture_pair((self.disc_samples[0], self.disc_samples[-1]))
                 self.disc_samples.clear()
                 return 'disc_photo_captured'
             if self.stable_disc_frames < self.stable_samples:
@@ -192,18 +252,49 @@ async def run_forever(mode, *, makemkv, makemkv_settings, ollama, models, engram
     if outstanding:
         durable_json(status, {'state': 'reconciliation_required', 'outstanding_run_ids': outstanding})
     async def take_photo():
-        return await capture_snapshot(state, camera, with_metrics=True,
-            with_original=True,
-            camera_options={'rotation': int(config.camera_rotation), 'roi': config.camera_roi,
-                'width': config.camera_width, 'height': config.camera_height,
-                'fps': config.camera_fps, 'input_format': config.camera_input_format})
+        # The automatic monitor must not open a second camera process.
+        raise ValueError('shared camera samples are required for automatic capture')
+
+    def receive_sample():
+        path = mode.root.parent / 'camera-preview.sock'
+        if path.is_symlink() or not path.is_socket():
+            raise ValueError('shared host camera unavailable')
+        def exact(conn, count):
+            data = bytearray()
+            while len(data) < count:
+                chunk = conn.recv(min(65536, count-len(data)))
+                if not chunk:
+                    raise ValueError('camera sample incomplete')
+                data.extend(chunk)
+            return bytes(data)
+        with socket.socket(socket.AF_UNIX) as conn:
+            conn.settimeout(8)
+            conn.connect(str(path))
+            conn.sendall(b'SAMPLE\n')
+            if exact(conn, 5) != b'SAMP\n':
+                raise ValueError('shared camera sample unavailable')
+            size = int.from_bytes(exact(conn, 4), 'big')
+            if not 1 <= size <= 4096:
+                raise ValueError('invalid camera sample metadata')
+            info = json.loads(exact(conn, size))
+            if info.get('negotiated') != {'width': 3840, 'height': 2160, 'pixel_format': 'MJPG',
+                                          'fps': 15., 'source': 'FFmpeg V4L2 negotiated input log'}:
+                raise ValueError('native shared camera negotiation unavailable')
+            gray = exact(conn, 4096)
+            motion = exact(conn, 16000)
+            size = int.from_bytes(exact(conn, 4), 'big')
+            if not 500 <= size <= 8 * 1024 * 1024:
+                raise ValueError('invalid camera crop')
+            crop = exact(conn, size)
+            size = int.from_bytes(exact(conn, 4), 'big')
+            if not 500 <= size <= 20 * 1024 * 1024:
+                raise ValueError('invalid native camera JPEG')
+            original = exact(conn, size)
+        return gray, crop, original, {**info['metrics'], 'motion_view': motion,
+                                       'roi': info['roi'], 'rotation': info['rotation']}
 
     async def sample_camera():
-        _, gray, frame, original = await capture_snapshot(state, camera, with_metrics=True,
-            save=False, with_frame=True, with_original=True,
-            camera_options={'rotation': int(config.camera_rotation), 'roi': config.camera_roi,
-                'width': config.camera_width, 'height': config.camera_height,
-                'fps': config.camera_fps, 'input_format': config.camera_input_format})
+        gray, frame, original, quality = await asyncio.to_thread(receive_sample)
         if preview.is_symlink():
             raise ValueError('unsafe benchmark preview path')
         temporary = state / ('.preview-' + uuid.uuid4().hex + '.jpg')
@@ -215,7 +306,7 @@ async def run_forever(mode, *, makemkv, makemkv_settings, ollama, models, engram
             os.replace(temporary, preview)
         finally:
             temporary.unlink(missing_ok=True)
-        return gray, frame, original
+        return gray, frame, original, quality
 
     async def process(photo):
         begun = time.time()
@@ -363,8 +454,8 @@ async def run_forever(mode, *, makemkv, makemkv_settings, ollama, models, engram
                         'operator_action': 'photograph retained; automatic close pending' if config.tray_auto
                                            else 'photograph retained; close tray to run both vision models'})
                     if config.tray_auto:
-                        # No camera process remains after capture returned. Bind
-                        # the exact retained JPEG before touching the drive.
+                        # The shared camera stays open. Bind the exact retained
+                        # JPEG before the existing guarded drive transition.
                         checked_snapshot(state, monitor.gate.photo.name)
                         qualify_drive(drive, generic)
                         action = LinuxTrayReader(drive).command('close')

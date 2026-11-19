@@ -10,6 +10,7 @@ import os
 import secrets
 import signal
 import socket
+import re
 import stat
 import threading
 import time
@@ -22,6 +23,12 @@ from .scan import Title
 from .config import load
 from .store import Store
 from .workflow import SimulatedExtractor, destination, release, run_simulated
+
+
+def capture_host_frame(path):
+    """The Web process receives bytes only; only the host opens the camera."""
+    from .camera_client import capture_host_frame as receive
+    return receive(path)
 
 
 class App(ThreadingHTTPServer):
@@ -224,6 +231,58 @@ class Handler(BaseHTTPRequestHandler):
         if not self._authorized():
             return
         route = urlsplit(self.path)
+        if route.path.startswith('/api/dataset/draft/'):
+            from .disc_dataset import Dataset
+            suffix = route.path.removeprefix('/api/dataset/draft/').split('/')
+            try:
+                if len(suffix) not in (1, 2):
+                    raise ValueError('invalid draft path')
+                dataset = Dataset(self.server.state_root)
+                draft = dataset.get(suffix[0])
+                if len(suffix) == 1:
+                    self._send(draft)
+                    return
+                if (not re.fullmatch(r'[0-9a-f]{32}(?:-(?:inspection|crop))?\.jpg', suffix[1]) or
+                        not any(suffix[1] in (r['image_id'] + '.jpg',
+                             r['image_id'] + '-inspection.jpg',r['image_id'] + '-crop.jpg') for r in draft['images'])):
+                    raise ValueError('image not in draft')
+                image = dataset.drafts / suffix[0] / suffix[1]
+                inspection = suffix[1].endswith('-inspection.jpg')
+                row = next(r for r in draft['images'] if suffix[1] in
+                           (r['image_id'] + '.jpg', r['image_id'] + '-inspection.jpg',r['image_id'] + '-crop.jpg'))
+                if suffix[1].endswith('-crop.jpg'):
+                    if 'crop' not in row:
+                        raise ValueError('crop unavailable for legacy draft')
+                    row = row['crop']
+                elif inspection and 'inspection' not in row:
+                    raise ValueError('inspection image unavailable for legacy draft')
+                elif inspection:
+                    row = row['inspection']
+                dataset._verify(image, row)
+                data = image.read_bytes()
+                self.send_response(200)
+                self.send_header('Content-Type', 'image/jpeg')
+                self.send_header('Cache-Control', 'no-store')
+                self.send_header('Content-Length', str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            except (ValueError, OSError, KeyError, TypeError):
+                self._send({'error': 'draft image unavailable'}, 404)
+            return
+        if route.path == '/api/dataset/status':
+            from .disc_dataset import Dataset
+            from .benchmark import BenchmarkMode
+            try:
+                dataset = Dataset(self.server.state_root)
+                doc = dataset._manifest()
+                self._send({'image_count': len(doc['images']),
+                    'disc_count': len({r['physical_disc_id'] for r in doc['images']}),
+                    'capture_available': (not BenchmarkMode(self.server.config.path('benchmark_state_root')).enabled() and
+                        (self.server.state_root / 'camera-preview.sock').is_socket()),
+                    'manifest': 'benchmark-v3-webcam/manifest.json'})
+            except (ValueError, OSError, KeyError):
+                self._send({'error': 'dataset unavailable'}, 409)
+            return
         if route.path == '/api/camera/live':
             from .benchmark import BenchmarkMode
             if (BenchmarkMode(self.server.config.path('benchmark_state_root')).enabled() or
@@ -279,7 +338,6 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(data)
             return
         if route.path.startswith('/api/snapshots/'):
-            import re
             name = route.path.removeprefix('/api/snapshots/')
             if not re.fullmatch(r'disc-[0-9a-f]{32}\.jpg', name):
                 self._send({'error': 'invalid snapshot'}, 400)
@@ -299,7 +357,6 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(data)
             return
         if route.path.startswith('/api/benchmark/snapshots/'):
-            import re
             name = route.path.removeprefix('/api/benchmark/snapshots/')
             if not re.fullmatch(r'disc-[0-9a-f]{32}(?:-full)?\.jpg', name):
                 self._send({'error': 'invalid benchmark photo'}, 400)
@@ -345,7 +402,6 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(data)
             return
         if route.path == '/api/status':
-            import re
             from .benchmark import BenchmarkMode, history
             benchmark_state = self.server.config.path('benchmark_state_root')
             mode = BenchmarkMode(benchmark_state)
@@ -496,7 +552,6 @@ class Handler(BaseHTTPRequestHandler):
                 self._send({'error': 'masterlist export unavailable'}, 400)
             return
         if route.path.startswith('/api/benchmark/masterlists/discdb-export/'):
-            import re
             export_id = route.path.removeprefix('/api/benchmark/masterlists/discdb-export/')
             if not re.fullmatch(r'[0-9a-f]{32}', export_id):
                 self._send({'error': 'invalid export ID'}, 400)
@@ -544,7 +599,6 @@ class Handler(BaseHTTPRequestHandler):
                 self._send({'error': 'pending insertion unavailable'}, 404)
             return
         if route.path.startswith('/api/benchmark/runs/'):
-            import re
             run_id = route.path.removeprefix('/api/benchmark/runs/')
             if not re.fullmatch(r'[0-9a-f]{32}', run_id):
                 self._send({'error': 'invalid run'}, 400)
@@ -599,6 +653,59 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError('object required')
         except (ValueError, json.JSONDecodeError) as exc:
             self._send({'error': str(exc)}, 400)
+            return
+        if self.path.startswith('/api/dataset/'):
+            from .disc_dataset import Dataset
+            from .benchmark import BenchmarkMode
+            try:
+                if BenchmarkMode(self.server.config.path('benchmark_state_root')).enabled():
+                    raise ValueError('physical-disc capture unavailable during rip benchmark mode')
+                dataset = Dataset(self.server.state_root)
+                if self.path == '/api/dataset/new':
+                    if body:
+                        raise ValueError('new draft takes no fields')
+                    with self.server.lock:
+                        result = dataset.new()
+                elif self.path == '/api/dataset/capture':
+                    if set(body) != {'draft_id'}:
+                        raise ValueError('draft ID required')
+                    with self.server.lock:
+                        if self.server.active:
+                            raise ValueError('another camera or physical job active')
+                        dataset.get(body['draft_id'])
+                        self.server.active.add('dataset_capture')
+                    try:
+                        data, camera, inspection, crop = capture_host_frame(self.server.state_root / 'camera-preview.sock')
+                        with self.server.lock:
+                            result = dataset.add(body['draft_id'], data, camera, inspection, crop)
+                    finally:
+                        with self.server.lock:
+                            self.server.active.discard('dataset_capture')
+                elif self.path == '/api/dataset/delete':
+                    if set(body) != {'draft_id', 'image_id'}:
+                        raise ValueError('draft and image ID required')
+                    with self.server.lock:
+                        result = dataset.remove(body['draft_id'], body['image_id'])
+                elif self.path == '/api/dataset/save':
+                    if not {'draft_id', 'fields', 'disc_format', 'printed_identifier', 'notes'} <= set(body) or \
+                            set(body) - {'draft_id', 'fields', 'disc_format', 'printed_identifier',
+                                         'notes', 'media_category', 'media_category_source', 'additional_fields',
+                                         'physical_disc_attested'}:
+                        raise ValueError('complete disc record required')
+                    with self.server.lock:
+                        if self.server.active:
+                            raise ValueError('camera or physical job active')
+                        result = dataset.save(body['draft_id'], body['fields'],
+                            disc_format=body['disc_format'], printed_identifier=body['printed_identifier'],
+                            notes=body['notes'], media_category=body.get('media_category'),
+                            media_category_source=body.get('media_category_source'),
+                            additional_fields=body.get('additional_fields'))
+                else:
+                    self._send({'error': 'not found'}, 404)
+                    return
+                self._send(result)
+            except (ValueError, OSError, KeyError, TypeError, socket.timeout) as exc:
+                self._send({'error': str(exc)[:180]}, 409)
             return
         if self.path == '/api/simulate':
             if body.get('category') not in ('movie', 'tv', 'music', 'audiobook'):

@@ -178,6 +178,37 @@ class HardwareTests(unittest.TestCase):
         with self.assertRaises(QualificationError):
             checked_snapshot(self.root, photo.name)
 
+    def test_physical_photo_uses_existing_shared_camera_without_opening_device(self):
+        import cv2
+        import numpy as np
+        import socket
+        from uarm.camera import Webcam
+        dev = self.root / 'dev'
+        dev.mkdir()
+        camera = dev / 'video0'
+        camera.touch()
+        pid1 = self.root / 'comm'
+        pid1.write_text('systemd\n')
+        real_lstat = Path.lstat
+        def pretend_camera(path):
+            return SimpleNamespace(st_mode=stat.S_IFCHR) if path == camera else real_lstat(path)
+        crop = cv2.imencode('.jpg', np.full((720,1280,3),120,np.uint8))[1].tobytes()
+        original = b'\xff\xd8' + b'untouched-native-frame'*60 + b'\xff\xd9'
+        inspection = b'\xff\xd8' + b'full-resolution-inspection'*60 + b'\xff\xd9'
+        with socket.socket(socket.AF_UNIX) as listener:
+            listener.bind(str(self.root / 'camera-preview.sock'))
+            with patch.object(Path,'lstat',pretend_camera), \
+                 patch('uarm.hardware.shutil.which',return_value='/mock/ffmpeg'), \
+                 patch('uarm.camera_client.capture_host_frame',return_value=(
+                     original,{'camera_device':str(camera)},inspection,crop)) as receive:
+                photo = asyncio.run(capture_snapshot(self.root,camera, pid1=pid1,
+                    webcam=Webcam,dev_root=dev, fuser=lambda *_a,**_kw:
+                        self.fail('camera must not be opened twice')))
+            receive.assert_called_once()
+        self.assertEqual(photo.read_bytes(),crop)
+        self.assertEqual(photo.with_name(photo.stem+'-full.jpg').read_bytes(),original)
+        self.assertEqual(photo.with_name(photo.stem+'-inspection.jpg').read_bytes(),inspection)
+
     def test_two_photo_models_are_called_but_do_not_auto_publish_unbound_disc(self):
         photo = self.root / 'snapshots' / ('disc-' + 'a' * 32 + '.jpg')
         photo.parent.mkdir()

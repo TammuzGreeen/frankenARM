@@ -152,4 +152,6 @@ class Webcam:
         path = folder / name
         with path.open('xb') as handle:
             handle.write(snapshot)
+            handle.flush()
+            os.fsync(handle.fileno())
         return path

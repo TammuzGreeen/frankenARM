@@ -1,0 +1,74 @@
+# Physical-disc V3 webcam dataset (photo-only)
+
+The **Physical-disc dataset capture** tab is separate from persistent rip benchmark
+mode, physical ripping, masterlist uploads and the production review form. It uses
+the existing host-owned camera service; the Web container has no camera device.
+Neither a scan nor inference nor a media file is created by this feature.
+
+1. Leave rip benchmark mode off and the rip supervisor stopped. Use the webcam
+   preview at the top of the page to position **one physical disc**, not its cover
+   or booklet. Select **Physical-disc dataset capture → New / next disc**.
+ 2. Select **Capture full-frame snapshot**. The host-owned FFmpeg stream stays
+     open and supplies fresh native 3840×2160 MJPEG frames to preview and
+     snapshots. OpenCV analyzes a reduced ROI after two seconds of settling;
+     it requires a stable 16-frame streak and chooses the sharpest qualifying
+     frame from frames 12–16. Severely blurred, unstable or badly exposed bursts
+     are rejected with a reason. Inspect the upright full-resolution link
+    (browser zoom); **Delete / retake this snapshot** if unsuitable.
+   You may retain up to eight distinct views of the same physical disc.
+3. Choose TV, movie, music or audiobook. Only category-relevant fields are
+   shown; franchise, edition, identifier and notes are under optional advanced
+   metadata. For each supplied fact select **Visible on retained snapshot**
+   (pick the exact snapshot) or **Independently confirmed** (provide a reference);
+   otherwise leave it **Unknown**. A cover or booklet is not disc evidence.
+   Music and audiobook facts are kept as provenance-bearing supplemental truth:
+   V3's unsupported movie/TV `media_type` remains unknown. Enter a format with
+   provenance if known. At least one fact needs validated, sourced information;
+   the explicit **Save disc and ground truth** action commits it.
+4. Select **Save disc and ground truth**, then **New / next disc**. All retained
+   views share a single physical-disc ID and the same validated truth. Drafts
+   survive page reload in the same browser; only saved discs enter the manifest.
+
+ Saved originals and the V3 schema-version-1 manifest live at
+`state/benchmark-v3-webcam/images/` and
+`state/benchmark-v3-webcam/manifest.json`, entirely separate from
+`state/benchmark/snapshots/` and older imported cover/masterlist photos. An
+ MJPEG camera uses FFmpeg stream copy to retain the camera's original full-frame
+ JPEG bitstream. A separately re-encoded 180°-rotated full-resolution inspection
+  JPEG, plus a distinct disc-region model crop, live in
+  `state/benchmark-v3-webcam/derived/`, **not** in `images/`.
+  Both derivatives have their own hashes and transform provenance. Native MJPEG
+  is required for qualified snapshots; YUYV capture does not qualify.
+  Captures record confirmed negotiated settings, control readouts,
+ frame counts, brightness, contrast, motion, sharpness, duration and hashes.
+ The old upside-down draft predates these checks and cannot be saved; delete and
+ retake it only after operator inspection. The V3
+loader verifies each image hash and groups images by physical-disc ID.
+
+The V3 runner's `--no-v1-regression` option allows a future independent
+webcam-only run with an explicit `--import-dir` pointing to this directory
+and a **separate** explicit `--output`. Its default behavior still includes
+V1 regression. **Do not execute either benchmark until separately reviewed and
+ approved.** Benchmark mode stays disabled; these camera-only changes do not
+ authorize scans, ripping, tray actions or inference.
+
+The camera-only host installs `requirements-camera.txt` into the ignored
+`state/.camera-deps/` (for example, `python3 -m pip install --target
+state/.camera-deps -r requirements-camera.txt`). The user unit at
+`deploy/uarm-camera-preview.service` holds one native FFmpeg stream. The
+Web container has **no** camera device; its preview and manual captures use
+the private Unix socket. When the explicitly armed benchmark supervisor is
+running, only its read-only camera-sample request is accepted by this socket.
+The supervisor continues to control its own separate tray/drive policy; this
+service never operates the tray. A camera disconnect clears the latest frame
+and triggers a bounded retry. Operator review remains necessary: a sharp
+empty scene is not proof that the disc itself is present.
+
+The host preview service loads the optional calibrated setting file at
+`state/benchmark-v3-webcam/camera-calibration/optimal.json` on startup. It
+verifies ownership and readback before serving. The pre-change rollback record
+is `baseline-20261109.json` in the same directory. To roll back focus, stop
+the host preview service when idle, move `optimal.json` aside, set
+`focus_automatic_continuous=1` using `v4l2-ctl` on the **dedicated** camera,
+then start the service again. Never do this while capture is active. Manual
+exposure produced nearly black frames during calibration and remains automatic.

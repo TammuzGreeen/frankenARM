@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from uarm.web import App
+from uarm.disc_dataset import FIELDS
 from uarm.store import Store
 from uarm.hardware import DriveLease
 from uarm.benchmark import BenchmarkMode
@@ -298,6 +299,86 @@ class WebTests(unittest.TestCase):
             self.post('/api/physical/start', {'category': 'movie'})
         self.assertEqual(err.exception.code, 403)
         err.exception.close()
+
+    def test_dataset_screen_capture_retakes_and_save_never_calls_hardware(self):
+        with urllib.request.urlopen(self.base) as response:
+            html = response.read()
+            self.assertIn(b'Physical-disc dataset capture', html)
+            self.assertNotIn(b'dataset-disc-attest', html)
+            self.assertIn(b'dataset-extra-fields', html)
+            self.assertIn(b'dataset-advanced-fields', html)
+        with urllib.request.urlopen(self.base+'/app.js') as response:
+            script = response.read()
+            self.assertIn(b'image.naturalWidth', script)
+            self.assertIn(b'additional_fields:additionalFields', script)
+            self.assertNotIn(b'dataset-disc-attest', script)
+        draft = self.post('/api/dataset/new', {})['draft_id']
+        jpeg = b'\xff\xd8' + b'fixture-webcam-frame' * 50 + b'\xff\xd9'
+        camera = {'camera_device':'/dev/video0', 'width':3840,'height':2160,
+                  'captured_utc':'2026-11-09T00:00:00+00:00','full_frame_unprocessed':True,
+                  'negotiated':{'width':3840,'height':2160,'fps':15,'pixel_format':'MJPG'},
+                  'qualification':{'status':'qualified','stable_count':16,'frames_examined':31,
+                                   'selected_metrics':{'sharpness':730,'stable':True}}}
+        inspection = b'\xff\xd8' + b'rotated-frame' * 50 + b'\xff\xd9'
+        with patch('uarm.web.capture_host_frame', return_value=(jpeg, camera, inspection, inspection)) as capture:
+            first = self.post('/api/dataset/capture', {'draft_id':draft})
+            second = self.post('/api/dataset/capture', {'draft_id':draft})
+        self.assertEqual(capture.call_count, 2)
+        self.post('/api/dataset/delete', {'draft_id':draft, 'image_id':second['image_id']})
+        with urllib.request.urlopen(self.base+f'/api/dataset/draft/{draft}/{first["image_id"]}.jpg') as response:
+            self.assertEqual(response.read(), jpeg)
+        with urllib.request.urlopen(self.base+f'/api/dataset/draft/{draft}/{first["image_id"]}-inspection.jpg') as response:
+            self.assertEqual(response.read(), inspection)
+        with urllib.request.urlopen(self.base+f'/api/dataset/draft/{draft}/{first["image_id"]}-crop.jpg') as response:
+            self.assertEqual(response.read(), inspection)
+        fields = {name:{'status':'unknown','value':None,'source':None} for name in FIELDS}
+        fields['media_type'] = {'status':'validated','value':'movie',
+            'source':{'kind':'visible','image_id':first['image_id']}}
+        fields['title'] = {'status':'validated','value':'Fixture Disc',
+            'source':{'kind':'independent','reference':'Operator catalogue entry 12'}}
+        payload = {'draft_id':draft,'fields':fields,'disc_format':{'status':'validated','value':'blu-ray',
+                   'source':{'kind':'visible','image_id':first['image_id']}},
+                    'printed_identifier':None,'notes':'Fixture only; no physical media'}
+        saved = self.post('/api/dataset/save', payload)
+        self.assertEqual(saved['images'], 1)
+        self.assertEqual(self.get('/api/dataset/status')['disc_count'], 1)
+        self.assertFalse((Path(self.tmp.name) / 'released').exists())
+        self.assertFalse((Path(self.tmp.name) / 'detention').exists())
+
+    def test_dataset_music_category_keeps_v3_media_type_unknown_and_sourced_track(self):
+        draft = self.post('/api/dataset/new', {})['draft_id']
+        jpeg = b'\xff\xd8' + b'fixture-music-webcam-frame' * 50 + b'\xff\xd9'
+        camera = {'camera_device':'/dev/video0', 'captured_utc':'2026-11-09T00:00:00+00:00',
+                  'full_frame_unprocessed':True,
+                  'negotiated':{'width':3840,'height':2160,'fps':15,'pixel_format':'MJPG'},
+                  'qualification':{'status':'qualified','stable_count':16,'frames_examined':31,
+                                   'selected_metrics':{'sharpness':730,'stable':True}}}
+        with patch('uarm.web.capture_host_frame', return_value=(jpeg, camera, jpeg, jpeg)):
+            row = self.post('/api/dataset/capture', {'draft_id':draft})
+        fields = {name:{'status':'unknown','value':None,'source':None} for name in FIELDS}
+        payload = {'draft_id':draft, 'fields':fields, 'media_category':'music',
+                   'additional_fields':{'artist':{'status':'validated','value':'Fixture Artist',
+                       'source':{'kind':'visible','image_id':row['image_id']}}},
+                   'disc_format':{'status':'validated','value':'cd',
+                       'source':{'kind':'visible','image_id':row['image_id']}},
+                   'printed_identifier':None, 'notes':''}
+        self.assertEqual(self.post('/api/dataset/save', payload)['images'], 1)
+        saved = json.loads((Path(self.tmp.name)/'benchmark-v3-webcam'/'manifest.json').read_text())['images'][0]
+        self.assertEqual(saved['ground_truth']['media_type']['status'], 'unknown')
+        self.assertEqual(saved['capture_metadata']['additional_ground_truth']['artist']['value'], 'Fixture Artist')
+        self.assertEqual(saved['capture_metadata']['disc_format'], 'cd')
+        self.assertNotIn('operator_attested_physical_disc', saved['capture_metadata'])
+
+    def test_dataset_capture_refuses_active_rip_benchmark_mode(self):
+        draft = self.post('/api/dataset/new', {})['draft_id']
+        BenchmarkMode(Path(self.tmp.name) / 'benchmark').enable(
+            drive='/dev/sr0', generic='/dev/sg0', camera='/dev/video0')
+        with patch('uarm.web.capture_host_frame') as capture:
+            with self.assertRaises(urllib.error.HTTPError) as error:
+                self.post('/api/dataset/capture', {'draft_id':draft})
+            self.assertEqual(error.exception.code, 409)
+            error.exception.close()
+            capture.assert_not_called()
 
     def test_real_manual_release_requires_current_preview_and_verified_bytes(self):
         with Store(Path(self.tmp.name) / 'uarm.db') as store:

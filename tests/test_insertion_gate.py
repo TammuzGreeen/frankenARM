@@ -190,6 +190,54 @@ class InsertionGateTests(unittest.TestCase):
         self.assertEqual(events.count('disc_photo_captured'), 1)
         self.assertEqual(len(retained), 2)
 
+    def test_shared_opencv_metrics_calibrate_empty_and_choose_two_best_stable_frames(self):
+        from uarm.camera import WIDTH, HEIGHT
+        empty = bytes([100] * (WIDTH * HEIGHT))
+        disc = bytes([70, 130] * (WIDTH * HEIGHT // 2))
+        readings = []
+        for _ in range(10):
+            readings.append((empty,b'empty',b'empty-jpeg',
+                {'usable':True,'sharpness':30.,'motion_view':bytes([100]*16000)}))
+        for i in range(17):
+            readings.append((disc,b'crop'+bytes([i]),b'original'+bytes([i]),
+                {'usable':True,'sharpness':24. + (50 if i==12 else 40 if i==15 else i/10),
+                 'motion_view':bytes([130]*16000)}))
+        stream = iter(readings)
+        retained=[]
+        async def sample():return next(stream)
+        async def save_pair(rows):
+            retained.extend(rows)
+            return 'shared-pair.jpg'
+        signals=iter([4,4,2,2]+[2]*27)
+        monitor=BenchmarkMonitor(lambda:next(signals),lambda:None,lambda _:None,
+            samples=2,sample=sample,capture_pair=save_pair,calibration_samples=10)
+        events=asyncio.run(self._steps(monitor,31))
+        self.assertIn('ready_empty_tray',events)
+        self.assertEqual(monitor.baseline_sharpness,30.)
+        self.assertEqual(events.count('disc_photo_captured'),1)
+        self.assertEqual(len(retained),2)
+        self.assertEqual({sample[2] for sample in retained},
+                         {b'original'+bytes([12]), b'original'+bytes([15])})
+
+    def test_sparse_label_change_fraction_detects_disc_without_high_whole_scene_difference(self):
+        from uarm.camera import WIDTH, HEIGHT
+        empty=bytes([100]*(WIDTH*HEIGHT))
+        view=bytes([140]*2240+[100]*(16000-2240))  # 14% changed, only 64x64 grayscale remains sparse
+        frames=iter([(empty,b'empty',b'original',
+            {'usable':True,'sharpness':35.,'motion_view':bytes([100]*16000)})]*3+
+            [(empty,b'sparse',b'native',
+              {'usable':True,'sharpness':26.,'motion_view':view})]*17)
+        captured=[]
+        async def sample():return next(frames)
+        async def save(rows):captured.extend(rows);return 'sparse.jpg'
+        monitor=BenchmarkMonitor(lambda:next(signals),lambda:None,lambda _:None,
+            sample=sample,capture_pair=save,samples=2,calibration_samples=3)
+        signals=iter([4,4,2,2]+[2]*20)
+        events=asyncio.run(self._steps(monitor,24))
+        self.assertIn('disc_photo_captured',events)
+        self.assertEqual(len(captured),2)
+        self.assertGreater(captured[0][3]['change_fraction'],.12)
+
     def test_already_open_startup_waits_for_close_and_fresh_opening(self):
         from uarm.benchmark import InsertionGate
         gate = InsertionGate(samples=2, require_fresh_opening=True)
