@@ -5,6 +5,9 @@ let pendingSnapshot = null;
 let benchmarkEnabled = false, inventoryRun = null, inventoryEditing = false;
 let cameraSince = 0;
 let cameraPauseUntil = 0;
+let latestCameraStatus = null;
+let refreshInProgress = false;
+let backgroundWarning = false;
 function stopCamera(pauseMs = 0) {
   const live = $('benchmark-live-preview'); live.removeAttribute('src');
   cameraSince = 0;
@@ -57,8 +60,19 @@ function cycleList(rows, node, append = false) {
   }
 }
 async function refresh() {
+  if (refreshInProgress) return;
+  // Dataset operations have their own status and success messages. Never let
+  // an unrelated dashboard poll obscure a completed dataset save.
+  if (activeTab === 'dataset') {
+    if (latestCameraStatus) cameraPreview(latestCameraStatus);
+    return;
+  }
+  refreshInProgress = true;
   try {
     const status = await api('/api/status');
+    latestCameraStatus = status;
+    if (activeTab === 'dataset') { cameraPreview(status); return; }
+    if (backgroundWarning) { $('message').textContent = ''; backgroundWarning = false; }
     for (const id of ['mode', 'drive', 'camera', 'makemkv', 'audio', 'vision', 'engram']) $(id).textContent = status[id];
     $('benchmark-mode').textContent = status.benchmark_enabled ? 'enabled' : 'disabled';
     benchmarkEnabled = status.benchmark_enabled;
@@ -146,7 +160,12 @@ async function refresh() {
     $('physical-error').textContent = status.physical_error || (status.physical_active ? 'Physical job in progress' : '');
     cycleList(status.recent, $('recent'));
     if (activeCycle && activeTab === 'dashboard' && !editing) await detail(activeCycle, true);
-  } catch (err) { notice(`Cannot reach UARM: ${err.message}`, true); }
+  } catch (err) {
+    if (activeTab !== 'dataset') {
+      backgroundWarning = true;
+      notice(`Dashboard refresh temporarily unavailable: ${err.message}. Dataset saves have separate confirmation.`, true);
+    }
+  } finally { refreshInProgress = false; }
 }
 function renderBenchmark(data) {
   inventoryRun = data.run_id;
@@ -290,7 +309,11 @@ for (const button of document.querySelectorAll('[data-tab]')) button.addEventLis
   activeTab = button.dataset.tab;
   for (const id of ['dashboard','history','dataset','settings']) $(id).hidden = id !== activeTab;
   if (activeTab === 'history') {offset = 0; history();}
-  if (activeTab === 'dataset') datasetStatus();
+  if (activeTab === 'dataset') {
+    if (backgroundWarning) { $('message').textContent = ''; backgroundWarning = false; }
+    datasetStatus();
+    if (latestCameraStatus) cameraPreview(latestCameraStatus);
+  }
 });
 $('more').addEventListener('click', () => history(true));
 let datasetDraft = null, datasetBusy = false;
