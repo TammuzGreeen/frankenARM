@@ -329,10 +329,15 @@ async def run_forever(mode, *, makemkv, makemkv_settings, ollama, models, engram
         if not second.is_file() or second.is_symlink():
             raise ValueError('second stable model input unavailable')
         references = load_masterlists(masterlist_dir or state / 'masterlists')
-        vision_task = asyncio.create_task(two_local(ollama, models, [photo, second],
-            timeout=config.model_timeout if config else 90,
-            prompt_file=config.path('prompt_file') if config else None,
-            max_image_bytes=config.image_max_bytes if config else 8 * 1024 * 1024))
+        if config and config.engine_1_pipeline != 'multimodal':
+            from .recognition import two_engines
+            vision_task = asyncio.create_task(two_engines(config, [photo, second]))
+        else:
+            vision_task = asyncio.create_task(two_local(ollama, models, [photo, second],
+                timeout=config.model_timeout if config else 90,
+                prompt_file=config.path('prompt_file') if config else None,
+                max_image_bytes=config.image_max_bytes if config else 8 * 1024 * 1024,
+                retries=config.engine_retries if config else 0))
         reader = LinuxTrayReader(drive)
         if active.exists() or active.is_symlink():
             vision_task.cancel()
@@ -341,6 +346,12 @@ async def run_forever(mode, *, makemkv, makemkv_settings, ollama, models, engram
         try:
             ready = reader() == 4
             media = reader.disc_type() if ready else None
+            if ready and media not in (100, 101, 102, 103, 104, 105):
+                for _ in range(3):
+                    await asyncio.sleep(2)
+                    media = reader.disc_type()
+                    if media in (100, 101, 102, 103, 104, 105):
+                        break
         except BaseException:
             vision_task.cancel()
             await asyncio.gather(vision_task, return_exceptions=True)
@@ -354,8 +365,13 @@ async def run_forever(mode, *, makemkv, makemkv_settings, ollama, models, engram
         elif media in (101, 102, 103, 104, 105):
             category = 'movie'
         else:
-            vision_task.cancel()
-            await asyncio.gather(vision_task, return_exceptions=True)
+            try:
+                observations = await vision_task
+            except Exception as exc:
+                observations = [{'error': type(exc).__name__}]
+            durable_json(pending_path, {**pending, 'state': 'detained_without_ripping',
+                'reason': 'optical media type unresolved after nondestructive retries',
+                'photo': photo.name, 'observations': observations})
             raise ValueError('optical media type unavailable; refusing scan')
         durable_json(active, {'run_id': insertion_id, 'mode': cycle_mode, 'at': begun})
 
@@ -443,6 +459,8 @@ async def run_forever(mode, *, makemkv, makemkv_settings, ollama, models, engram
         while True:
             event = None
             try:
+                from .manual import process_requests
+                await asyncio.to_thread(process_requests, production, config.path('library_dir'))
                 if config.drive_serial:
                     resolved = resolve_drive(config.drive_serial)
                     if resolved != (drive, generic):
@@ -570,6 +588,8 @@ async def run_forever(mode, *, makemkv, makemkv_settings, ollama, models, engram
 async def wait_for_readiness(mode, config, *, interval=10):
     """Stay alive but fail closed until designated devices and local tools return."""
     while True:
+        from .manual import process_requests
+        await asyncio.to_thread(process_requests, config.path('state'), config.path('library_dir'))
         identity_error = None
         try:
             pair = await asyncio.to_thread(resolve_drive, config.drive_serial)

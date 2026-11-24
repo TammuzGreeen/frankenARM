@@ -553,6 +553,20 @@ class Handler(BaseHTTPRequestHandler):
                     (limit, offset))]
             self._send({'items': rows, 'limit': limit, 'offset': offset})
             return
+        if route.path.startswith('/api/manual/requests/'):
+            identifier = route.path.removeprefix('/api/manual/requests/')
+            if not re.fullmatch(r'[0-9a-f]{32}', identifier):
+                self._send({'error':'invalid request'}, 400)
+                return
+            path = self.server.state_root / 'manual-requests' / (identifier + '.json')
+            if not path.is_file() or path.is_symlink():
+                self._send({'error':'request unavailable'}, 404)
+                return
+            try:
+                self._send(json.loads(path.read_text()))
+            except (ValueError, OSError):
+                self._send({'error':'request unreadable'}, 500)
+            return
         if route.path == '/api/benchmark/history':
             from .benchmark import history
             self._send({'items': history(self.server.config.path('benchmark_state_root'))[-50:]})
@@ -1061,6 +1075,22 @@ class Handler(BaseHTTPRequestHandler):
                 loop.call_soon_threadsafe(task.cancel)
             self._send({'cancellation_requested': True}, 202)
             return
+        if self.path == '/api/manual/action':
+            from .manual import request
+            try:
+                if set(body) - {'cycle','source_id','action','category','facts'} or not {
+                        'cycle','source_id','action'} <= set(body) or type(body['source_id']) is not int:
+                    raise ValueError('cycle, source ID and explicit action required')
+                with self._store() as store:
+                    row = store.cycle(body['cycle'])
+                    if row is None or json.loads(row['evidence']).get('simulated') is not False:
+                        raise ValueError('real detained cycle required')
+                    result = request(self.server.state_root, store, body['cycle'],
+                        body['source_id'], body['action'], body.get('category'), body.get('facts'))
+                self._send(result, 202)
+            except (KeyError, OSError, ValueError, TypeError) as exc:
+                self._send({'error':str(exc)[:180]}, 409)
+            return
         if self.path == '/api/preview' or self.path == '/api/release':
             try:
                 cycle, source, facts = body['cycle'], body['source_id'], body['facts']
@@ -1084,22 +1114,36 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError('benchmark media cannot be published')
                     simulation = bool(evidence.get('simulated'))
                     target_root = self.server.state_root / ('released-simulated' if simulation else 'released')
-                    name = (str(destination(category, facts, source)) if evidence.get('execution_mode') == 'benchmark'
-                            else str(release(store, cycle, source, target_root, category, facts,
-                                             simulation=simulation, dry_run=True, manual_correction=True)))
+                    # The deployed Web container deliberately does not mount
+                    # /srv/uarm/detained. If it can see a local fixture, check
+                    # bytes now; otherwise the host must recheck on execution.
+                    web_can_verify = Path(current['path']).is_file()
+                    name = (str(destination(category, facts, source)) if
+                            evidence.get('execution_mode') == 'benchmark' else
+                            str(release(store, cycle, source, target_root, category, facts,
+                                        simulation=simulation, dry_run=True, manual_correction=True))
+                            if simulation or web_can_verify else
+                            str(destination(category, facts, source)))
                     token = self.server.preview_token(cycle, source, category, facts,
                                                        [current['path'], current['state'], current['evidence']])
                     if self.path == '/api/release':
                         if not isinstance(body.get('preview_token'), str) or not hmac.compare_digest(
                                  body['preview_token'], token):
                             raise ValueError('preview current filename before deliberate release')
-                        target = release(store, cycle, source,
-                                         target_root, category, facts, simulation=simulation,
-                                         manual_correction=True)
-                        store.record(cycle, 'manual_release_' + str(source),
-                                      {'category': category, 'facts': facts, 'path': str(target)})
-                        name = str(target)
+                        if simulation:
+                            target = release(store, cycle, source,
+                                             target_root, category, facts, simulation=True,
+                                             manual_correction=True)
+                            store.record(cycle, 'manual_release_' + str(source),
+                                         {'category': category, 'facts': facts, 'path': str(target)})
+                            name = str(target)
+                        else:
+                            from .manual import request
+                            pending = request(self.server.state_root, store, cycle, source,
+                                              'correct', category, facts)
+                            name = 'queued for host publication: ' + pending['id']
                 self._send({'filename': name, 'preview_token': token if self.path == '/api/preview' else None,
+                            'host_verification_pending': not simulation and not web_can_verify,
                             'simulation_only': bool(json.loads(row['evidence']).get('simulated'))})
             except (KeyError, ValueError, OSError) as exc:
                 self._send({'error': str(exc)}, 400)

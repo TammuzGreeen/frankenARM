@@ -2,6 +2,7 @@
 import json
 import sqlite3
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 
@@ -34,6 +35,11 @@ class Store:
                 PRIMARY KEY(cycle_id, source_id));
             CREATE UNIQUE INDEX IF NOT EXISTS active_drive ON cycles(drive)
               WHERE state IN ('captured','scanning','extracting','recognizing');
+            CREATE TABLE IF NOT EXISTS source_actions (
+                cycle_id TEXT NOT NULL REFERENCES cycles(id), source_id INTEGER NOT NULL,
+                intent TEXT NOT NULL, facts TEXT NOT NULL DEFAULT '{}',
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY(cycle_id,source_id));
         ''')
         self.db.commit()
 
@@ -62,6 +68,7 @@ class Store:
 
     def record(self, cycle, key, value):
         with self.db:
+            self.db.execute('BEGIN IMMEDIATE')
             row = self.db.execute('SELECT evidence FROM cycles WHERE id=?', (cycle,)).fetchone()
             if row is None:
                 raise KeyError(cycle)
@@ -95,6 +102,30 @@ class Store:
     def source(self, cycle, source):
         row = self.db.execute('SELECT * FROM sources WHERE cycle_id=? AND source_id=?', (cycle, source)).fetchone()
         return dict(row) if row else None
+
+    def intent(self, cycle, source):
+        row = self.db.execute('SELECT * FROM source_actions WHERE cycle_id=? AND source_id=?',
+                              (cycle, source)).fetchone()
+        return dict(row) if row else None
+
+    def set_intent(self, cycle, source, intent, facts=None):
+        if intent not in ('detain', 'correct', 'publish', 'delete'):
+            raise ValueError('invalid manual intent')
+        with self.db:
+            self.db.execute('BEGIN IMMEDIATE')
+            if not self.source(cycle, source):
+                raise KeyError((cycle, source))
+            self.db.execute('INSERT INTO source_actions(cycle_id,source_id,intent,facts) '
+                'VALUES(?,?,?,?) ON CONFLICT(cycle_id,source_id) DO UPDATE SET '
+                'intent=excluded.intent,facts=excluded.facts,updated_at=CURRENT_TIMESTAMP',
+                (cycle, source, intent, json.dumps(facts or {})))
+            row = self.cycle(cycle)
+            history = json.loads(row['evidence']).get('manual_history', [])
+            history.append({'source_id': source, 'intent': intent, 'facts': facts or {},
+                            'at': datetime.now(timezone.utc).isoformat()})
+            evidence = json.loads(row['evidence'])
+            evidence['manual_history'] = history
+            self.db.execute('UPDATE cycles SET evidence=? WHERE id=?', (json.dumps(evidence), cycle))
 
     def sources(self, cycle):
         return [dict(r) for r in self.db.execute('SELECT * FROM sources WHERE cycle_id=? ORDER BY source_id', (cycle,))]

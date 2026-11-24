@@ -228,6 +228,14 @@ async function detail(id, quiet = false) {
       element('p', 'Audio TOC and candidate metadata (review before release):', panel);
       element('pre', JSON.stringify(facts.audio_metadata, null, 2), panel);
     }
+    if (facts.manual_history) element('pre', `Manual history: ${JSON.stringify(facts.manual_history, null, 2)}`, panel);
+    const pendingId = facts.manual_history?.at(-1)?.facts?.request_id;
+    if (pendingId) {
+      try {
+        const request = await api(`/api/manual/requests/${pendingId}`);
+        element('p', `Host action ${request.action}: ${request.state} · ${request.reason || request.path || ''}`, panel);
+      } catch (_) { element('p', `Host request ${pendingId} status unavailable; retain detained media.`, panel); }
+    }
     if (facts.simulated) element('p', 'Synthetic cycle: no physical media or camera photographs', panel);
     for (const row of job.sources) {
       const wrap = element('div', '', panel); wrap.className = 'source';
@@ -236,7 +244,25 @@ async function detail(id, quiet = false) {
       if (row.released_path) element('p', `Released: ${row.released_path}`, wrap);
       if (row.evidence.error) element('p', `Error: ${row.evidence.error}`, wrap);
       if (facts[`progress_source_${row.source_id}`]) element('p', `Extraction: ${facts[`progress_source_${row.source_id}`].percent}%`, wrap);
-      if (row.state !== 'complete') continue;
+      const decision = facts[`policy_source_${row.source_id}`];
+      if (decision) {
+        element('p', `${decision.confidence || 'unknown'} · ${decision.classification} · ${(decision.blockers || []).join('; ') || 'no blockers'}`, wrap);
+        element('pre', `Fields, provenance and conflicts: ${JSON.stringify(decision.field_evidence, null, 2)}`, wrap);
+        if (decision.rerip_of) element('p', `Re-rip of cycle ${decision.rerip_of}; earlier records are retained.`, wrap);
+      }
+    if (row.state === 'released' || row.state === 'deleted') continue;
+    if (!facts.simulated) {
+      const detain = element('button', 'Detain (override automatic release)', wrap);
+      detain.type = 'button';
+      detain.addEventListener('click', async () => {
+        try {
+          await api('/api/manual/action', {method:'POST',headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({cycle:job.id,source_id:row.source_id,action:'detain'})});
+          notice('Manual detention recorded; automatic release blocked.'); detail(job.id);
+        } catch (error) {notice(error.message,true);}
+      });
+    }
+    if (!['complete','failed','interrupted'].includes(row.state)) continue;
       const button = element('button', 'Review / assign this source', wrap);
       button.type = 'button'; button.addEventListener('click', () => review(job, row, wrap));
     }
@@ -247,7 +273,7 @@ function review(job, row, wrap) {
   editing = true;
   const old = wrap.querySelector('form'); if (old) old.remove();
   const form = document.createElement('form'); wrap.appendChild(form);
-  element('p', 'Manual correction · only a technically complete output may be released', form);
+  element('p', 'Human identification is authoritative. Correct publishes automatically if technically complete. Explicit Publish may override incomplete verification; the audit records the problem.', form);
   const select = document.createElement('select');
   for (const category of ['movie','tv','music','audiobook']) {
     const option = element('option', category, select); option.value = category;
@@ -257,7 +283,13 @@ function review(job, row, wrap) {
   const fields = document.createElement('div'); form.appendChild(fields);
   const message = element('p', '', form);
   const preview = element('button', 'Preview filename', form); preview.type = 'button';
-  const submit = element('button', 'Release selected source', form); submit.type = 'submit';
+  const submit = element('button', 'Queue verified host release', form); submit.type = 'submit';
+  const correct = !job.evidence?.simulated ? element('button', 'Save correction and publish if verified', form) : null;
+  if (correct) correct.type = 'button';
+  const publish = !job.evidence?.simulated ? element('button', 'Publish despite warnings (manual override)', form) : null;
+  if (publish) publish.type = 'button';
+  const remove = !job.evidence?.simulated ? element('button', 'Delete detained file (keep history)', form) : null;
+  if (remove) remove.type = 'button';
   let previewToken = null;
   function render() {
     previewToken = null;
@@ -299,6 +331,19 @@ function review(job, row, wrap) {
   }
   preview.addEventListener('click', () => send('/api/preview'));
   form.addEventListener('submit', e => {e.preventDefault(); send('/api/release');});
+  async function manual(action) {
+    try {
+      const data = payload();
+      if (action === 'delete' && !window.confirm('Delete this detained file permanently? Its evidence stays recorded.')) return;
+      const response = await api('/api/manual/action', {method:'POST',
+        headers:{'Content-Type':'application/json'},body:JSON.stringify({...data,action})});
+      message.textContent = response.id ? `Host request ${response.id} queued; check job history for completion.` : response.state;
+      if (action !== 'delete') {editing = false; await detail(job.id, true);}
+    } catch (error) {message.textContent = error.message;}
+  }
+  if (correct) correct.addEventListener('click', () => manual('correct'));
+  if (publish) publish.addEventListener('click', () => manual('publish'));
+  if (remove) remove.addEventListener('click', () => manual('delete'));
 }
 async function history(append = false) {
   try { const data = await api(`/api/history?limit=20&offset=${offset}`);

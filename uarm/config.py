@@ -61,6 +61,7 @@ FIELDS = {
     'UARM_MAKEMKV_SETTINGS': ('path', ''),
     'UARM_MAKEMKV_HOME': ('path', ''),
     'UARM_MAKEMKV_SCAN_TIMEOUT': ('positive', '1200'),
+    'UARM_FORMAT_RETRIES': ('nonnegative', '1'),
     'UARM_MAKEMKV_EXTRACT_TIMEOUT': ('positive', '21600'),
     'UARM_MAKEMKV_CACHE': ('nonnegative', '1'),
     'UARM_VIDEO_MIN_LENGTH': ('nonnegative', '0'),
@@ -77,6 +78,16 @@ FIELDS = {
     'UARM_OLLAMA_BRIDGE_PORT': ('port', '18738'),
     'UARM_VISION_MODEL_1': ('text', ''),
     'UARM_VISION_MODEL_2': ('text', ''),
+    'UARM_ENGINE_1_PIPELINE': ('choice:multimodal,ocr,ocr-text,ocr-multimodal', 'multimodal'),
+    'UARM_OCR_EXECUTABLE': ('command', 'tesseract'),
+    'UARM_OCR_TIMEOUT': ('positive', '30'),
+    'UARM_ENGINE_RETRIES': ('nonnegative', '1'),
+    'UARM_THIRD_PROVIDER': ('choice:none,openai-compatible', 'none'),
+    'UARM_THIRD_URL': ('endpoint', ''),
+    'UARM_THIRD_MODEL': ('text', ''),
+    'UARM_THIRD_API_KEY_FILE': ('path', ''),
+    'UARM_THIRD_RETRIES': ('nonnegative', '2'),
+    'UARM_THIRD_TIMEOUT': ('positive', '90'),
     'UARM_MODEL_TIMEOUT': ('positive', '90'),
     'UARM_IMAGE_MAX_BYTES': ('positive', '8388608'),
     'UARM_PROMPT_FILE': ('path', ''),
@@ -164,6 +175,12 @@ def _convert(key, kind, value):
                     parsed.username or parsed.password or parsed.path not in ('', '/') or
                     parsed.query or parsed.fragment):
                 raise ValueError()
+        if kind == 'endpoint' and value:
+            parsed = urlsplit(value)
+            if (parsed.scheme not in ('https', 'http') or not parsed.hostname or
+                    parsed.username or parsed.password or parsed.query or parsed.fragment or
+                    (parsed.scheme == 'http' and parsed.hostname not in ('127.0.0.1', '::1'))):
+                raise ValueError()
         if kind in ('text', 'command', 'path') and ('\n' in value or '\x00' in value):
             raise ValueError()
         return value
@@ -199,6 +216,14 @@ class Config:
             raise ConfigurationError('Engram authentication interface not verified; auth file unsupported')
         if v['UARM_RETRY_LIMIT']:
             raise ConfigurationError('retries disabled until single-attempt custody can be verified')
+        if v['UARM_ENGINE_RETRIES'] > 3 or v['UARM_THIRD_RETRIES'] > 3:
+            raise ConfigurationError('recognition retries must remain bounded')
+        if v['UARM_FORMAT_RETRIES'] > 2:
+            raise ConfigurationError('format scans must remain bounded')
+        if v['UARM_THIRD_PROVIDER'] != 'none' and (
+                not v['UARM_THIRD_MODEL'] or not v['UARM_THIRD_URL'] or
+                not v['UARM_THIRD_API_KEY_FILE']):
+            raise ConfigurationError('third engine needs model, HTTPS endpoint and private credential file')
         for name in ('temp_dir', 'benchmark_media_dir',
                       'benchmark_report_dir', 'audio_temp'):
             if self.path(name):

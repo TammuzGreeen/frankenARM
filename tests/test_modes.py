@@ -33,6 +33,8 @@ class ModeTests(unittest.TestCase):
         cycle = self.store.create('/dev/fixture', category, {
             'simulated': False, 'scan_reference': str(self.scan),
             'snapshot_reference': str(self.photo), 'photo_disc_confirmed': confirmed,
+            'photo_scan_associated': confirmed, 'disc_format': 'dvd',
+            'disc_structure': {'source_inventory': [{'source_id': 1, 'duration': 7200}]},
             'source_plan': {'selected': [1], 'deferred': []},
             'recognition': observations})
         path = self.root / 'detention' / cycle / 'source-1' / f'DETAINED_{cycle}_source1.mkv'
@@ -68,7 +70,7 @@ class ModeTests(unittest.TestCase):
         outcome = evaluate(self.store, cycle, 1, observations, snapshot=str(self.photo),
                            publish_root=self.root / 'released')
         self.assertEqual(outcome['classification'], 'DIRECT_PUBLISH_VISION')
-        self.assertIn('/music/Fixture Artist/Fixture Album/', outcome['target'])
+        self.assertIn('/Fixture Artist/Fixture Album/', outcome['target'])
         self.assertFalse((self.root / 'released').exists())
         missing = evaluate(self.store, cycle, 1, [observations[0], {'error': 'timeout'}],
                            snapshot=str(self.photo), publish_root=self.root / 'released')
@@ -127,8 +129,9 @@ class ModeTests(unittest.TestCase):
         cycle2, _ = self.make_cycle([self.vision('one', 'Film'),
                                      self.vision('two', 'Film')], confirmed=False)
         self.store.record(cycle2, 'photo_scan_associated', True)
-        self.assertEqual(self.assess(cycle2, mode='production')['classification'], 'DIRECT_PUBLISH_VISION')
-        self.assertTrue((self.root / 'released' / 'movies' / 'Film' / 'Film.mkv').is_file())
+        result = self.assess(cycle2, mode='production')
+        self.assertEqual(result['classification'], 'REMAIN_DETAINED')
+        self.assertIn('additional verification', ' '.join(result['blockers']))
 
     def test_one_failed_vision_model_can_be_qualified_only_by_independent_engram(self):
         obs = [self.vision('one', 'Film'), {'model': 'two', 'error': 'unavailable'}]
@@ -205,8 +208,8 @@ class ModeTests(unittest.TestCase):
             def analyze(self, *args):
                 raise AssertionError('independent fallback is unnecessary for qualified masterlist')
         outcome = self.assess(cycle, mode='production', masterlist=[ref], engram=NeverEngram())
-        self.assertEqual(outcome['classification'], 'DIRECT_PUBLISH_MASTERLIST')
-        self.assertFalse(path.exists())
+        self.assertEqual(outcome['classification'], 'REMAIN_DETAINED')
+        self.assertTrue(path.exists())
 
     def test_benchmark_audio_never_calls_engram(self):
         cycle, path = self.make_cycle([], category='music')
@@ -245,12 +248,12 @@ class ModeTests(unittest.TestCase):
         service = FakeEngram()
         cycle, path = self.make_cycle([self.vision('one', 'Film'), self.vision('two', 'Film')])
         outcome = self.assess(cycle, mode='production', engram=service)
-        self.assertEqual(outcome['classification'], 'DIRECT_PUBLISH_VISION')
+        self.assertEqual(outcome['classification'], 'AUTO_PUBLISH', outcome['blockers'])
         self.assertEqual(service.calls, 0)
         self.assertFalse(path.exists())
         other, _ = self.make_cycle([self.vision('one', 'Second'), self.vision('two', 'Other')])
         outcome = self.assess(other, mode='production', engram=service)
-        self.assertEqual(outcome['classification'], 'DETENTION_ENGRAM_PUBLISH')
+        self.assertEqual(outcome['classification'], 'REMAIN_DETAINED')
         self.assertEqual(service.calls, 1)
 
     def test_unconfirmed_photo_or_collision_never_publishes(self):

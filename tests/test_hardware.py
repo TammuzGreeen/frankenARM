@@ -224,7 +224,7 @@ class HardwareTests(unittest.TestCase):
             async def scan(self, disc, scan):
                 scan.mkdir(parents=True)
                 (scan / 'scan.txt').write_text('fixture')
-                return {}, [Title(2, 7200)], []
+                return {1: 'Blu-ray disc'}, [Title(2, 7200)], []
             async def extract(self, disc, source, cycle, folder, **kw):
                 folder.mkdir(parents=True)
                 path = folder / f'DETAINED_{cycle}_source{source}.mkv'
@@ -310,7 +310,7 @@ class HardwareTests(unittest.TestCase):
                 calls.append('scan')
                 work.mkdir(parents=True)
                 (work / 'scan.txt').write_text('synthetic fixture')
-                return {}, [Title(7, 7200)], []
+                return {1: 'Blu-ray disc'}, [Title(7, 7200)], []
             async def extract(self, disc_index, source, cycle, folder, *, on_progress, expected_duration):
                 calls.append(('extract', source, expected_duration))
                 folder.mkdir(parents=True, exist_ok=False)

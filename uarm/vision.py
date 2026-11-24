@@ -4,6 +4,7 @@ Observations are evidence, not automatic instructions to publish a source.
 """
 import asyncio
 import base64
+import hashlib
 import ipaddress
 import json
 import time
@@ -91,6 +92,28 @@ def validate(data):
     return result
 
 
+def recover(raw):
+    """Recover only one unambiguous JSON object; never repair guessed fields."""
+    try:
+        return validate(json.loads(raw)), 'json'
+    except (ValueError, TypeError):
+        decoder = json.JSONDecoder()
+        found = []
+        for position, char in enumerate(raw):
+            if char != '{':
+                continue
+            try:
+                data, _ = decoder.raw_decode(raw[position:])
+                fields = validate(data)
+                if fields not in found:
+                    found.append(fields)
+            except (ValueError, TypeError):
+                continue
+        if len(found) != 1:
+            raise ValueError('vision response contains no unique parseable identity')
+        return found[0], 'embedded-json'
+
+
 def observe(endpoint, model, images, *, timeout=90, prompt_file=None, max_image_bytes=8 * 1024 * 1024):
     """One bounded request; never logs photos or credentials."""
     parsed = urlsplit(endpoint)
@@ -107,11 +130,14 @@ def observe(endpoint, model, images, *, timeout=90, prompt_file=None, max_image_
     if not local:
         raise ValueError('vision photographs require a verified local endpoint')
     frames = []
+    digests = []
     for image in images[:3]:
         path = Path(image)
         if path.suffix.lower() not in ('.jpg', '.jpeg') or not 100 <= path.stat().st_size <= max_image_bytes:
             raise ValueError('invalid retained JPEG')
-        frames.append(base64.b64encode(path.read_bytes()).decode('ascii'))
+        raw_image = path.read_bytes()
+        frames.append(base64.b64encode(raw_image).decode('ascii'))
+        digests.append(hashlib.sha256(raw_image).hexdigest())
     if not frames:
         raise ValueError('no usable image')
     prompt = PROMPT
@@ -141,22 +167,33 @@ def observe(endpoint, model, images, *, timeout=90, prompt_file=None, max_image_
     payload = json.loads(raw)
     if payload.get('done') is not True or payload.get('done_reason') == 'length':
         raise ValueError('incomplete vision response')
-    data = json.loads(payload['message']['content'])
-    if 'media_type' in data and 'category' not in data:
-        data['category'] = data['media_type']
-    return {'model': model, 'fields': validate(data),
+    content = payload['message']['content']
+    fields, parsing = recover(content)
+    return {'model': model, 'fields': fields, 'raw': content,
+            'parse_method': parsing, 'image_sha256': digests,
+            'prompt': prompt, 'provider': 'local-ollama',
+            'model_digest': payload.get('model_digest'),
             'latency_seconds': round(time.monotonic() - started, 2)}
 
 
 async def two_local(endpoint, models, images, *, timeout=90, prompt_file=None,
-                    max_image_bytes=8 * 1024 * 1024):
+                    max_image_bytes=8 * 1024 * 1024, retries=0):
     if len(models) != 2 or models[0] == models[1]:
         raise ValueError('two distinct vision models required')
-    results = await asyncio.gather(*(asyncio.to_thread(observe, endpoint, model, images,
-                                   timeout=timeout, prompt_file=prompt_file,
-                                   max_image_bytes=max_image_bytes) for model in models), return_exceptions=True)
-    return [{'model': model, 'error': str(result)} if isinstance(result, BaseException) else result
-            for model, result in zip(models, results)]
+    if not 0 <= retries <= 3:
+        raise ValueError('vision retries must be bounded')
+    async def attempt(index, model):
+        for count in range(retries + 1):
+            try:
+                result = await asyncio.to_thread(observe, endpoint, model, images,
+                    timeout=timeout, prompt_file=prompt_file, max_image_bytes=max_image_bytes)
+                return {**result, 'engine': f'engine_{index}', 'attempts': count + 1}
+            except (OSError, ValueError, KeyError) as exc:
+                error = type(exc).__name__ + ': ' + str(exc)[:160]
+        return {'engine':f'engine_{index}', 'model':model, 'error':error,
+                'attempts':retries + 1}
+    return list(await asyncio.gather(*(attempt(index, model)
+        for index, model in enumerate(models, start=1))))
 
 
 def _norm(field, value):

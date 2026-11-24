@@ -1,6 +1,9 @@
 # UARM requirements and boundaries
 
-The initiating user specification (October 29, 2026) is the complete authority. This short operational index does not supersede it.
+The November 24, 2026 evidence-driven workflow specification updates the
+October 29 requirements. This short operational index does not supersede it;
+see [evidence-workflow.md](evidence-workflow.md) for current behavior and
+remaining physical acceptance requirements.
 
 - Independent ripper for movie, TV, music CD and audiobook/audio drama, without ARM or Engram at runtime.
 - Capture disc snapshots before closing tray; then run recognition and technical scanning/extraction concurrently when safe. Extract all selected video streams; FLAC for audio. Optical access requires separate authorization.

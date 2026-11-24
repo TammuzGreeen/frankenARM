@@ -10,13 +10,18 @@ from .workflow import release
 
 
 async def assess_cycle(store, cycle, *, mode, publish_root, masterlist=None,
-                       engram=None, explicit_assignments=None):
+                        engram=None, explicit_assignments=None, third=None):
     if mode not in ('benchmark', 'production'):
         raise ValueError('invalid execution mode')
     row = store.cycle(cycle)
     if not row or row['state'] != 'review' or json.loads(row['evidence']).get('simulated') is not False:
         raise ValueError('only a detained real review cycle can be assessed')
     store.record(cycle, 'execution_mode', mode)
+    if mode == 'production':
+        from .production_policy import assess
+        return await assess(store, cycle, publish_root=publish_root,
+            masterlist=masterlist, engram=engram, third=third,
+            explicit_assignments=explicit_assignments)
     scope = json.loads(row['evidence'])
     observations = scope.get('recognition', [])
     if not isinstance(observations, list):

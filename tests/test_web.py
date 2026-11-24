@@ -559,8 +559,9 @@ class WebTests(unittest.TestCase):
         self.assertEqual(err.exception.code, 400)
         err.exception.close()
         path.write_bytes(content)
-        self.assertIn('released/movies/Fixture/Fixture.mkv',
+        self.assertIn('queued for host publication',
                       self.post('/api/release', body)['filename'])
+        self.assertTrue(path.exists())  # The device-free Web service never touches media.
 
     def test_corrected_video_category_publishes_verified_production_only(self):
         with Store(Path(self.tmp.name) / 'uarm.db') as store:
@@ -588,9 +589,13 @@ class WebTests(unittest.TestCase):
         self.assertEqual(err.exception.code, 400)
         err.exception.close()
         body['preview_token'] = preview['preview_token']
-        self.assertEqual(self.post('/api/release', body)['filename'], preview['filename'])
+        self.assertIn('queued for host publication', self.post('/api/release', body)['filename'])
+        self.assertTrue(path.exists())
+        from uarm.manual import process_requests
+        result = process_requests(Path(self.tmp.name), Path(self.tmp.name) / 'released')
+        self.assertEqual(result[0]['state'], 'completed', result)
         self.assertFalse(path.exists())
-        self.assertEqual(Path(preview['filename']).read_bytes(), content)
+        self.assertEqual(Path(result[0]['path']).read_bytes(), content)
         with self.assertRaises(urllib.error.HTTPError) as err:
             self.post('/api/preview', body)
         self.assertEqual(err.exception.code, 400)
@@ -627,10 +632,10 @@ class WebTests(unittest.TestCase):
         body = {'cycle': cycle, 'source_id': 1, 'category': 'music',
                 'facts': {'artist': 'Fixture', 'album': 'Fixture', 'track': 1, 'source_id': 1}}
         body['preview_token'] = self.post('/api/preview', body)['preview_token']
-        with self.assertRaises(urllib.error.HTTPError) as err:
-            self.post('/api/release', body)
-        self.assertEqual(err.exception.code, 400)
-        err.exception.close()
+        self.assertIn('queued for host publication', self.post('/api/release', body)['filename'])
+        from uarm.manual import process_requests
+        report = process_requests(Path(self.tmp.name), Path(self.tmp.name) / 'released')
+        self.assertEqual(report[0]['state'], 'blocked', report)
         self.assertTrue(path.is_file())
 
     def test_benchmark_mode_blocks_web_manual_release_even_with_preview(self):

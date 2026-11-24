@@ -155,6 +155,14 @@ def require_space(root, *, minimum_bytes):
         raise QualificationError('insufficient detention space')
 
 
+def video_format(attributes):
+    """Only a completed optical scan may establish a DVD/BD/UHD rip format."""
+    label = str(attributes.get(1, '')).casefold().strip()
+    return ({'ultra hd blu-ray disc':'uhd', 'uhd blu-ray disc':'uhd',
+             'blu-ray disc':'blu-ray', 'bd-rom':'blu-ray',
+             'dvd disc':'dvd', 'dvd-rom':'dvd'}.get(label))
+
+
 async def capture_snapshot(state_root, camera, *, fuser=subprocess.run,
                            pid1=Path('/proc/1/comm'), webcam=Webcam, dev_root='/dev',
                             with_metrics=False, save=True, camera_options=None, with_frame=False,
@@ -347,10 +355,30 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
                                 (persistent.root / 'private' / 'makemkv-home' if mode == 'benchmark'
                                  else state_root / 'private' / 'makemkv-home'),
                                 container=container)
-            scan = state_root / 'scans' / os.urandom(16).hex()
-            _, inventory, _ = await extractor.scan(qualified['disc_index'], scan)
-            if not inventory:
-                raise QualificationError('MakeMKV found no source titles')
+            attempts = []
+            disc_format = None
+            for index in range(config.format_retries + 1):
+                scan = state_root / 'scans' / os.urandom(16).hex()
+                try:
+                    disc_metadata, inventory, scan_messages = await extractor.scan(
+                        qualified['disc_index'], scan)
+                    disc_format = video_format(disc_metadata) if inventory else None
+                    attempts.append({'scan_reference':str(scan), 'metadata':disc_metadata,
+                                     'messages':scan_messages[:100], 'format':disc_format})
+                    if disc_format:
+                        break
+                except (OSError, ValueError, RuntimeError) as exc:
+                    attempts.append({'scan_reference':str(scan), 'error':type(exc).__name__})
+                if index < config.format_retries:
+                    qualify(drive, generic)
+                    await asyncio.sleep(2)
+            if not disc_format:
+                # Only the scan's explicit CINFO:1 media type is authoritative.
+                from .benchmark import durable_json
+                durable_json(state_root / 'format-attempts' / (scan.name + '.json'), {
+                    'drive': str(drive), 'attempts': attempts,
+                    'status': 'detained_without_ripping', 'reason': 'physical video format unresolved'})
+                raise QualificationError('physical video format unresolved; no ripping attempted')
         else:
             extractor = AudioCD(str(drive), enabled=True, discid=config.cd_disc_id,
                                 reader=config.cd_paranoia, encoder=config.flac)
@@ -358,15 +386,20 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
             scan.mkdir(parents=True, exist_ok=False)
             audio_toc = await extractor.toc(scan)
             inventory = audio_inventory(audio_toc)
+            disc_format = 'cd'
         # Recheck ownership after scanning; no other process may have taken the
         # drive in between. A cooperating UARM runner remains under the lease.
         qualify(drive, generic)
         async def no_identity(_cycle):
             return {}  # Never fabricate recognition from category alone.
         async def local_identity(_cycle):
+            if config.engine_1_pipeline != 'multimodal':
+                from .recognition import two_engines
+                return await two_engines(config, [photo])
             return await two_local(ollama, models, [photo], timeout=config.model_timeout,
-                                    prompt_file=config.path('prompt_file'),
-                                    max_image_bytes=config.image_max_bytes)
+                                     prompt_file=config.path('prompt_file'),
+                                     max_image_bytes=config.image_max_bytes,
+                                     retries=config.engine_retries)
         async def safe_eject(cycle_id):
             if not config.tray_auto:
                 return
@@ -388,7 +421,14 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
                                   benchmark_selection=mode == 'benchmark' or auto_association,
                                   auto_association=auto_association,
                                   detention_root=config.path('detention_dir') if mode == 'production' else None,
-                                  category_future=category_future)
+                                   category_future=category_future)
+        store.record(cycle, 'disc_format', disc_format)
+        store.record(cycle, 'disc_structure', {
+            'source_inventory': [{'source_id': t.source_id, 'duration': t.duration,
+                                  'segments': t.segments} for t in inventory],
+            'scan_reference': str(scan)})
+        if category in ('movie', 'tv'):
+            store.record(cycle, 'drive_disc_metadata', disc_metadata)
         category = store.cycle(cycle)['category']
         store.record(cycle, 'seconds_scan_and_preflight', round(time.monotonic() - scan_started, 3))
         if audio_toc is not None:
@@ -410,9 +450,11 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
             store.record(cycle, 'subtitle_evidence',
                          await analyze_subtitles(store, cycle, state_root))
         from .modes import assess_cycle
+        from .third_engine import ThirdEngine
         await assess_cycle(store, cycle, mode=mode, publish_root=(
                             config.path('library_dir') if mode == 'production' else state_root / 'released'),
-                           masterlist=masterlist, engram=engram)
+                           masterlist=masterlist, engram=engram,
+                           third=ThirdEngine(config) if config.third_provider != 'none' else None)
         return cycle, plan
 
 

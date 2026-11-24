@@ -3,6 +3,7 @@ import asyncio
 import hashlib
 import os
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 
 from .selection import select
@@ -54,9 +55,9 @@ def destination(category, facts, source_id):
 
 
 def release(store, cycle, source, root, category, facts, *, simulation=False, dry_run=False,
-            manual_correction=False):
+             manual_correction=False, manual_override=False):
     row = store.source(cycle, source)
-    if row is None or row['state'] != 'complete':
+    if row is None or (row['state'] != 'complete' and not manual_override):
         raise ValueError('only technically completed sources can be released')
     import json
     evidence = json.loads(row['evidence'])
@@ -74,14 +75,14 @@ def release(store, cycle, source, root, category, facts, *, simulation=False, dr
     if simulation:
         if not evidence.get('simulated') or not cycle_evidence.get('simulated'):
             raise ValueError('simulation cannot release non-simulated output')
-    elif not (evidence.get('process_exit') == 0 and evidence.get('verified') is True and
+    elif not manual_override and not (evidence.get('process_exit') == 0 and evidence.get('verified') is True and
                not evidence.get('simulated') and cycle_evidence.get('simulated') is False and
                cycle_evidence.get('scan_reference') and isinstance(evidence.get('bytes'), int) and
                isinstance(evidence.get('duration'), (int, float)) and evidence['duration'] > 0 and
                isinstance(evidence.get('sha256'), str) and len(evidence['sha256']) == 64 and
                isinstance(evidence.get('streams'), list)):
         raise ValueError('missing real technical verification')
-    if not simulation:
+    if not simulation and not manual_override:
         scan = Path(cycle_evidence['scan_reference'])
         expected_scans = store.path.parent.resolve() / 'scans'
         if (scan.parent.resolve() != expected_scans or scan.is_symlink() or
@@ -103,9 +104,9 @@ def release(store, cycle, source, root, category, facts, *, simulation=False, dr
         raise ValueError('detained media category mismatch')
     if original.stat().st_size == 0:
         raise ValueError('empty file')
-    if not simulation and evidence['bytes'] != original.stat().st_size:
+    if not simulation and not manual_override and evidence['bytes'] != original.stat().st_size:
         raise ValueError('detained output changed after verification')
-    if not simulation:
+    if not simulation and not manual_override:
         required = 'video' if category in ('movie', 'tv') else 'audio'
         if not any(stream.get('codec_type') == required for stream in evidence['streams']):
             raise ValueError('required media stream missing')
@@ -118,10 +119,15 @@ def release(store, cycle, source, root, category, facts, *, simulation=False, dr
         if category in ('music', 'audiobook') and facts.get('track') != source:
             raise ValueError('physical TOC track number differs from source')
     relative = destination(category, facts, source)
-    if not simulation and category in ('music', 'audiobook'):
+    if not simulation and not manual_override and category in ('music', 'audiobook'):
         from .audio_tags import planned_tags
         planned_tags(category, facts)  # Reject incomplete metadata in the preview too.
-    target = root / relative
+    # The external publication helper may move the visible file immediately.
+    # The immutable database path/history must not depend on it remaining here.
+    target = (root / relative.parts[0] / datetime.now(timezone.utc).strftime('%Y-%m-%d') /
+              Path(*relative.parts[1:]) if not simulation and
+              cycle_evidence.get('execution_mode') == 'production'
+              else root / relative)
     if dry_run:
         if target.exists() or target.is_symlink():
             raise FileExistsError('publication destination already exists')
@@ -131,7 +137,7 @@ def release(store, cycle, source, root, category, facts, *, simulation=False, dr
             if parent.is_symlink():
                 raise ValueError('unsafe release directory')
         return target
-    if not simulation and category in ('music', 'audiobook'):
+    if not simulation and not manual_override and category in ('music', 'audiobook'):
         # The preview was pure. Tag only a completed, hash-verified, TOC-bound
         # source after the destination has been checked for collisions.
         from .audio_tags import tag_completed_flac
@@ -149,24 +155,44 @@ def release(store, cycle, source, root, category, facts, *, simulation=False, dr
     target.parent.mkdir(parents=True, exist_ok=True)
     if target.parent.resolve() != target.parent or target.parent.is_symlink():
         raise ValueError('unsafe release directory')
-    # Exclusive link: no overwrite. This early prototype supports same-filesystem roots only.
+    # Pending links are not final publication paths. SQL commits first;
+    # ambiguous interruptions retain both links for guarded recovery.
     before = original.stat()
-    os.link(original, target, follow_symlinks=False)
+    pending = target.parent / ('.pending-' + cycle + '-' + str(source))
+    if pending.exists() or pending.is_symlink():
+        raise ValueError('pending release requires recovery')
+    if target.exists() or target.is_symlink():
+        raise FileExistsError('publication destination already exists')
+    store.db.execute('BEGIN IMMEDIATE')
     try:
-        linked = target.stat()
+        intent = store.intent(cycle, source)
+        if (intent and not manual_correction) or (
+                manual_override and (not intent or intent['intent'] != 'publish')):
+            raise ValueError('manual detention or publication intent prevents this release')
+        if manual_correction and not simulation and (
+                not intent or intent['intent'] != ('publish' if manual_override else 'correct')):
+            raise ValueError('manual release intent unavailable')
+        os.link(original, pending, follow_symlinks=False)
+        linked = pending.stat()
         if (before.st_dev, before.st_ino) != (linked.st_dev, linked.st_ino):
             raise ValueError('source replaced during release')
-        with store.db:
-            cur = store.db.execute("UPDATE sources SET state='released',released_path=? WHERE cycle_id=? AND source_id=? AND state='complete'",
-                                   (str(target), cycle, source))
-            if cur.rowcount != 1:
-                raise RuntimeError('release state changed')
+        cur = store.db.execute("UPDATE sources SET state='released',released_path=? "
+            "WHERE cycle_id=? AND source_id=? AND state=?",
+            (str(target), cycle, source, row['state']))
+        if cur.rowcount != 1:
+            raise RuntimeError('release state changed')
+        store.db.commit()
     except BaseException:
-        target.unlink()
+        store.db.rollback()
+        pending.unlink(missing_ok=True)
         raise
-    # If interrupted here, both links remain; recovery must reconcile; no overwrite occurs.
+    # No replace: another publisher may have claimed the final path.
+    if target.exists() or target.is_symlink():
+        raise FileExistsError('publication destination claimed during release; pending link retained')
+    os.link(pending, target, follow_symlinks=False)
     if (original.stat().st_dev, original.stat().st_ino) == (linked.st_dev, linked.st_ino):
         original.unlink()
+    pending.unlink()
     return target
 
 

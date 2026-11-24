@@ -65,11 +65,13 @@ class PublicationTests(unittest.TestCase):
                 cycle, _ = asyncio.run(run_real(store, root, 'movie', [Title(2, 7200)],
                     FakeExtractor(), recognize, drive='/dev/sr0', scan_reference=str(scan),
                     snapshot_reference=str(photo),
-                    photo_disc_confirmed=True))
+                    photo_disc_confirmed=True, auto_association=True))
+                store.record(cycle, 'disc_format', 'dvd')
                 asyncio.run(assess_cycle(store, cycle, mode='production', publish_root=root / 'released'))
                 self.assertEqual(store.source(cycle, 2)['state'], 'released')
                 self.assertEqual(store.cycle(cycle)['state'], 'done')
-                self.assertTrue((root / 'released/movies/Film/Film.mkv').exists())
+                self.assertTrue(Path(store.source(cycle, 2)['released_path']).is_file())
+                self.assertEqual(Path(store.source(cycle, 2)['released_path']).parents[3], root / 'released')
                 self.assertIn('policy_source_2', json.loads(store.cycle(cycle)['evidence']))
 
 

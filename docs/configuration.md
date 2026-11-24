@@ -1,5 +1,9 @@
 # Portable UARM configuration and preflight
 
+For the current unattended evidence decisions, dated release layout and manual
+host requests, see [evidence-workflow.md](evidence-workflow.md). Historical
+deployment checkpoints do not override those production gates.
+
 1. Copy `.env.example` to `.env`. Keep `.env` private and uncommitted. Configure
    `UARM_STATE` to a private, writable location. All UARM settings are described
    in the template; environment variables override the file. Copying the
