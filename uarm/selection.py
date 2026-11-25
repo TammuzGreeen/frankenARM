@@ -18,12 +18,9 @@ def select(titles, kind='unknown', movie_min=600, tv_min=900):
     rows = sorted(titles, key=lambda t: t.source_id)
     if len({t.source_id for t in rows}) != len(rows):
         raise ValueError('duplicate source IDs')
+    # Segment IDs do not include clip in/out points or alternate angle clips.
+    # Equal coarse inventories are candidates, NOT proof of identical video.
     duplicate = set()
-    for i, title in enumerate(rows):
-        if title.segments and any(title.segments == peer.segments and
-              abs(title.duration - peer.duration) <= 2 and title.streams == peer.streams
-              for peer in rows[:i]):
-            duplicate.add(title.source_id)
     unique = [t for t in rows if t.source_id not in duplicate]
     candidates = [t for t in unique if tv_min <= t.duration <= 4500]
     clusters = [[t for t in candidates if seed.duration <= t.duration <= seed.duration * 1.2]
@@ -106,6 +103,16 @@ def select(titles, kind='unknown', movie_min=600, tv_min=900):
                 for t in features[1:])):
             selected = [features[0].source_id]
             reason = 'one dominant feature; alternative cuts require review'
+    angle_groups = {}
+    for title in rows:
+        if title.playlist and title.angle is not None:
+            angle_groups.setdefault(title.playlist, []).append(title)
+    alternatives = [t for group in angle_groups.values()
+                    if len({p.angle for p in group}) > 1 for t in group
+                    if t.duration >= movie_min]
+    if alternatives:
+        selected = sorted(set(selected) | {t.source_id for t in alternatives})
+        reason = 'explicit playlist angles retained independently; version labels and episode mapping require evidence'
     if not selected:
         reason = 'ambiguous source structure: wait for additional evidence, not arbitrary selection'
     skipped = duplicate | combined
@@ -117,7 +124,7 @@ def select(titles, kind='unknown', movie_min=600, tv_min=900):
                    if t.source_id in possible else reason if t.source_id in selected else
                    'technical candidate unresolved; retain for review'),
         'duration': t.duration, 'playlist': t.playlist, 'segments': t.segments,
-        'chapters': t.chapters, 'streams': t.streams} for t in rows)
+        'chapters': t.chapters, 'streams': t.streams, 'angle': t.angle} for t in rows)
     return Plan(kind, tuple(sorted(selected)), tuple(t.source_id for t in rows
                  if t.source_id not in skipped and t.source_id not in selected),
                  tuple(sorted(skipped)), reason, details)

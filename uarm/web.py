@@ -344,10 +344,10 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(data)
             return
-        if route.path in ('/app.js', '/style.css'):
+        if route.path in ('/app.js', '/style.css', '/editor.css'):
             data = (Path(__file__).parent / 'static' / route.path[1:]).read_bytes()
             self.send_response(200)
-            self.send_header('Content-Type', 'text/css; charset=utf-8' if route.path == '/style.css'
+            self.send_header('Content-Type', 'text/css; charset=utf-8' if route.path.endswith('.css')
                              else 'text/javascript; charset=utf-8')
             self.send_header('Cache-Control', 'no-store')
             self.send_header('Content-Length', str(len(data)))
@@ -1086,7 +1086,8 @@ class Handler(BaseHTTPRequestHandler):
                     if row is None or json.loads(row['evidence']).get('simulated') is not False:
                         raise ValueError('real detained cycle required')
                     result = request(self.server.state_root, store, body['cycle'],
-                        body['source_id'], body['action'], body.get('category'), body.get('facts'))
+                        body['source_id'], body['action'], body.get('category'), body.get('facts'),
+                        actor=self.server.config.web_auth_user if self.server.password else 'local-operator')
                 self._send(result, 202)
             except (KeyError, OSError, ValueError, TypeError) as exc:
                 self._send({'error':str(exc)[:180]}, 409)

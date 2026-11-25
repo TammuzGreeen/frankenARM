@@ -297,3 +297,37 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(result['status'],'unresolved')
         self.assertEqual(len(calls),1)
         self.assertIn('third_blind',json.loads(self.store.cycle(cycle)['evidence']))
+
+    def test_pending_manual_action_rejects_double_click(self):
+        cycle, path = self.cycle([])
+        first = request(self.root, self.store, cycle, 1, 'delete')
+        with self.assertRaisesRegex(ValueError, 'already pending'):
+            request(self.root, self.store, cycle, 1, 'delete')
+        self.assertTrue(path.exists())
+        entry = json.loads((self.root/'manual-requests'/(first['id']+'.json')).read_text())
+        entry['id'] = '0' * 32
+        with self.assertRaisesRegex(ValueError, 'superseded'):
+            apply(self.root, self.store, entry, self.released)
+        self.assertTrue(path.exists())
+
+    def test_delete_retains_metadata_actor_and_technical_evidence(self):
+        cycle, path = self.cycle([])
+        first = request(self.root, self.store, cycle, 1, 'delete', actor='reviewer')
+        entry = json.loads((self.root/'manual-requests'/(first['id']+'.json')).read_text())
+        apply(self.root, self.store, entry, self.released)
+        self.assertFalse(path.exists())
+        source = self.store.source(cycle, 1)
+        self.assertEqual(source['state'], 'deleted')
+        self.assertFalse(json.loads(source['evidence'])['retained_media'])
+        self.assertIn('sha256', json.loads(source['evidence']))
+        audit = json.loads(self.store.cycle(cycle)['evidence'])['manual_deleted_1']
+        self.assertEqual(audit['actor'], 'reviewer')
+        self.assertIn('at', audit)
+        with self.assertRaises(ValueError):
+            request(self.root, self.store, cycle, 1, 'delete')
+
+    def test_multi_angle_completeness_never_silently_accepts_one_version(self):
+        cycle, _ = self.cycle([])
+        self.store.record(cycle, 'source_plan', {'selected':[1], 'deferred':[],
+            'title_decisions':[{'source_id':1, 'angle':1, 'playlist':'00000.mpls'}]})
+        self.assertTrue(any('multi-angle' in p for p in completeness(self.store, cycle, 'tv')))

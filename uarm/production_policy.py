@@ -40,6 +40,9 @@ def completeness(store, cycle, category):
     selected = plan.get('selected', [])
     sources = store.sources(cycle)
     problems = []
+    angle_titles = [t for t in plan.get('title_decisions', []) if t.get('angle') is not None]
+    if angle_titles:
+        problems.append('multi-angle presentation labels, episode association and full stream/branch verification require review')
     if not selected or sorted(selected) != sorted(row['source_id'] for row in sources):
         problems.append('selected optical source inventory is incomplete')
     if category in ('music','audiobook') and plan.get('deferred'):

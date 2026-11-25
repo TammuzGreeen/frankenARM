@@ -4,6 +4,7 @@ MakeMKV emits CSV records with quoted commas; retain unknown attributes verbatim
 Input is a completed `makemkvcon -r info disc:<n>` transcript, never a device call.
 """
 import csv
+import re
 from dataclasses import dataclass, field
 
 
@@ -16,6 +17,7 @@ class Title:
     segments: tuple[int, ...] = ()
     attributes: dict[int, str] = field(default_factory=dict)
     streams: dict[int, dict[int, str]] = field(default_factory=dict)
+    angle: int | None = None
 
 
 def duration_seconds(value):
@@ -61,4 +63,13 @@ def parse_info(text):
         raw = title.attributes.get(26, '')
         if raw and all(part.isdecimal() for part in raw.split(',')):
             title.segments = tuple(map(int, raw.split(',')))
+    # Keep the explicit title-to-angle relation, never infer original/enhanced
+    # from angle ordering. Unrecognized/localized messages remain retained.
+    for line in messages:
+        match = re.search(r'File (\d{5}\.mpls) \(angle (\d+)\) was added as title #(\d+)', line)
+        if match:
+            playlist, angle, source = match.groups()
+            title = titles.get(int(source))
+            if title and (not title.playlist or title.playlist == playlist):
+                title.playlist, title.angle = playlist, int(angle)
     return disc, sorted(titles.values(), key=lambda t: t.source_id), messages

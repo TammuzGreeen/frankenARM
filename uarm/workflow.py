@@ -55,9 +55,9 @@ def destination(category, facts, source_id):
 
 
 def release(store, cycle, source, root, category, facts, *, simulation=False, dry_run=False,
-             manual_correction=False, manual_override=False):
+             manual_correction=False, manual_override=False, request_id=None):
     row = store.source(cycle, source)
-    if row is None or (row['state'] != 'complete' and not manual_override):
+    if row is None or row['state'] in ('released', 'deleted') or (row['state'] != 'complete' and not manual_override):
         raise ValueError('only technically completed sources can be released')
     import json
     evidence = json.loads(row['evidence'])
@@ -166,6 +166,8 @@ def release(store, cycle, source, root, category, facts, *, simulation=False, dr
     store.db.execute('BEGIN IMMEDIATE')
     try:
         intent = store.intent(cycle, source)
+        if request_id and (not intent or json.loads(intent['facts']).get('request_id') != request_id):
+            raise ValueError('manual request superseded')
         if (intent and not manual_correction) or (
                 manual_override and (not intent or intent['intent'] != 'publish')):
             raise ValueError('manual detention or publication intent prevents this release')

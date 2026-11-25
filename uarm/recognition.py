@@ -3,6 +3,7 @@ import asyncio
 import hashlib
 import json
 import subprocess
+import time
 import urllib.request
 from pathlib import Path
 
@@ -56,6 +57,26 @@ def text_llm(endpoint, model, records, *, timeout, prompt):
 
 def engine_one(config, images):
     kind = config.engine_1_pipeline
+    if kind == 'glm-ocr-multimodal':
+        records = []
+        for image in images[:3]:
+            result = observe(config.ollama_url, config.ocr_model, [image],
+                timeout=config.ocr_timeout, max_image_bytes=config.image_max_bytes,
+                options=model_options(config), keep_alive=config.model_keep_alive, ocr_only=True)
+            records.append({'image_sha256': result['image_sha256'][0],
+                            'source_image': str(image), 'raw_text': result['raw'],
+                            'ocr': config.ocr_model, 'locations': None,
+                            'latency_seconds': result['latency_seconds']})
+            # Keep completed OCR even if a later image or VLM request fails.
+            # Missing coordinates are explicit, never fabricated from text.
+            from .benchmark import durable_json
+            digest = hashlib.sha256(json.dumps(records, sort_keys=True).encode()).hexdigest()
+            durable_json(config.path('state') / 'recognition-ocr' / (digest + '.json'), records)
+        result = observe(config.ollama_url, config.vision_model_1, images,
+            timeout=config.model_timeout, prompt_file=config.path('prompt_file'),
+            max_image_bytes=config.image_max_bytes, options=model_options(config),
+            keep_alive=config.model_keep_alive, evidence_text=compact_ocr(records))
+        return {**result, 'ocr': records}
     if kind == 'multimodal':
         return observe(config.ollama_url, config.vision_model_1, images,
                        timeout=config.model_timeout, prompt_file=config.path('prompt_file'),
@@ -86,19 +107,47 @@ def engine_one(config, images):
     raise ValueError('invalid Engine 1 pipeline')
 
 
+def model_options(config):
+    return {'num_thread': config.model_threads, 'num_gpu': config.model_gpu_layers,
+            'num_ctx': config.model_context}
+
+
+def compact_ocr(records):
+    """Normalize and deduplicate, while preserving verbatim raw records separately."""
+    lines, seen = [], set()
+    for record in records:
+        for raw in record['raw_text'].splitlines():
+            text = ' '.join(raw.split())
+            if text and text.casefold() not in seen:
+                seen.add(text.casefold())
+                lines.append(text)
+    return '\n'.join(lines)[:6000]
+
+
 async def two_engines(config, images):
     """Each task gets photos only; neither sees the other's output."""
     async def attempt(name, model, fn):
+        started = time.monotonic()
         for i in range(config.engine_retries + 1):
             try:
                 result = await asyncio.to_thread(fn)
-                return {**result, 'engine': name, 'attempts': i + 1}
-            except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+                return {**result, 'engine': name, 'attempts': i + 1,
+                        'pipeline_seconds': round(time.monotonic() - started, 2)}
+            except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as exc:
                 error = type(exc).__name__ + ': ' + str(exc)[:160]
         return {'engine': name, 'model': model, 'error': error, 'attempts': config.engine_retries + 1}
-    return list(await asyncio.gather(
-        attempt('engine_1', config.vision_model_1, lambda: engine_one(config, images)),
-        attempt('engine_2', config.vision_model_2, lambda: observe(
+    first = lambda: attempt('engine_1', config.vision_model_1, lambda: engine_one(config, images))
+    second = lambda: attempt('engine_2', config.vision_model_2, lambda: observe(
             config.ollama_url, config.vision_model_2, images,
             timeout=config.model_timeout, prompt_file=config.path('prompt_file'),
-            max_image_bytes=config.image_max_bytes))))
+            max_image_bytes=config.image_max_bytes, options=model_options(config),
+            keep_alive=config.model_keep_alive))
+    if config.recognition_sequential:
+        result = await first()
+        # A transport timeout does not prove that the remote runner stopped.
+        # Do not launch another model and compete with an uncertain request.
+        if result.get('error'):
+            return [result, {'engine': 'engine_2', 'model': config.vision_model_2,
+                    'error': 'not started: Engine 1 failed; remote completion unconfirmed', 'attempts': 0}]
+        return [result, await second()]
+    return list(await asyncio.gather(first(), second()))

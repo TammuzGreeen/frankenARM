@@ -1,0 +1,13 @@
+.detained-editor{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:1.5rem}
+.detained-editor>*{min-width:0;overflow-wrap:anywhere}
+.detained-editor aside{align-self:start;position:sticky;top:1rem}
+.detained-editor .photo{width:100%;max-height:65vh;object-fit:contain}
+.detained-editor form button{margin:.3rem;min-height:44px}
+.detained-editor input,.detained-editor select{min-height:44px}
+.detained-editor details{margin:.8rem 0}
+@media(max-width:600px){
+  .detained-editor{grid-template-columns:minmax(0,1fr)}
+  .detained-editor aside{position:static}
+  .detained-editor .photo{max-height:42vh}
+  .detained-editor form button{display:block;width:100%;margin:.5rem 0}
+}

@@ -113,8 +113,21 @@ class Store:
             raise ValueError('invalid manual intent')
         with self.db:
             self.db.execute('BEGIN IMMEDIATE')
-            if not self.source(cycle, source):
+            source_row = self.source(cycle, source)
+            if not source_row:
                 raise KeyError((cycle, source))
+            if source_row['state'] in ('released', 'deleted'):
+                raise ValueError('source is already published or deleted')
+            if intent != 'detain' and source_row['state'] in ('queued', 'writing'):
+                raise ValueError('media processing must finish before this action')
+            previous = self.intent(cycle, source)
+            if previous:
+                request_id = json.loads(previous['facts']).get('request_id')
+                if request_id:
+                    request_file = self.path.parent / 'manual-requests' / (request_id + '.json')
+                    if intent != 'detain' and request_file.is_file() and json.loads(request_file.read_text()).get(
+                            'state') in ('requested', 'attempted'):
+                        raise ValueError('a host action is already pending; check its status first')
             self.db.execute('INSERT INTO source_actions(cycle_id,source_id,intent,facts) '
                 'VALUES(?,?,?,?) ON CONFLICT(cycle_id,source_id) DO UPDATE SET '
                 'intent=excluded.intent,facts=excluded.facts,updated_at=CURRENT_TIMESTAMP',

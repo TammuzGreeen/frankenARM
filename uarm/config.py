@@ -78,7 +78,14 @@ FIELDS = {
     'UARM_OLLAMA_BRIDGE_PORT': ('port', '18738'),
     'UARM_VISION_MODEL_1': ('text', ''),
     'UARM_VISION_MODEL_2': ('text', ''),
-    'UARM_ENGINE_1_PIPELINE': ('choice:multimodal,ocr,ocr-text,ocr-multimodal', 'multimodal'),
+    'UARM_RECOGNITION_PROFILE': ('choice:custom,current-nuc,gpu-performance,gpu-qwen-alternative', 'custom'),
+    'UARM_ENGINE_1_PIPELINE': ('choice:multimodal,ocr,ocr-text,ocr-multimodal,glm-ocr-multimodal', 'multimodal'),
+    'UARM_OCR_MODEL': ('text', 'glm-ocr:q8_0'),
+    'UARM_RECOGNITION_SEQUENTIAL': ('bool', '1'),
+    'UARM_MODEL_THREADS': ('positive', '4'),
+    'UARM_MODEL_GPU_LAYERS': ('nonnegative', '0'),
+    'UARM_MODEL_CONTEXT': ('positive', '4096'),
+    'UARM_MODEL_KEEP_ALIVE': ('nonnegative', '0'),
     'UARM_OCR_EXECUTABLE': ('command', 'tesseract'),
     'UARM_OCR_TIMEOUT': ('positive', '30'),
     'UARM_ENGINE_RETRIES': ('nonnegative', '1'),
@@ -308,6 +315,13 @@ def load(path=None, *, environ=None, hardware=False, validate=True):
     file_values = parse_env(path or os.environ.get('UARM_ENV_FILE', '.env'))
     source = {**file_values, **{k: value for k, value in (os.environ if environ is None else environ).items()
                               if k in FIELDS}}
+    profile = source.get('UARM_RECOGNITION_PROFILE', 'custom')
+    if profile != 'custom':
+        import json
+        profiles = json.loads(Path(__file__).with_name('recognition_profiles.json').read_text())
+        if profile not in profiles:
+            raise ConfigurationError('unknown recognition profile')
+        source = {**profiles[profile], **source}
     values = {key: _convert(key, kind, source.get(key, default))
               for key, (kind, default) in FIELDS.items()}
     if not values['UARM_BENCHMARK_STATE_ROOT']:

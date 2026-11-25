@@ -67,9 +67,10 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(plan.selected, (0, 3, 4, 6))
         self.assertEqual(plan.skipped, (9,))
 
-    def test_duplicate_playlist(self):
+    def test_equal_segment_ids_are_not_verified_duplicates(self):
         plan = select([Title(0, 7200, segments=(1, 2)), Title(1, 7200, segments=(1, 2))])
-        self.assertEqual(plan.skipped, (1,))
+        self.assertEqual(plan.skipped, ())
+        self.assertEqual(plan.deferred, (0, 1))
 
     def test_two_cuts_ambiguous(self):
         self.assertEqual(select([Title(0, 7200), Title(1, 7100)], 'movie').selected, ())

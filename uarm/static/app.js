@@ -221,6 +221,24 @@ async function detail(id, quiet = false) {
     const panel = $('detail'); panel.replaceChildren();
     element('h2', `Cycle ${id.slice(0, 12)} · ${job.category} · ${job.state}`, panel);
     const facts = job.evidence || {};
+    const layout = element('div', '', panel); layout.className = 'detained-editor';
+    const photograph = element('aside', '', layout);
+    const reviewPanel = element('div', '', layout);
+    element('h3', 'Disc photograph and drive facts', photograph);
+    if (facts.snapshot_reference) {
+      const name = facts.snapshot_reference.split('/').at(-1);
+      const link = element('a', '', photograph);
+      link.href = `/api/snapshots/${encodeURIComponent(name)}`;
+      link.target = '_blank'; link.rel = 'noopener';
+      const image = document.createElement('img'); image.src = link.href;
+      image.alt = 'Retained original disc photograph; open for full-resolution inspection';
+      image.className = 'photo'; link.appendChild(image);
+      element('p', 'Open photograph for independent full-resolution zoom.', photograph);
+    } else element('p', 'No retained photograph is available.', photograph);
+    element('p', `Drive: ${job.drive} · physical format: ${facts.disc_format || 'unknown'} (not editable)`, photograph);
+    const evidence = element('details', '', photograph);
+    element('summary', 'Raw recognition, OCR, drive identifiers and audit evidence', evidence);
+    element('pre', JSON.stringify(facts, null, 2), evidence);
     element('p', `Source plan: ${facts.source_plan?.reason ?? 'unavailable'}`, panel);
     if (facts.source_plan) element('p', `Selected: ${facts.source_plan.selected.join(', ') || 'none'} · Deferred: ${facts.source_plan.deferred.join(', ') || 'none'} · Skipped: ${facts.source_plan.skipped.join(', ') || 'none'}`, panel);
     if (facts.scan_reference) element('p', `Scan evidence: ${facts.scan_reference}`, panel);
@@ -238,7 +256,7 @@ async function detail(id, quiet = false) {
     }
     if (facts.simulated) element('p', 'Synthetic cycle: no physical media or camera photographs', panel);
     for (const row of job.sources) {
-      const wrap = element('div', '', panel); wrap.className = 'source';
+      const wrap = element('div', '', reviewPanel); wrap.className = 'source';
       element('h3', `Source ${row.source_id} · ${row.state}`, wrap);
       element('p', `Detention: ${row.path}`, wrap);
       if (row.released_path) element('p', `Released: ${row.released_path}`, wrap);
@@ -247,7 +265,9 @@ async function detail(id, quiet = false) {
       const decision = facts[`policy_source_${row.source_id}`];
       if (decision) {
         element('p', `${decision.confidence || 'unknown'} · ${decision.classification} · ${(decision.blockers || []).join('; ') || 'no blockers'}`, wrap);
-        element('pre', `Fields, provenance and conflicts: ${JSON.stringify(decision.field_evidence, null, 2)}`, wrap);
+        const disclosure = element('details', '', wrap);
+        element('summary', 'Per-field predictions, provenance and conflicts', disclosure);
+        element('pre', JSON.stringify(decision.field_evidence, null, 2), disclosure);
         if (decision.rerip_of) element('p', `Re-rip of cycle ${decision.rerip_of}; earlier records are retained.`, wrap);
       }
     if (row.state === 'released' || row.state === 'deleted') continue;
@@ -281,10 +301,17 @@ function review(job, row, wrap) {
   select.value = job.category === 'unknown' ? 'movie' : job.category;
   form.appendChild(select);
   const fields = document.createElement('div'); form.appendChild(fields);
+  const draft = {};
+  const decision = job.evidence?.[`policy_source_${row.source_id}`] || {};
+  const suggested = {...job.evidence?.audio_metadata?.facts,
+    ...Object.assign({}, ...(job.evidence?.recognition || []).slice().reverse().map(o => o.fields || {})),
+    ...(decision.fields || {})};
+  const history = (job.evidence?.manual_history || []).filter(h => h.source_id === row.source_id);
+  Object.assign(suggested, history.at(-1)?.facts?.facts || {});
   const message = element('p', '', form);
   const preview = element('button', 'Preview filename', form); preview.type = 'button';
   const submit = element('button', 'Queue verified host release', form); submit.type = 'submit';
-  const correct = !job.evidence?.simulated ? element('button', 'Save correction and publish if verified', form) : null;
+  const correct = !job.evidence?.simulated ? element('button', 'Update and Publish (verified)', form) : null;
   if (correct) correct.type = 'button';
   const publish = !job.evidence?.simulated ? element('button', 'Publish despite warnings (manual override)', form) : null;
   if (publish) publish.type = 'button';
@@ -299,13 +326,14 @@ function review(job, row, wrap) {
     for (const name of names) {
       const label = element('label', name.replaceAll('_', ' '), fields);
       const input = document.createElement('input'); input.name = name; input.autocomplete = 'off';
-      if (['music','audiobook'].includes(select.value)) {
-        const suggested = job.evidence?.audio_metadata?.facts || {};
-        input.value = String(name === 'track' ? row.source_id :
+        input.value = String(draft[name] ?? (name === 'track' ? row.source_id :
           name === 'track_title' ? suggested.track_titles?.[String(row.source_id)] || '' :
-          suggested[name] ?? '');
+          name === 'episode' ? suggested.episode ?? (suggested.episodes?.length === 1 ? suggested.episodes[0] : '') :
+          name === 'version' ? suggested.version ?? suggested.edition ?? '' : suggested[name] ?? ''));
+      if (['season','episode','track','part','disc'].includes(name)) {
+        input.type = 'number'; input.min = name === 'season' ? '0' : '1'; input.step = '1';
       }
-      input.addEventListener('input', () => { previewToken = null; }); label.appendChild(input);
+      input.addEventListener('input', () => { previewToken = null; draft[name] = input.value; }); label.appendChild(input);
     }
     message.textContent = '';
   }
@@ -331,15 +359,39 @@ function review(job, row, wrap) {
   }
   preview.addEventListener('click', () => send('/api/preview'));
   form.addEventListener('submit', e => {e.preventDefault(); send('/api/release');});
+  let pending = false;
   async function manual(action) {
+    if (pending) return;
     try {
       const data = payload();
       if (action === 'delete' && !window.confirm('Delete this detained file permanently? Its evidence stays recorded.')) return;
+      if (action === 'publish' && !window.confirm('Publish even if this rip is incomplete or technically failed? Missing episodes, versions or streams will NOT be repaired. Your explicit override is audited.')) return;
+      pending = true;
+      for (const button of form.querySelectorAll('button')) button.disabled = true;
       const response = await api('/api/manual/action', {method:'POST',
         headers:{'Content-Type':'application/json'},body:JSON.stringify({...data,action})});
       message.textContent = response.id ? `Host request ${response.id} queued; check job history for completion.` : response.state;
-      if (action !== 'delete') {editing = false; await detail(job.id, true);}
-    } catch (error) {message.textContent = error.message;}
+      // Keep corrections mounted until the host confirms success; a queue
+      // acknowledgement is not a successful media move.
+      if (response.id) {
+        const check = element('button', 'Check host result', form); check.type = 'button';
+        check.addEventListener('click', async () => {
+          try {
+            const result = await api(`/api/manual/requests/${response.id}`);
+            message.textContent = `${result.state}: ${result.reason || result.path || ''}`;
+            if (result.state === 'completed') { editing = false; await detail(job.id, true); }
+            else if (!['requested','attempted'].includes(result.state)) {
+              pending = false;
+              for (const button of form.querySelectorAll('button')) button.disabled = false;
+              check.remove();
+            }
+          } catch (error) {message.textContent = error.message;}
+        });
+      }
+    } catch (error) {
+      message.textContent = error.message; pending = false;
+      for (const button of form.querySelectorAll('button')) button.disabled = false;
+    }
   }
   if (correct) correct.addEventListener('click', () => manual('correct'));
   if (publish) publish.addEventListener('click', () => manual('publish'));
