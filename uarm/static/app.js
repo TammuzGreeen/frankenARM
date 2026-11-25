@@ -380,7 +380,7 @@ function review(job, row, wrap) {
             const result = await api(`/api/manual/requests/${response.id}`);
             message.textContent = `${result.state}: ${result.reason || result.path || ''}`;
             if (result.state === 'completed') { editing = false; await detail(job.id, true); }
-            else if (!['requested','attempted'].includes(result.state)) {
+            else if (!['requested','attempted','deletion_pending'].includes(result.state)) {
               pending = false;
               for (const button of form.querySelectorAll('button')) button.disabled = false;
               check.remove();

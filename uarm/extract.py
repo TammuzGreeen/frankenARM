@@ -119,7 +119,7 @@ async def probe_media(path, kind, *, expected_duration=None, ffprobe='ffprobe', 
     if kind == 'audio':
         await run_process([flac, '--test', '--silent', str(path)], cwd=path.parent, timeout=900, stall=900)
     result = await run_process([ffprobe, '-v', 'error', '-show_entries',
-        'format=duration,size:stream=index,codec_type,codec_name:stream_tags=language',
+        'format=duration,size:stream=index,codec_type,codec_name,profile,channels,sample_rate,width,height,pix_fmt:stream_tags=language:chapter=id,start_time,end_time',
         '-of', 'json', str(path)], cwd=path.parent, timeout=90, stall=90)
     try:
         data = json.loads('\n'.join(result['lines']))
@@ -133,7 +133,8 @@ async def probe_media(path, kind, *, expected_duration=None, ffprobe='ffprobe', 
             raise ValueError('output shorter than expected source')
     except (KeyError, ValueError, TypeError) as exc:
         raise ExtractionError('invalid media probe') from exc
-    return {'verified': True, 'bytes': size, 'duration': duration, 'streams': streams}
+    return {'verified': True, 'bytes': size, 'duration': duration, 'streams': streams,
+            'chapters':len(data['chapters']) if isinstance(data.get('chapters'), list) else None}
 
 
 def makemkv_scan_command(executable, disc_index=0, *, cache=1, min_length=0):

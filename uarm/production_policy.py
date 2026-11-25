@@ -34,15 +34,16 @@ def previous_disc(store, cycle):
     return None
 
 
-def completeness(store, cycle, category):
+def completeness(store, cycle, category, presentation_report=None):
     scope = json.loads(store.cycle(cycle)['evidence'])
     plan = scope.get('source_plan', {})
     selected = plan.get('selected', [])
     sources = store.sources(cycle)
     problems = []
-    angle_titles = [t for t in plan.get('title_decisions', []) if t.get('angle') is not None]
-    if angle_titles:
-        problems.append('multi-angle presentation labels, episode association and full stream/branch verification require review')
+    if category in ('tv', 'movie'):
+        from .presentations import verify
+        presentation_report = presentation_report or verify(store, cycle)
+        problems.extend(presentation_report['blockers'])
     if not selected or sorted(selected) != sorted(row['source_id'] for row in sources):
         problems.append('selected optical source inventory is incomplete')
     if category in ('music','audiobook') and plan.get('deferred'):
@@ -57,12 +58,12 @@ def completeness(store, cycle, category):
     if category == 'tv' and any(row['duration'] >= 900 for row in
             plan.get('source_inventory', []) if row['source_id'] in plan.get('deferred', [])):
         problems.append('unresolved episode-length video sources deferred')
-    if category == 'movie' and len(selected) != 1:
+    if category == 'movie' and len(selected) != 1 and presentation_report['status'] != 'verified':
         problems.append('complete main feature not uniquely selected')
     return problems
 
 
-def release_facts(category, fields, source, selected, *, explicit=None, engram=None):
+def release_facts(category, fields, source, selected, *, explicit=None, engram=None, presentation=None):
     facts = {'source_id': source}
     if category == 'movie':
         facts.update(title=fields['title'])
@@ -70,7 +71,7 @@ def release_facts(category, fields, source, selected, *, explicit=None, engram=N
             facts['version'] = fields['edition']
     elif category == 'tv':
         facts.update(series=fields['series'], season=fields['season'])
-        episode = (explicit or {}).get(source)
+        episode = presentation['episode'] if presentation else (explicit or {}).get(source)
         entry = (engram or {}).get('sources', {}).get(str(source), {})
         support = entry.get('support', {})
         if (episode is None and entry.get('source_mapping_verified') and
@@ -92,6 +93,21 @@ def release_facts(category, fields, source, selected, *, explicit=None, engram=N
             facts.update(book=fields['book'], author=fields['author'])
             if fields.get('disc'):
                 facts['part'] = fields['disc']
+    if presentation:
+        from .evidence import normalize
+        if presentation['category'] != category:
+            raise ValueError('presentation category contradicts optical identification')
+        keys = ('title',) if category == 'movie' else ('series','season')
+        if any(normalize(k, fields.get(k)) != normalize(k, presentation.get(k)) for k in keys):
+            raise ValueError('canonical presentation identity contradicts identification')
+        if category == 'tv':
+            if fields.get('episodes') and presentation['episode'] not in fields['episodes']:
+                raise ValueError('presentation episode contradicts identification')
+            if explicit and source in explicit and explicit[source] != presentation['episode']:
+                raise ValueError('episode assignment contradicts presentation manifest')
+            facts['episode'] = presentation['episode']
+        if presentation['version'] != 'Main':
+            facts['version'] = presentation['version']
     return facts
 
 
@@ -112,7 +128,12 @@ async def assess(store, cycle, *, publish_root, masterlist=None, engram=None,
     store.record(cycle, 'rerip_of', previous['id'] if previous else None)
     prior = json.loads(previous['evidence']) if previous else None
     selected = scope.get('source_plan', {}).get('selected', [])
-    problems = completeness(store, cycle, category)
+    presentation_report = None
+    if category in ('movie', 'tv'):
+        from .presentations import verify
+        presentation_report = verify(store, cycle)
+        store.record(cycle, 'presentation_verification', presentation_report)
+    problems = completeness(store, cycle, category, presentation_report)
     if scope.get('simulated') is not False:
         problems.append('physical extraction evidence missing')
     results = []
@@ -173,6 +194,10 @@ async def assess(store, cycle, *, publish_root, masterlist=None, engram=None,
             blockers.append('mandatory identity fields missing: ' + ', '.join(decision['missing']))
         if decision['unresolved']:
             blockers.append('identity contradictions unresolved: ' + ', '.join(decision['unresolved']))
+        if category == 'tv' and presentation_report['status'] == 'verified' and decision['fields'].get('episodes'):
+            covered = {p['episode'] for p in presentation_report['sources'].values()}
+            if covered != set(decision['fields']['episodes']):
+                blockers.append('presentation manifest does not cover the identified episode set')
         if category in ('music', 'audiobook'):
             metadata = scope.get('audio_metadata', {}).get('facts', {})
             for key in ('artist', 'album') if category == 'music' else ('author', 'book', 'disc'):
@@ -203,7 +228,8 @@ async def assess(store, cycle, *, publish_root, masterlist=None, engram=None,
         if not blockers:
             try:
                 facts = release_facts(category, decision['fields'], sid, selected,
-                    explicit=explicit_assignments, engram=result)
+                    explicit=explicit_assignments, engram=result,
+                    presentation=presentation_report['sources'].get(sid) if presentation_report else None)
                 release(store, cycle, sid, publish_root, category, facts, dry_run=True)
             except (ValueError, KeyError, OSError) as exc:
                 blockers.append(str(exc)[:160])

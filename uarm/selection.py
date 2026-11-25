@@ -124,7 +124,8 @@ def select(titles, kind='unknown', movie_min=600, tv_min=900):
                    if t.source_id in possible else reason if t.source_id in selected else
                    'technical candidate unresolved; retain for review'),
         'duration': t.duration, 'playlist': t.playlist, 'segments': t.segments,
-        'chapters': t.chapters, 'streams': t.streams, 'angle': t.angle} for t in rows)
+        'chapters': t.chapters, 'streams': t.streams, 'angle': t.angle,
+        'presentation_ambiguous':t.presentation_ambiguous} for t in rows)
     return Plan(kind, tuple(sorted(selected)), tuple(t.source_id for t in rows
                  if t.source_id not in skipped and t.source_id not in selected),
                  tuple(sorted(skipped)), reason, details)

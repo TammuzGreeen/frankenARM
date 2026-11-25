@@ -18,6 +18,7 @@ class Title:
     attributes: dict[int, str] = field(default_factory=dict)
     streams: dict[int, dict[int, str]] = field(default_factory=dict)
     angle: int | None = None
+    presentation_ambiguous: bool = False
 
 
 def duration_seconds(value):
@@ -70,6 +71,15 @@ def parse_info(text):
         if match:
             playlist, angle, source = match.groups()
             title = titles.get(int(source))
-            if title and (not title.playlist or title.playlist == playlist):
+            if (title and int(angle) >= 1 and (not title.playlist or title.playlist == playlist) and
+                    (title.angle is None or title.angle == int(angle))):
                 title.playlist, title.angle = playlist, int(angle)
+            else:
+                for title in titles.values():
+                    title.presentation_ambiguous = True
+        elif re.search(r'\.mpls\b', line, re.IGNORECASE):
+            # Unknown/localized/changed playlist messages cannot silently erase
+            # an alternate presentation. Preserve the raw message and detain.
+            for title in titles.values():
+                title.presentation_ambiguous = True
     return disc, sorted(titles.values(), key=lambda t: t.source_id), messages

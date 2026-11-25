@@ -10,6 +10,7 @@ import os
 import secrets
 import signal
 import socket
+import sqlite3
 import re
 import stat
 import threading
@@ -1089,6 +1090,8 @@ class Handler(BaseHTTPRequestHandler):
                         body['source_id'], body['action'], body.get('category'), body.get('facts'),
                         actor=self.server.config.web_auth_user if self.server.password else 'local-operator')
                 self._send(result, 202)
+            except sqlite3.Error:
+                self._send({'error':'state storage unavailable; action not confirmed, edits should be retained'}, 409)
             except (KeyError, OSError, ValueError, TypeError) as exc:
                 self._send({'error':str(exc)[:180]}, 409)
             return

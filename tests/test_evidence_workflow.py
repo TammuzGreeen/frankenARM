@@ -5,6 +5,7 @@ import json
 import sqlite3
 import tempfile
 import unittest
+from presentation_fixtures import confirm_single
 from pathlib import Path
 from unittest.mock import patch
 
@@ -179,6 +180,9 @@ class LifecycleTests(unittest.TestCase):
             'bytes':path.stat().st_size,'duration':7200,'streams':[{'codec_type':'video'}],
             'sha256':hashlib.sha256(path.read_bytes()).hexdigest()})
         self.store.state(cycle,'review')
+        confirm_single(self.store, cycle, 1, identity={'title':next(
+            (o.get('fields', {}).get('title') for o in observations if o.get('fields', {}).get('title')),
+            'Corrected')})
         return cycle,path
 
     def test_high_publishes_dated_and_external_helper_can_move_it(self):
@@ -231,7 +235,7 @@ class LifecycleTests(unittest.TestCase):
         self.store.record(second,'manual_rerip',first)
         self.assertEqual(previous_disc(self.store,second)['id'],first)
 
-    def test_partial_verified_source_can_publish_failed_sibling_stays_detained(self):
+    def test_required_failed_sibling_prevents_partial_automatic_publication(self):
         observed=[obs('engine_1',category='tv',series='Series',season=1,disc=1,episodes=[1,2]),
                   obs('engine_2',category='tv',series='Series',season=1,disc=1,episodes=[1,2])]
         cycle,path=self.cycle(observed)
@@ -245,12 +249,12 @@ class LifecycleTests(unittest.TestCase):
         sibling.write_bytes(b'incomplete synthetic stream')
         self.store.reserve(cycle,2,sibling)
         self.store.source_state(cycle,2,'failed',{'error':'fixture failure'})
-        self.assertFalse(completeness(self.store,cycle,'tv'))
+        self.assertTrue(completeness(self.store,cycle,'tv'))
         report=asyncio.run(assess(self.store,cycle,publish_root=self.released,
                                   explicit_assignments={1:1,2:2}))
-        self.assertEqual(report[0]['classification'],'AUTO_PUBLISH',report[0]['blockers'])
+        self.assertEqual(report[0]['classification'],'REMAIN_DETAINED')
         self.assertEqual(report[1]['classification'],'REMAIN_DETAINED')
-        self.assertFalse(path.exists())
+        self.assertTrue(path.exists())
         self.assertTrue(sibling.exists())
         self.assertEqual(self.store.source(cycle,2)['state'],'failed')
 
@@ -330,4 +334,4 @@ class LifecycleTests(unittest.TestCase):
         cycle, _ = self.cycle([])
         self.store.record(cycle, 'source_plan', {'selected':[1], 'deferred':[],
             'title_decisions':[{'source_id':1, 'angle':1, 'playlist':'00000.mpls'}]})
-        self.assertTrue(any('multi-angle' in p for p in completeness(self.store, cycle, 'tv')))
+        self.assertTrue(completeness(self.store, cycle, 'tv'))

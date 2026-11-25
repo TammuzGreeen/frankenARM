@@ -3,6 +3,7 @@ import hashlib
 import json
 import tempfile
 import unittest
+from presentation_fixtures import confirm_single
 from pathlib import Path
 
 from uarm.modes import assess_cycle
@@ -45,6 +46,7 @@ class ModeTests(unittest.TestCase):
             'bytes': path.stat().st_size, 'duration': 7200,
             'streams': [{'codec_type': 'video'}], 'sha256': hashlib.sha256(path.read_bytes()).hexdigest()})
         self.store.state(cycle, 'review')
+        confirm_single(self.store, cycle, 1)
         return cycle, path
 
     def test_audio_direct_policy_requires_two_models_toc_and_complete_source_facts(self):

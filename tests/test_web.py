@@ -7,6 +7,7 @@ import tempfile
 import threading
 import time
 import unittest
+from presentation_fixtures import confirm_single
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -540,6 +541,7 @@ class WebTests(unittest.TestCase):
                 'bytes': len(content), 'duration': 7200, 'streams': [{'codec_type':'video'}],
                 'sha256': hashlib.sha256(content).hexdigest()})
             store.state(cycle, 'review')
+            confirm_single(store, cycle, 2, identity={'title':'Fixture'})
         body = {'cycle': cycle, 'source_id': 2, 'category': 'movie',
                 'facts': {'title': 'Fixture', 'source_id': 2}}
         with self.assertRaises(urllib.error.HTTPError) as err:
@@ -579,6 +581,8 @@ class WebTests(unittest.TestCase):
                 'bytes': len(content), 'duration': 7200, 'streams': [{'codec_type': 'video'}],
                 'sha256': hashlib.sha256(content).hexdigest()})
             store.state(cycle, 'review')
+            confirm_single(store, cycle, 2, category='tv',
+                           identity={'series':'Fixture', 'season':1, 'episode':2})
         body = {'cycle':cycle, 'source_id':2, 'category':'tv',
                 'facts':{'series':'Fixture', 'season':1, 'episode':2, 'source_id':2}}
         preview = self.post('/api/preview', body)

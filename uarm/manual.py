@@ -1,8 +1,8 @@
 """Host-side execution of explicit Web requests; Web never mounts production media."""
 import json
 import re
+import sqlite3
 import uuid
-from datetime import datetime, timezone
 from pathlib import Path
 
 from .benchmark import durable_json
@@ -14,7 +14,7 @@ def request(root, store, cycle, source, action, category=None, facts=None, *, ac
     if action not in ('detain','correct','publish','delete') or not re.fullmatch('[0-9a-f]{32}', cycle):
         raise ValueError('invalid manual request')
     row = store.source(cycle, source)
-    if not row or row['state'] in ('released', 'deleted'):
+    if not row or row['state'] in ('released', 'deleted', 'deleting'):
         raise ValueError('source is not an unpublished detained item')
     scope = json.loads(store.cycle(cycle)['evidence'])
     if scope.get('execution_mode') == 'benchmark':
@@ -48,35 +48,12 @@ def apply(root, store, entry, publish_root):
         raise ValueError('manual request superseded or source missing')
     action = entry['action']
     if row['state'] == 'released':
+        if action == 'delete':
+            raise ValueError('published media cannot be deleted')
         return {'state':'completed', 'path':row['released_path']}
     if action == 'delete':
-        scope = json.loads(store.cycle(cycle)['evidence'])
-        path = Path(row['path'])
-        detention = Path(scope.get('detention_root', store.path.parent / 'detention'))
-        if (not path.is_file() or path.is_symlink() or
-                any(p.is_symlink() for p in path.parents) or
-                path.parent.resolve() != detention / cycle / f'source-{source}' or
-                path.name != f'DETAINED_{cycle}_source{source}{path.suffix}' or
-                row['state'] not in ('complete','failed','interrupted')):
-            raise ValueError('detained file ownership unavailable for deletion')
-        with store.db:
-            store.db.execute('BEGIN IMMEDIATE')
-            current = store.source(cycle, source)
-            current_intent = store.intent(cycle, source)
-            if (current['state'] != row['state'] or not current_intent or
-                    current_intent['intent'] != 'delete' or
-                    json.loads(current_intent['facts']).get('request_id') != entry['id']):
-                raise ValueError('source or deletion intent changed')
-            path.unlink()
-            evidence = {**json.loads(row['evidence']), 'retained_media': False}
-            store.db.execute("UPDATE sources SET state='deleted',evidence=? "
-                             "WHERE cycle_id=? AND source_id=?",
-                             (json.dumps(evidence), cycle, source))
-            scope['manual_deleted_' + str(source)] = {
-                'path':str(path), 'request_id':entry['id'], 'actor':entry.get('actor'),
-                'at': datetime.now(timezone.utc).isoformat()}
-            store.db.execute('UPDATE cycles SET evidence=? WHERE id=?', (json.dumps(scope), cycle))
-        return {'state':'completed', 'deleted':str(path)}
+        from .deletion import delete
+        return delete(store, entry)
     if action == 'correct' and row['state'] != 'complete':
         return {'state':'detained', 'reason':'technical verification incomplete; correction retained'}
     facts, category = entry['facts'], entry['category']
@@ -94,6 +71,15 @@ def process_requests(state, publish_root):
     folder = Path(state) / 'manual-requests'
     reports = []
     with Store(Path(state) / 'uarm.db') as store:
+        from .deletion import operation, resume
+        # Only durable deletion journals are resumable, including requests
+        # marked attempted or blocked before a crash. Never replay publication.
+        for journal in list(store.db.execute("SELECT * FROM manual_deletions WHERE phase!='completed'")):
+            try:
+                resume(store, dict(journal))
+            except (ValueError, OSError, KeyError, sqlite3.Error) as exc:
+                reports.append({'state':'deletion_pending', 'id':journal['request_id'],
+                                'reason':str(exc)[:180]})
         # Interrupted after SQL commit but before removing detained link:
         # only finish cleanup when the exact published inode still exists.
         for row in store.db.execute("SELECT * FROM sources WHERE state='released'"):
@@ -126,6 +112,18 @@ def process_requests(state, publish_root):
                 continue
             try:
                 entry = json.loads(path.read_text())
+                if entry.get('id') != path.stem:
+                    continue
+                journal = operation(store, path.stem) if entry.get('action') == 'delete' else None
+                if journal:
+                    if journal['phase'] == 'completed' and entry.get('state') == 'completed':
+                        continue
+                    result = ({'state':'completed', 'deleted':journal['original']} if
+                              journal['phase'] == 'completed' else
+                              {'state':'deletion_pending', 'reason':'durable deletion recovery pending'})
+                    durable_json(path, {**entry, **result})
+                    reports.append(result)
+                    continue
                 if entry.get('state') != 'requested' or entry.get('id') != path.stem:
                     continue
                 # Mark attempted before touching media, so a crash cannot replay
@@ -133,8 +131,14 @@ def process_requests(state, publish_root):
                 durable_json(path, {**entry, 'state':'attempted'})
                 try:
                     result = apply(state, store, entry, publish_root)
-                except (ValueError, OSError, KeyError) as exc:
+                except (ValueError, OSError, KeyError, sqlite3.Error) as exc:
                     result = {'state':'blocked', 'reason':str(exc)[:180]}
+                    if entry.get('action') == 'delete':
+                        try:
+                            if operation(store, entry['id']):
+                                result['state'] = 'deletion_pending'
+                        except sqlite3.Error:
+                            pass  # No unsafe retry when even the journal cannot be read.
                 durable_json(path, {**entry, **result})
                 reports.append(result)
             except (ValueError, OSError, KeyError, TypeError):

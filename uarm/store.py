@@ -20,6 +20,7 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.db.execute('PRAGMA foreign_keys=ON')
         self.db.execute('PRAGMA journal_mode=WAL')
+        self.db.execute('PRAGMA synchronous=FULL')
         self.db.executescript('''
             CREATE TABLE IF NOT EXISTS cycles (
                 id TEXT PRIMARY KEY, drive TEXT NOT NULL, category TEXT NOT NULL,
@@ -40,6 +41,14 @@ class Store:
                 intent TEXT NOT NULL, facts TEXT NOT NULL DEFAULT '{}',
                 updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 PRIMARY KEY(cycle_id,source_id));
+            CREATE TABLE IF NOT EXISTS manual_deletions (
+                request_id TEXT PRIMARY KEY, cycle_id TEXT NOT NULL,
+                source_id INTEGER NOT NULL, phase TEXT NOT NULL,
+                original TEXT NOT NULL, staged TEXT NOT NULL,
+                identity TEXT NOT NULL, actor TEXT, requested_at TEXT NOT NULL,
+                committed_at TEXT, completed_at TEXT,
+                UNIQUE(cycle_id,source_id),
+                FOREIGN KEY(cycle_id,source_id) REFERENCES sources(cycle_id,source_id));
         ''')
         self.db.commit()
 
@@ -116,8 +125,8 @@ class Store:
             source_row = self.source(cycle, source)
             if not source_row:
                 raise KeyError((cycle, source))
-            if source_row['state'] in ('released', 'deleted'):
-                raise ValueError('source is already published or deleted')
+            if source_row['state'] in ('released', 'deleted', 'deleting'):
+                raise ValueError('source is published, deleted or has durable deletion pending')
             if intent != 'detain' and source_row['state'] in ('queued', 'writing'):
                 raise ValueError('media processing must finish before this action')
             previous = self.intent(cycle, source)

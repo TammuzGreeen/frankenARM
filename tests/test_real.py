@@ -2,6 +2,7 @@ import asyncio
 import json
 import tempfile
 import unittest
+from presentation_fixtures import confirm_single
 from pathlib import Path
 
 from uarm.real import run_real
@@ -160,6 +161,7 @@ class RealCoordinatorTests(unittest.TestCase):
             detention_root=detention, scan_reference=str(scan)))
         original = Path(self.store.source(cycle, 2)['path'])
         facts = {'title': 'Fixture Film', 'source_id': 2}
+        confirm_single(self.store, cycle, 2, identity={'title':'Fixture Film'})
         target = release(self.store, cycle, 2, library, 'movie', facts)
         self.assertEqual(target, library / 'movies' / 'Fixture Film' / 'Fixture Film.mkv')
         self.assertTrue(target.is_file())
@@ -168,6 +170,7 @@ class RealCoordinatorTests(unittest.TestCase):
         another, _ = asyncio.run(run_real(self.store, self.root, 'movie',
             [Title(2, 7200)], FakeRealExtractor(), vision, drive='/dev/sr0',
             detention_root=detention, scan_reference=str(scan)))
+        confirm_single(self.store, another, 2, identity={'title':'Fixture Film'})
         with self.assertRaises(FileExistsError):
             release(self.store, another, 2, library, 'movie', facts)
         self.assertTrue(Path(self.store.source(another, 2)['path']).is_file())

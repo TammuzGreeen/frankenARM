@@ -57,7 +57,7 @@ def destination(category, facts, source_id):
 def release(store, cycle, source, root, category, facts, *, simulation=False, dry_run=False,
              manual_correction=False, manual_override=False, request_id=None):
     row = store.source(cycle, source)
-    if row is None or row['state'] in ('released', 'deleted') or (row['state'] != 'complete' and not manual_override):
+    if row is None or row['state'] in ('released', 'deleted', 'deleting') or (row['state'] != 'complete' and not manual_override):
         raise ValueError('only technically completed sources can be released')
     import json
     evidence = json.loads(row['evidence'])
@@ -66,6 +66,8 @@ def release(store, cycle, source, root, category, facts, *, simulation=False, dr
                                                       if simulation else ('review', 'done')):
         raise ValueError('cycle is not ready for release')
     cycle_evidence = json.loads(cycle_row['evidence'])
+    if cycle_evidence.get('execution_mode') == 'benchmark' and not dry_run:
+        raise ValueError('benchmark media cannot be published')
     video_correction = (manual_correction and category in ('movie', 'tv') and
                         cycle_row['category'] in ('movie', 'tv', 'unknown'))
     audio_correction = (manual_correction and category in ('music', 'audiobook') and
@@ -89,6 +91,9 @@ def release(store, cycle, source, root, category, facts, *, simulation=False, dr
                 not scan.is_dir() or not any((scan / name).is_file()
                                                  for name in ('scan.txt', 'toc.json'))):
             raise ValueError('physical scan evidence unavailable')
+        if category in ('movie', 'tv') and cycle_evidence.get('execution_mode') != 'benchmark':
+            from .presentations import require_release
+            require_release(store, cycle, source, category, facts)
     original = Path(row['path'])
     root = Path(root).resolve()
     detention = Path(cycle_evidence.get('detention_root', store.path.parent.resolve() / 'detention'))
@@ -174,6 +179,12 @@ def release(store, cycle, source, root, category, facts, *, simulation=False, dr
         if manual_correction and not simulation and (
                 not intent or intent['intent'] != ('publish' if manual_override else 'correct')):
             raise ValueError('manual release intent unavailable')
+        if not simulation and not manual_override and category in ('movie','tv'):
+            # Revalidate the whole required set under the same write lock used
+            # by deletion preparation. A sibling cannot disappear via a stale
+            # worker/UI action between policy evaluation and publication.
+            from .presentations import require_release
+            require_release(store, cycle, source, category, facts)
         os.link(original, pending, follow_symlinks=False)
         linked = pending.stat()
         if (before.st_dev, before.st_ino) != (linked.st_dev, linked.st_ino):

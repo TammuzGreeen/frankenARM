@@ -105,7 +105,7 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
             with path.open('rb') as handle:
                 for block in iter(lambda: handle.read(1024 * 1024), b''):
                     digest.update(block)
-            evidence = {**evidence, 'sha256': digest.hexdigest()}
+            evidence = {**evidence, 'sha256': digest.hexdigest(), 'source_id':source}
             store.source_state(cycle, source, 'complete', evidence)
             store.record(cycle, f'seconds_source_{source}', round(time.monotonic() - began, 3))
         except asyncio.CancelledError:

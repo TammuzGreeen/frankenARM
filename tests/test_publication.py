@@ -2,6 +2,7 @@ import asyncio
 import json
 import tempfile
 import unittest
+from presentation_fixtures import confirm_single
 from pathlib import Path
 
 from uarm.publication import video_assignments
@@ -67,6 +68,7 @@ class PublicationTests(unittest.TestCase):
                     snapshot_reference=str(photo),
                     photo_disc_confirmed=True, auto_association=True))
                 store.record(cycle, 'disc_format', 'dvd')
+                confirm_single(store, cycle, 2)
                 asyncio.run(assess_cycle(store, cycle, mode='production', publish_root=root / 'released'))
                 self.assertEqual(store.source(cycle, 2)['state'], 'released')
                 self.assertEqual(store.cycle(cycle)['state'], 'done')
