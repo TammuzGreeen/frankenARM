@@ -66,6 +66,8 @@ FIELDS = {
     'UARM_MAKEMKV_CACHE': ('nonnegative', '1'),
     'UARM_VIDEO_MIN_LENGTH': ('nonnegative', '0'),
     'UARM_VIDEO_SELECTION': ('choice:all', 'all'),
+    'UARM_PRESENTATION_VERIFY_TIMEOUT': ('positive', '7200'),
+    'UARM_PRESENTATION_VERIFY_THREADS': ('positive', '2'),
     'UARM_CD_DISC_ID': ('command', 'cd-discid'),
     'UARM_CD_PARANOIA': ('command', 'cdparanoia'),
     'UARM_FLAC': ('command', 'flac'),
@@ -225,6 +227,8 @@ class Config:
             raise ConfigurationError('retries disabled until single-attempt custody can be verified')
         if v['UARM_ENGINE_RETRIES'] > 3 or v['UARM_THIRD_RETRIES'] > 3:
             raise ConfigurationError('recognition retries must remain bounded')
+        if v['UARM_PRESENTATION_VERIFY_THREADS'] > 8 or v['UARM_PRESENTATION_VERIFY_TIMEOUT'] > 21600:
+            raise ConfigurationError('presentation verification limits exceed bounded CPU/deadline budget')
         if v['UARM_FORMAT_RETRIES'] > 2:
             raise ConfigurationError('format scans must remain bounded')
         if v['UARM_THIRD_PROVIDER'] != 'none' and (

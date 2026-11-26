@@ -6,6 +6,7 @@ must prove ownership and capture trustworthy source/photograph evidence first.
 import asyncio
 import hashlib
 import time
+from dataclasses import replace
 from pathlib import Path
 
 from .selection import select
@@ -16,7 +17,8 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
                      snapshot_reference=None, publish_root=None, explicit_assignments=None,
                      photo_disc_confirmed=False, on_disc_reads_finished=None,
                        benchmark_selection=False, auto_association=False, detention_root=None,
-                       category_future=None):
+                        category_future=None, presentation_references=None,
+                        presentation_timeout=7200, presentation_threads=2):
     """Overlap recognition and extraction, but never auto-release real output.
 
     ``extractor`` is a previously qualified MakeMKV or AudioCD instance.
@@ -27,6 +29,10 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
         raise ValueError('unsupported real category')
     if not inventory or not drive or drive == 'simulated-drive':
         raise ValueError('physical inventory and drive required')
+    if len({t.source_id for t in inventory}) != len(inventory):
+        raise ValueError('duplicate source ID')
+    if not 0 < presentation_timeout <= 21600 or type(presentation_threads) is not int or not 1 <= presentation_threads <= 8:
+        raise ValueError('bounded presentation verification limits required')
     if not extractor.enabled:
         raise PermissionError('physical extraction is disabled')
     if publish_root is not None:
@@ -50,16 +56,28 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
     # Benchmark technical selection must not depend on an uncertain camera
     # category; identity and episode assignment are evaluated after detention.
     plan = select(inventory, 'unknown' if benchmark_selection else category) if category in ('movie', 'tv') else None
-    chosen = tuple(plan.selected) if plan else tuple(t.source_id for t in inventory)
-    if len(set(chosen)) != len(chosen):
-        raise ValueError('duplicate source ID')
     cycle = store.create(drive, category, {'simulated': False,
                                            'scan_reference': scan_reference,
                                             'snapshot_reference': snapshot_reference,
                                             'photo_disc_confirmed': photo_disc_confirmed is True and bool(snapshot_reference),
                                              'photo_scan_associated': auto_association is True and bool(snapshot_reference)
                                                 and bool(scan_reference),
-                                             'detention_root': str(detention)})
+                                              'detention_root': str(detention)})
+    recipe = None
+    if plan:
+        from .presentation_authoring import prepare
+        recipe = prepare(store, cycle, inventory, presentation_references or [])
+        if recipe:
+            selected_ids = {e['source_id'] for e in recipe['sources']}
+            excluded = {e['source_id'] for e in recipe.get('excluded_sources', [])}
+            reason = 'exact-scan presentation reference selects required variants; output proofs still pending'
+            plan = replace(plan, selected=tuple(sorted(selected_ids)), deferred=(),
+                skipped=tuple(sorted(excluded)), reason=reason,
+                evidence=tuple({**row, 'status':'selected' if row['source_id'] in selected_ids else 'excluded',
+                                'reason':reason} for row in plan.evidence))
+    chosen = tuple(plan.selected) if plan else tuple(t.source_id for t in inventory)
+    if len(set(chosen)) != len(chosen):
+        raise ValueError('duplicate source ID')
     source_plan = {'selected': list(chosen),
                    'deferred': list(plan.deferred) if plan else [],
                    'skipped': list(plan.skipped) if plan else [],
@@ -106,7 +124,12 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
                 for block in iter(lambda: handle.read(1024 * 1024), b''):
                     digest.update(block)
             evidence = {**evidence, 'sha256': digest.hexdigest(), 'source_id':source}
-            store.source_state(cycle, source, 'complete', evidence)
+            if recipe:
+                # Remain busy until independent output verification finishes.
+                # Worker/UI publish/delete requests cannot race this phase.
+                for key in ('segments_verified','sample_frames','sample_source_sha256','presentation_check'):
+                    evidence.pop(key, None)
+            store.source_state(cycle, source, 'writing' if recipe else 'complete', evidence)
             store.record(cycle, f'seconds_source_{source}', round(time.monotonic() - began, 3))
         except asyncio.CancelledError:
             store.source_state(cycle, source, 'interrupted', {'error': 'cancelled'})
@@ -145,6 +168,9 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
                 store.technical_category(cycle, refined)
             except Exception as exc:
                 store.record(cycle, 'category_refinement_error', type(exc).__name__)
+        if recipe:
+            from .presentation_authoring import finalize
+            await finalize(store, cycle, recipe, timeout=presentation_timeout, threads=presentation_threads)
     except BaseException:
         vision_task.cancel()
         await asyncio.gather(vision_task, return_exceptions=True)

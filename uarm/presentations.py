@@ -43,6 +43,17 @@ def _verify(store, cycle):
     scope = json.loads(store.cycle(cycle)['evidence'])
     plan = scope.get('source_plan', {})
     manifest = scope.get('presentation_manifest')
+    inventory, expected, entries = manifest_inventory(
+        manifest, cycle, Path(scope['scan_reference']) / 'scan.txt', plan)
+    source_ids = [p['source_id'] for p in entries]
+    rows = {r['source_id']:r for r in store.sources(cycle)}
+    if set(rows) != set(source_ids):
+        raise ValueError('required presentation extraction missing')
+    return _verify_outputs(manifest, inventory, expected, entries, rows)
+
+
+def manifest_inventory(manifest, cycle, scan, plan):
+    """Shared scan/expected-set checks, before extraction and before release."""
     if not isinstance(manifest, dict):
         raise ValueError('explicit expected-presentation manifest missing (single version is not inferred)')
     if (manifest.get('schema_version') != 1 or manifest.get('cycle_id') != cycle or
@@ -52,7 +63,6 @@ def _verify(store, cycle):
     if (authority.get('kind') not in ('human-confirmed', 'structure-inspection') or
             not authority.get('reference') or authority.get('complete_inventory') is not True):
         raise ValueError('complete independent presentation inventory is not confirmed')
-    scan = Path(scope['scan_reference']) / 'scan.txt'
     if scan.is_symlink() or scan.parent.is_symlink() or not scan.is_file():
         raise ValueError('retained scan missing or unsafe')
     raw_scan = scan.read_bytes()
@@ -87,9 +97,10 @@ def _verify(store, cycle):
     selected_playlists = {inventory[sid].playlist for sid in source_ids}
     if any(inventory[sid].playlist and inventory[sid].playlist in selected_playlists for sid in excluded_ids):
         raise ValueError('alternate presentations of a selected playlist cannot be excluded as extras/duplicates')
-    rows = {r['source_id']:r for r in store.sources(cycle)}
-    if set(rows) != set(source_ids):
-        raise ValueError('required presentation extraction missing')
+    return inventory, expected, entries
+
+
+def _verify_outputs(manifest, inventory, expected, entries, rows):
     sources = {}
     for entry in entries:
         sid = entry['source_id']

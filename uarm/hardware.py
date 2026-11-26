@@ -293,7 +293,7 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
                 raise QualificationError('unsafe or incompatible production storage')
             require_space(detention, minimum_bytes=config.min_free_gb * 1024**3
                           if category in ('movie', 'tv') else 2 * 1024**3)
-        tools = (('ffprobe', 'fuser', 'sudo', 'ldd') if category in ('movie', 'tv') else
+        tools = (('ffprobe', 'ffmpeg', 'fuser', 'sudo', 'ldd') if category in ('movie', 'tv') else
                   ('ffprobe', 'flac', 'metaflac', 'cd-discid', 'cdparanoia', 'fuser', 'sudo'))
         missing = [tool for tool in tools if not shutil.which(tool)]
         if missing:
@@ -421,7 +421,10 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
                                   benchmark_selection=mode == 'benchmark' or auto_association,
                                   auto_association=auto_association,
                                   detention_root=config.path('detention_dir') if mode == 'production' else None,
-                                   category_future=category_future)
+                                    category_future=category_future,
+                                    presentation_references=masterlist if mode == 'production' else None,
+                                    presentation_timeout=config.presentation_verify_timeout,
+                                    presentation_threads=config.presentation_verify_threads)
         store.record(cycle, 'disc_format', disc_format)
         store.record(cycle, 'disc_structure', {
             'source_inventory': [{'source_id': t.source_id, 'duration': t.duration,

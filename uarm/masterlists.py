@@ -2,6 +2,7 @@
 import copy
 import hashlib
 import json
+import os
 import re
 import unicodedata
 from pathlib import Path
@@ -60,7 +61,8 @@ def expand(data, source):
                        'descriptive_disc': copy.deepcopy(disc),
                        'edition_name': data.get('edition_name'),
                        'disc_totals': copy.deepcopy(data.get('disc_totals', {})),
-                       'historical_source_pairs': copy.deepcopy(data.get('historical_source_pairs', [])),
+                        'historical_source_pairs': copy.deepcopy(data.get('historical_source_pairs', [])),
+                        'presentation_plan': copy.deepcopy(disc.get('presentation_plan')),
                         'reference_origin': copy.deepcopy(data.get('reference_origin'))})
         # Historical source pairs/printed inventory are descriptive, never a
         # current-disc title-index assignment without exact scan scope.
@@ -79,20 +81,35 @@ def load(folder):
         if (path.is_symlink() or not path.resolve().is_relative_to(root.resolve()) or
                 not path.is_file() or path.stat().st_size > 1024 * 1024):
             raise ValueError('unsafe masterlist file')
+        raw = path.read_bytes()
+        if len(raw) > 1024*1024:
+            raise ValueError('oversized masterlist file')
         if path.suffix.lower() == '.json':
-            raw = path.read_bytes()
             content = json.loads(raw)
         else:
             try:
                 import yaml
             except ImportError as exc:
                 raise ValueError('PyYAML required to import YAML masterlists') from exc
-            content = yaml.safe_load(path.read_text())
+            content = yaml.safe_load(raw.decode())
         records = expand(content, path.name)
         pinned = TRUSTED_HELPER.get(path.name)
         trusted = bool(pinned and path.suffix.lower() == '.json' and
                        hashlib.sha256(raw).hexdigest() == pinned[1])
         for record in records:
+            # This is a separate, explicit local authoring decision, never the
+            # historical helper's "approved" flag or a second recognition vote.
+            recipe = record.get('presentation_plan')
+            authority = recipe.get('authority', {}) if isinstance(recipe, dict) else {}
+            info = path.stat()
+            record['presentation_authorized'] = bool(
+                info.st_uid == os.geteuid() and not info.st_mode & 0o022 and
+                authority.get('approved_for_automatic_publication') is True and
+                isinstance(authority.get('confirmed_by'), str) and authority['confirmed_by'].strip() and
+                authority.get('complete_inventory') is True and
+                authority.get('kind') in ('human-confirmed', 'structure-inspection'))
+            if record['presentation_authorized']:
+                record['presentation_reference_sha256'] = hashlib.sha256(raw).hexdigest()
             record['trusted'] = trusted
             if trusted:
                 record['trusted_origin'] = 'recognition-helper/' + pinned[0]
@@ -103,7 +120,8 @@ def load(folder):
     unique = {}
     for record in result:
         fingerprint = json.dumps({k: record.get(k) for k in ('id', 'facts', 'aliases',
-            'episode_names', 'sources', 'edition_name', 'disc_totals')}, sort_keys=True, default=str)
+            'episode_names', 'sources', 'edition_name', 'disc_totals', 'presentation_plan',
+            'presentation_authorized')}, sort_keys=True, default=str)
         previous = unique.get(fingerprint)
         if previous is None:
             unique[fingerprint] = record
