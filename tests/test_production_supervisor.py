@@ -30,6 +30,9 @@ class SupervisorIntegrationTests(unittest.TestCase):
                 state = json.loads((mode.root / 'monitor-status.json').read_text())
                 self.assertEqual(state['state'], 'waiting_for_optical_drive')
                 self.assertEqual(state['error'], 'Waiting for optical drive')
+                self.assertEqual(state['recognition_profile'], 'custom')
+                self.assertFalse(state['engram_enabled'])
+                self.assertIn('commit', state['software'])
                 raise asyncio.CancelledError()
             with (patch('uarm.benchmark_runner.preflight', return_value=checks),
                   patch('uarm.benchmark_runner.resolve_drive', return_value=None),
@@ -146,3 +149,5 @@ class SupervisorIntegrationTests(unittest.TestCase):
             status = json.loads((mode.root / 'monitor-status.json').read_text())
             self.assertEqual(status['mode'], 'production')
             self.assertEqual(status['state'], 'completed_or_blocked')
+            self.assertFalse(status['engram_enabled'])
+            self.assertIn('commit', status['software'])

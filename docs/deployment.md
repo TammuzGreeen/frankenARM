@@ -1,5 +1,7 @@
 # Local deployment checkpoint (2026-10-30)
 
+**To deploy or operate UARM, follow the [README](../README.md).**
+
 **Historical snapshot:** use `docs/configuration.md` and `.env.example` for
 current machine-specific configuration and preflight. The fixed LAN address
 and earlier single-run authorization text below are historical, not deployment

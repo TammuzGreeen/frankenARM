@@ -10,7 +10,7 @@ deployment checkpoints do not override those production gates.
    example leaves Web device access, Engram and persistent benchmarking **disabled**.
    The normal operating mode is production; the independent host service in
    `deploy/uarm-hardware.service` supplies the required qualified device and
-   storage settings via ignored `state/production-supervisor.env`.
+   storage settings via ignored `state/production.env`.
 2. Validate without opening devices: `python3 -m uarm.config validate`, then
    `python3 -m uarm.config preflight`. Exit status 2 means invalid or missing
    configuration; exit status 1 means a failed check. For explicit hardware
@@ -34,7 +34,8 @@ deployment checkpoints do not override those production gates.
     and build `UARM_MAKEMKV_IMAGE` from `Dockerfile.hardware`. Do not copy
     ARM's MakeMKV key or settings.
 4. Set `UARM_MAKEMKV_SETTINGS` to an absolute file under
-   `<UARM_BENCHMARK_STATE_ROOT>/private/` and run
+   `<UARM_STATE>/private/` (benchmark mode:
+   `<UARM_BENCHMARK_STATE_ROOT>/private/`) and run
    `python3 -m uarm.config init-makemkv` to create it empty with mode `0600`.
    Enter your separately licensed registration in that file **locally**;
    never put it in `.env`, chat, the image or Git. The runner creates a
@@ -50,16 +51,18 @@ deployment checkpoints do not override those production gates.
 
 ## Production host service and optional benchmark
 
-Keep `compose.yaml` device-free. Install the non-secret settings from
-`deploy/production-supervisor.env.example` into ignored
-`state/production-supervisor.env` (mode `0600`) and install the host-only
-`deploy/uarm-hardware.service` as an enabled user unit. The existing private
-`state/benchmark/private/benchmark.env` supplies the configured local Vision
-models and Ollama address; neither that file nor MakeMKV settings belong in Git
-or the Web image. The host service checks the designated drive, shared camera,
-local models, MakeMKV and writable same-filesystem production storage before
-monitoring. A missing required dependency prevents monitoring and reports a
-specific error in `state/benchmark/monitor-status.json` while the service retries.
+Keep `compose.yaml` device-free. Install `deploy/production.env.example` as
+ignored `state/production.env` (mode `0600`); it is the only environment file the
+host supervisor reads, and `deploy/deploy.sh <tag>` deploys supervisor, camera
+and Web from that tag (see the README). `UARM_RECOGNITION_PROFILE` selects the
+local vision models; explicit model or timeout values override the profile, so do
+not repeat them. The file and MakeMKV settings under `state/private/` never belong
+in Git or the Web image. The host service checks the designated drive, shared
+camera, local models, MakeMKV and writable same-filesystem production storage
+before monitoring. A missing required dependency prevents monitoring and reports
+a specific error in `state/benchmark/monitor-status.json` while the service
+retries. Every status report names the running commit, recognition profile and
+whether Engram is enabled.
 When the approved optical drive is disconnected the host service stays alive,
 reports **Waiting for optical drive**, and retries without manual activation.
 `UARM_DRIVE_SERIAL` pins the historically observed ASUS BW-16D1HT serial

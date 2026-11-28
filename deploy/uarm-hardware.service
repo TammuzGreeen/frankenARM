@@ -7,10 +7,7 @@ Wants=uarm-camera-preview.service
 Type=simple
 WorkingDirectory=%h/projects/UARM/state/deployed
 Environment=PYTHONPATH=%h/projects/UARM/state/.camera-deps:%h/projects/UARM/state/deployed
-# This existing private file supplies the configured Vision models and local Ollama endpoint.
-EnvironmentFile=-%h/projects/UARM/state/benchmark/private/benchmark.env
-# Last file overrides benchmark-only flags without exposing credentials in a unit file.
-EnvironmentFile=%h/projects/UARM/state/production-supervisor.env
+EnvironmentFile=%h/projects/UARM/state/production.env
 ExecStart=/usr/bin/python3 -m uarm.benchmark_runner start
 Restart=on-failure
 RestartSec=30

@@ -129,6 +129,14 @@ FIELDS = {
 }
 
 
+def _private_roots(config):
+    """Directories that may hold MakeMKV credentials in the configured mode."""
+    benchmark = config.path('benchmark_state_root') / 'private'
+    if config.values['UARM_MODE'] == 'production':
+        return (config.path('state') / 'private', benchmark)
+    return (benchmark,)
+
+
 def parse_env(path):
     path = Path(path)
     if path.is_symlink():
@@ -257,8 +265,9 @@ class Config:
         if detention and library and detention.is_dir() and library.is_dir():
             if detention.stat().st_dev != library.stat().st_dev:
                 raise ConfigurationError('publication requires detention and library on one filesystem')
-        if self.path('makemkv_home') and not self.path('makemkv_home').is_relative_to(benchmark / 'private'):
-            raise ConfigurationError('MakeMKV HOME must remain under isolated benchmark/private')
+        if self.path('makemkv_home') and not any(
+                self.path('makemkv_home').is_relative_to(parent) for parent in _private_roots(self)):
+            raise ConfigurationError('MakeMKV HOME must remain under private UARM state')
         if v['UARM_MODE'] == 'benchmark' and self.path('makemkv_settings') and (
                 self.path('makemkv_settings').parent != benchmark / 'private'):
             raise ConfigurationError('benchmark MakeMKV settings must remain under benchmark/private')
@@ -424,10 +433,9 @@ def preflight(config, *, check_hardware=False, check_models=False):
 def init_makemkv_settings(config):
     """Create an empty, private key/settings destination; never accept a key on argv."""
     settings = config.path('makemkv_settings')
-    root = config.path('benchmark_state_root')
-    if (settings is None or settings.parent != root / 'private' or settings.is_symlink() or
+    if (settings is None or settings.parent not in _private_roots(config) or settings.is_symlink() or
             settings.parent.is_symlink()):
-        raise ConfigurationError('settings destination must be under isolated benchmark/private')
+        raise ConfigurationError('settings destination must be under private UARM state')
     settings.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     try:
         descriptor = os.open(settings, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)

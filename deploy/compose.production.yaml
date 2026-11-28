@@ -1,0 +1,13 @@
+# Applied on top of ../compose.yaml by deploy/deploy.sh. Only the web service is changed.
+services:
+  web:
+    image: uarm-web:${UARM_BUILD_COMMIT:?use deploy/deploy.sh}
+    build:
+      args:
+        UARM_BUILD_COMMIT: ${UARM_BUILD_COMMIT:?use deploy/deploy.sh}
+        UARM_BUILD_TAG: ${UARM_BUILD_TAG:-}
+    environment:
+      UARM_WEB_HOST: ${UARM_WEB_HOST:?set in state/production.env}
+      UARM_OLLAMA_URL: ${UARM_OLLAMA_URL:?set in state/production.env}
+      UARM_RECOGNITION_PROFILE: ${UARM_RECOGNITION_PROFILE:?set in state/production.env}
+      UARM_ENGRAM_ENABLED: "0"

@@ -20,6 +20,7 @@ import numpy as np
 
 from .capture_quality import Selection, analyze, metrics
 from . import focus
+from .version import software
 
 
 def benchmark_enabled(state_root):
@@ -61,7 +62,7 @@ class Preview(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     allow_reuse_address = True
 
     def __init__(self, socket_path, device, *, rotation=180, roi='0.15,0.1,0.85,0.9',
-                 width=3840, height=2160, fps=15, input_format='mjpeg'):
+                 width=3840, height=2160, fps=15, input_format='mjpeg', release=None):
         if not re.fullmatch(r'/dev/video\d+', device) or not stat.S_ISCHR(os.stat(device).st_mode):
             raise ValueError('qualified host camera required')
         if rotation not in (0, 180):
@@ -77,6 +78,7 @@ class Preview(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         self.device, self.width, self.height, self.fps, self.input_format = device, width, height, fps, input_format
         self.rotation, self.roi = rotation, region
         self.state_root = path.parent
+        self.software = release  # Read once by main(), before any later checkout.
         self.busy = threading.Lock()
         self.control_lock = threading.Lock()
         self.focus_config = focus.selected(self.state_root, device)
@@ -274,7 +276,14 @@ class PreviewHandler(socketserver.BaseRequestHandler):
             command.extend(part)
         command = bytes(command)
         if command not in (b'PREVIEW\n', b'CAPTURE\n', b'SAMPLE\n',
-                           b'STATUS\n', b'SET\n', b'RESET\n', b'RESTORE\n'):
+                           b'STATUS\n', b'SET\n', b'RESET\n', b'RESTORE\n', b'VERSION\n'):
+            return
+        if command == b'VERSION\n':  # Read-only; touches neither device nor stream.
+            payload = json.dumps(self.server.software).encode()
+            try:
+                self.request.sendall(b'JSON\n' + len(payload).to_bytes(4, 'big') + payload)
+            except OSError:
+                pass
             return
         active = benchmark_enabled(self.server.state_root)
         if (active and command not in (b'SAMPLE\n', b'STATUS\n')) or (
@@ -423,10 +432,11 @@ def main():
     parser.add_argument('--fps', type=int, default=15)
     parser.add_argument('--input-format', default='mjpeg')
     args = parser.parse_args()
+    release = software()
     apply_camera_settings(Path(args.socket).parent, args.camera)
     with Preview(args.socket, args.camera, rotation=args.rotation, roi=args.roi,
                  width=args.width, height=args.height, fps=args.fps,
-                 input_format=args.input_format) as server:
+                 input_format=args.input_format, release=release) as server:
         signal.signal(signal.SIGTERM, lambda _sig, _frame:
                       threading.Thread(target=server.shutdown, daemon=True).start())
         server.serve_forever()

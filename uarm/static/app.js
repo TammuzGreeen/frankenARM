@@ -59,6 +59,15 @@ function cycleList(rows, node, append = false) {
     node.appendChild(document.createTextNode(' '));
   }
 }
+function releaseSummary(deployment) {
+  if (!deployment) return 'unknown';
+  const name = (row) => !row?.commit ? 'unknown' :
+    `${row.tag || row.commit.slice(0, 12)}${row.dirty === false ? '' : ' (modified)'}`;
+  const engram = {true: 'enabled', false: 'disabled'}[deployment.engram_enabled] || 'unknown';
+  return `${deployment.consistent ? 'all services on one commit' : 'SERVICES DIFFER OR UNVERIFIED'}` +
+    ` · supervisor ${name(deployment.supervisor)} · camera ${name(deployment.camera)} · web ${name(deployment.web)}` +
+    ` · recognition profile ${deployment.recognition_profile || 'unknown'} · Engram ${engram}`;
+}
 async function refresh() {
   if (refreshInProgress) return;
   // Dataset operations have their own status and success messages. Never let
@@ -82,6 +91,7 @@ async function refresh() {
     $('web-hardware').textContent = 'isolated; no directly mounted drive or camera';
     $('supervisor').textContent = `${status.host_supervisor.state === 'waiting_for_optical_drive' ? 'Waiting for optical drive' : status.host_supervisor.state} (last report: ${status.host_supervisor.last_reported_at ? new Date(status.host_supervisor.last_reported_at * 1000).toLocaleString() : 'unknown'})` +
       (status.production_blockers?.length ? ` · Production blocked: ${status.production_blockers.join('; ')}` : '');
+    $('release').textContent = releaseSummary(status.deployment);
     $('physical-benchmark').textContent = status.benchmark_enabled ? status.host_supervisor.state.replaceAll('_', ' ') : 'disabled';
     $('benchmark-count').textContent = status.benchmark_runs;
     $('benchmark-monitor').textContent = status.benchmark_monitor;

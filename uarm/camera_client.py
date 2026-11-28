@@ -6,7 +6,7 @@ import socket
 def focus_request(path, action='status', row=None):
     if path.is_symlink() or not path.is_socket():
         raise ValueError('host camera unavailable')
-    commands = {'status': b'STATUS\n', 'save': b'SET\n',
+    commands = {'status': b'STATUS\n', 'save': b'SET\n', 'version': b'VERSION\n',
                 'restore': b'RESTORE\n', 'reset': b'RESET\n'}
     if action not in commands:
         raise ValueError('invalid camera action')

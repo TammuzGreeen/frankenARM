@@ -6,5 +6,9 @@ RUN pip install --no-cache-dir PyYAML==6.0.3
 WORKDIR /app
 COPY uarm/ /app/uarm/
 ENV UARM_STATE=/state UARM_BENCHMARK_STATE_ROOT=/state/benchmark
+# Recorded so the dashboard can compare this image with the host services.
+ARG UARM_BUILD_COMMIT=
+ARG UARM_BUILD_TAG=
+ENV UARM_BUILD_COMMIT=$UARM_BUILD_COMMIT UARM_BUILD_TAG=$UARM_BUILD_TAG
 USER 1000:1000
 CMD ["python", "-m", "uarm.web"]

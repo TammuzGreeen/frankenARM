@@ -1,7 +1,9 @@
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from uarm import focus
@@ -27,9 +29,12 @@ focus_automatic_continuous 0x009a090c (bool) : default=1 value=0'''
                      'focus_absolute': {'min':0,'max':255,'step':1,'value':70,'inactive':False}}
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            with patch('uarm.live_camera.os.stat') as stat, \
+            real_stat = os.stat
+            def fake_stat(name, *args, **kwargs):
+                return (SimpleNamespace(st_mode=0) if str(name) == '/dev/video0'
+                        else real_stat(name, *args, **kwargs))
+            with patch('uarm.live_camera.os.stat', side_effect=fake_stat), \
                  patch('uarm.live_camera.stat.S_ISCHR', return_value=True):
-                stat.return_value.st_mode = 0
                 with Preview(root/'camera-preview.sock','/dev/video0') as server:
                     with patch('uarm.focus.controls', return_value=supported), \
                          patch('uarm.focus.apply') as apply:

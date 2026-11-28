@@ -19,6 +19,7 @@ from .extract import AudioCD
 from .camera import Baseline, difference, frame_quality
 from .hardware import DriveLease, checked_snapshot, qualify_drive, eject_scsi, rip_once
 from .tray import LinuxTrayReader
+from .version import software
 from .supervision import await_continue, continue_run, inspect, process_start
 from .vision import two_local
 
@@ -236,6 +237,13 @@ async def detect_category(root, drive, observations, *, reader=None):
     raise ValueError('optical media type unavailable; refusing to guess extraction mode')
 
 
+def deployment_status(config):
+    """Release and recognition facts carried by every supervisor status report."""
+    return {'software': software(),
+            'recognition_profile': getattr(config, 'recognition_profile', None),
+            'engram_enabled': bool(getattr(config, 'engram_enabled', False))}
+
+
 async def run_forever(mode, *, makemkv, makemkv_settings, ollama, models, engram,
                        samples=3, poll_seconds=2, masterlist_dir=None, config=None):
     if (not ollama or len(models) != 2 or not all(models) or
@@ -249,14 +257,15 @@ async def run_forever(mode, *, makemkv, makemkv_settings, ollama, models, engram
     preview = state / 'preview.jpg'
     outstanding = reconcile_runs(state)
     def report_status(data):
-        durable_json(status, {**data, 'at': time.time(),
+        durable_json(status, {**data, **deployment_status(config), 'at': time.time(),
             'mode': 'benchmark' if mode.enabled() else 'production',
             'drive': drive, 'generic': generic, 'camera': camera,
             'engram_configured': engram is not None,
             'publication_root': str(config.path('library_dir')),
             'detention_root': str(config.path('detention_dir'))})
     if outstanding:
-        durable_json(status, {'state': 'reconciliation_required', 'outstanding_run_ids': outstanding})
+        durable_json(status, {'state': 'reconciliation_required', 'outstanding_run_ids': outstanding,
+                              **deployment_status(config)})
     async def take_photo():
         # The automatic monitor must not open a second camera process.
         raise ValueError('shared camera samples are required for automatic capture')
@@ -617,6 +626,7 @@ async def wait_for_readiness(mode, config, *, interval=10):
         waiting = pair is None
         durable_json(mode.root / 'monitor-status.json', {
             'state': 'waiting_for_optical_drive' if waiting else 'blocked',
+            **deployment_status(config),
             'at': time.time(), 'mode': 'production',
             'error': 'Waiting for optical drive' if waiting else 'startup dependency checks failed',
             'recovery': ([identity_error] if identity_error else
@@ -676,6 +686,8 @@ def main():
         if config.mode != 'production':
             parser.error('UARM_MODE=production required for shared hardware supervisor')
         config.validate(hardware=True)
+        print(json.dumps({'uarm_startup': deployment_status(config),
+                          'engram': 'enabled' if config.engram_enabled else 'disabled'}), flush=True)
         engram = None
         if config.engram_enabled:
             engram = EngramClient(config.engram_url, config.engram_staging,

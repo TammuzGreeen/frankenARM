@@ -23,6 +23,7 @@ from urllib.parse import parse_qs, urlsplit
 from .scan import Title
 from .config import load
 from .store import Store
+from .version import consistent, software
 from .workflow import SimulatedExtractor, destination, release, run_simulated
 
 
@@ -77,6 +78,7 @@ class App(ThreadingHTTPServer):
         self.hardware_thread = None
         self.hardware_cancel_requested = False
         self.hardware_error = None
+        self.software = software()
         self._model_checked = 0
         self._model_status = 'not configured'
         self.password = None
@@ -112,6 +114,19 @@ class App(ThreadingHTTPServer):
                     self._model_status = 'unavailable'
                 self._model_checked = time.monotonic()
             return self._model_status
+
+    def deployment(self, monitor_status):
+        """Commit of each service; the supervisor's is from its last status report."""
+        from .camera_client import focus_request
+        try:
+            camera = focus_request(self.state_root / 'camera-preview.sock', 'version')
+        except (OSError, ValueError, KeyError, TypeError):
+            camera = None
+        supervisor = monitor_status.get('software')
+        return {'web': self.software, 'supervisor': supervisor, 'camera': camera,
+                'consistent': consistent(self.software, supervisor, camera),
+                'recognition_profile': monitor_status.get('recognition_profile'),
+                'engram_enabled': monitor_status.get('engram_enabled')}
 
     def preview_token(self, cycle, source, category, facts, evidence):
         payload = json.dumps([cycle, source, category, facts, evidence],
@@ -171,6 +186,16 @@ class App(ThreadingHTTPServer):
                     self.active.discard('physical')
         self.hardware_thread = threading.Thread(target=run, name='uarm-physical', daemon=False)
         self.hardware_thread.start()
+
+
+def engram_summary(monitor_status, web_enabled):
+    """The supervisor owns Engram use; Web configuration is only a fallback."""
+    enabled = monitor_status.get('engram_enabled')
+    if enabled is False:
+        return 'disabled on host supervisor'
+    if enabled is True or web_enabled:
+        return 'configured; live availability unmeasured by Web'
+    return 'disabled in Web configuration'
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -476,8 +501,7 @@ class Handler(BaseHTTPRequestHandler):
                     'camera_status': ('photo retained for reported run' if photo or monitor_status.get('photo') else
                                       'no current capture reported; availability unmeasured'),
                     'makemkv': 'host-run evidence only; Web cannot test MakeMKV',
-                     'engram': ('configured; live availability unmeasured by Web' if self.server.config.engram_enabled
-                                else 'disabled in Web configuration')}
+                     'engram': engram_summary(monitor_status, self.server.config.engram_enabled)}
             config = self.server.config
             blockers = []
             if monitor_status.get('mode') not in ('production', 'benchmark'):
@@ -514,7 +538,8 @@ class Handler(BaseHTTPRequestHandler):
                 rows = [dict(r) for r in store.db.execute(
                     "SELECT id,category,state,created_at FROM cycles ORDER BY created_at DESC,id DESC LIMIT 5")]
             armed = self.server.hardware_enabled and bool(self.server.hardware_drive and self.server.hardware_generic)
-            self._send({'mode': 'Web device access isolated; host ' + str(monitor_status.get('mode', 'not running')) +
+            self._send({'deployment': self.server.deployment(monitor_status),
+                        'mode': 'Web device access isolated; host ' + str(monitor_status.get('mode', 'not running')) +
                           '; host benchmark ' + ('enabled' if benchmark_on else 'disabled'),
                          'production_blockers': blockers,
                          'hardware_armed': armed,
