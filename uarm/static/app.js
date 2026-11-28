@@ -905,4 +905,45 @@ $('physical-cancel').addEventListener('click', async () => {
     notice('Cancellation requested; incomplete outputs remain detained.'); refresh();}
   catch (err) {notice(err.message,true);}
 });
-refresh(); setInterval(refresh, 3000);
+$('settings').prepend($('camera-settings-panel'));
+$('camera-settings-panel').hidden = false;
+let focusEditing = false;
+function renderFocus(row) {
+  const manual = row.controls?.focus_absolute;
+  const auto = row.controls?.focus_automatic_continuous;
+  const slider = $('focus-position');
+  if (manual) {
+    slider.min = manual.min; slider.max = manual.max; slider.step = manual.step;
+  }
+  if (!focusEditing) {
+    $('focus-mode').value = row.config.mode;
+    slider.value = row.config.manual_position;
+  }
+  slider.disabled = !manual || $('focus-mode').value !== 'manual';
+  $('focus-value').textContent = slider.value;
+  $('focus-readout').textContent = `Readback position: ${row.position ?? manual?.value ?? 'unavailable'} · ROI sharpness: ${row.sharpness ?? 'unavailable'} · autofocus status: ${row.autofocus_status ?? 'unavailable'}`;
+  $('focus-support').textContent = `Continuous autofocus: ${auto ? 'supported' : 'unsupported'} · manual: ${manual ? `${manual.min}–${manual.max}, step ${manual.step}` : 'unsupported'} · single-shot / focus lock: ${row.single_shot ? 'supported' : 'unsupported by this webcam'}`;
+  $('focus-restore').disabled = !row.previous_available;
+}
+async function refreshFocus() {
+  if (activeTab !== 'settings' || document.hidden) return;
+  try { renderFocus(await api('/api/camera/settings')); }
+  catch (error) { $('focus-readout').textContent = error.message; }
+}
+$('focus-mode').addEventListener('change', () => {
+  focusEditing = true; $('focus-position').disabled = $('focus-mode').value !== 'manual';
+});
+$('focus-position').addEventListener('input', () => {
+  focusEditing = true; $('focus-value').textContent = $('focus-position').value;
+});
+for (const action of ['save', 'restore', 'reset']) $('focus-' + action).addEventListener('click', async () => {
+  try {
+    const data = await api('/api/camera/settings', {method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify(action === 'save' ?
+        {action, mode:$('focus-mode').value, manual_position:Number($('focus-position').value)} : {action})});
+    focusEditing = false; renderFocus(data); await refreshFocus();
+    notice('Camera focus applied and saved; check the live preview before capture.');
+  } catch (error) {notice(error.message, true);}
+});
+refresh(); setInterval(() => {refresh(); refreshFocus();}, 3000);

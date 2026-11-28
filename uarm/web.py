@@ -247,6 +247,13 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, OSError, KeyError, TypeError):
                 self._send({'error': 'dataset save status unavailable'}, 409)
             return
+        if route.path == '/api/camera/settings':
+            from .camera_client import focus_request
+            try:
+                self._send(focus_request(self.server.state_root / 'camera-preview.sock'))
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                self._send({'error': str(exc)[:150]}, 503)
+            return
         if route.path.startswith('/api/dataset/draft/'):
             from .disc_dataset import Dataset
             suffix = route.path.removeprefix('/api/dataset/draft/').split('/')
@@ -715,6 +722,28 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError('object required')
         except (ValueError, json.JSONDecodeError) as exc:
             self._send({'error': str(exc)}, 400)
+            return
+        if self.path == '/api/camera/settings':
+            from .camera_client import focus_request
+            from .benchmark import BenchmarkMode
+            try:
+                if BenchmarkMode(self.server.config.path('benchmark_state_root')).enabled():
+                    raise ValueError('benchmark mode active')
+                with self.server.lock:
+                    if self.server.active:
+                        raise ValueError('camera capture or physical job active')
+                    action = body.get('action')
+                    if action == 'save':
+                        if set(body) != {'action', 'mode', 'manual_position'}:
+                            raise ValueError('invalid camera settings')
+                        row = {'mode': body['mode'], 'manual_position': body['manual_position']}
+                    elif action in ('restore', 'reset') and set(body) == {'action'}:
+                        row = None
+                    else:
+                        raise ValueError('invalid camera action')
+                    self._send(focus_request(self.server.state_root / 'camera-preview.sock', action, row))
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                self._send({'error': str(exc)[:150]}, 409)
             return
         if self.path.startswith('/api/dataset/'):
             from .disc_dataset import Dataset

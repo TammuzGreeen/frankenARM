@@ -125,6 +125,7 @@ class LiveCameraTests(unittest.TestCase):
         self.assertGreater(after[27*64+59], 200)
 
     def test_calibration_is_explicit_and_verified_on_restart(self):
+        from uarm import focus
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             directory = root / 'benchmark-v3-webcam' / 'camera-calibration'
@@ -132,14 +133,19 @@ class LiveCameraTests(unittest.TestCase):
             path = directory / 'optimal.json'
             path.write_text(json.dumps({'device':'/dev/video0','controls':
                 {'focus_automatic_continuous':0,'focus_absolute':70,'auto_exposure':3}}))
-            with patch('uarm.hardware.owner_free'), patch('uarm.live_camera.subprocess.run',
-                    return_value=SimpleNamespace(stdout='focus_automatic_continuous: 0\nfocus_absolute: 70\nauto_exposure: 3 (Aperture Priority Mode)')) as run:
-                apply_camera_settings(root, '/dev/video0')
-                self.assertEqual(run.call_count, 4)
-            path.write_text(json.dumps({'device':'/dev/video0','controls':
-                {'focus_automatic_continuous':0,'focus_absolute':80,'auto_exposure':3}}))
-            with patch('uarm.hardware.owner_free'), self.assertRaises(ValueError):
-                apply_camera_settings(root, '/dev/video0')
+            supported = {'focus_automatic_continuous': {'value':0},
+                         'focus_absolute': {'min':0,'max':255,'step':1,'value':70,'inactive':False}}
+            with patch('uarm.focus.controls', return_value=supported), patch('uarm.focus.apply') as apply:
+                self.assertEqual(apply_camera_settings(root, '/dev/video0')['mode'], 'auto')
+                self.assertEqual(apply.call_args.args[1]['manual_position'], 70)
+                focus.persist(focus.paths(root)[0],
+                    {'device':'/dev/video0','mode':'manual','manual_position':80})
+                self.assertEqual(apply_camera_settings(root, '/dev/video0')['manual_position'],80)
+            with self.assertRaises(ValueError):
+                focus.validate({'mode':'manual','manual_position':256},supported)
+            supported['focus_absolute']['step'] = 5
+            with self.assertRaises(ValueError):
+                focus.validate({'mode':'manual','manual_position':71},supported)
 
     def test_sparse_print_is_qualified_but_gaussian_blur_is_not(self):
         import cv2
