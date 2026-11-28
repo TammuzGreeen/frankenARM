@@ -18,7 +18,7 @@ if [[ -e $root/state/benchmark/cycle-active.json ]]; then
     echo "a disc cycle is marked active; resolve it before deploying" >&2; exit 1
 fi
 
-compose=(sudo env "UARM_BUILD_COMMIT=$commit" "UARM_BUILD_TAG=$tag" docker compose
+compose=(sudo env "UARM_BUILD_COMMIT=$commit" docker compose
     --env-file "$env_file" -f "$checkout/compose.yaml" -f "$checkout/deploy/compose.production.yaml")
 
 # Until services restart, any failure puts the checkout back.
@@ -26,11 +26,13 @@ previous=$(git -C "$checkout" rev-parse HEAD)
 trap 'git -C "$checkout" checkout --quiet --detach "$previous"' ERR
 git -C "$checkout" checkout --quiet --detach "$commit"
 (cd "$checkout" && python3 -B -m uarm.config validate --hardware --env-file "$env_file")
-"${compose[@]}" build web
+# Host networking is required to fetch packages on this machine.
+sudo docker build --network host --build-arg "UARM_BUILD_COMMIT=$commit" \
+    --build-arg "UARM_BUILD_TAG=$tag" -t "uarm-web:$commit" "$checkout"
 trap - ERR
 
 install -m 0644 "$checkout"/deploy/uarm-*.service "$units/"
 systemctl --user daemon-reload
 systemctl --user restart uarm-camera-preview.service uarm-hardware.service
-"${compose[@]}" up -d --no-deps web
+"${compose[@]}" up -d --no-deps --no-build web
 echo "deployed $tag ($commit); confirm 'all services on one commit' on the dashboard"

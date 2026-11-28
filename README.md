@@ -69,8 +69,10 @@ To roll back, deploy the previous tag.
 
 ## Operate
 
-Open `http://<UARM_WEB_HOST>:18736` on the trusted LAN. User `uarm`; the password
-is in `state/.web-password`. HTTP is unencrypted.
+Open `http://<UARM_WEB_HOST>:18736`. With `127.0.0.1` the dashboard is reachable
+only from the host itself (or through an SSH tunnel) and asks for no password.
+Set a trusted LAN address to expose it; it then requires user `uarm` and the
+password in `state/.web-password`. HTTP is unencrypted.
 
 1. With the tray **empty**, open it and wait for `ready_for_disc`. If the tray was
    already open at startup, close it empty and reopen it.
