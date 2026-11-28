@@ -3,6 +3,43 @@ import json
 import socket
 
 
+def focus_request(path, action='status', row=None):
+    if path.is_symlink() or not path.is_socket():
+        raise ValueError('host camera unavailable')
+    commands = {'status': b'STATUS\n', 'save': b'SET\n',
+                'restore': b'RESTORE\n', 'reset': b'RESET\n'}
+    if action not in commands:
+        raise ValueError('invalid camera action')
+    if action == 'save':
+        payload = json.dumps(row).encode()
+        if len(payload) > 1024:
+            raise ValueError('camera request too large')
+    with socket.socket(socket.AF_UNIX) as conn:
+        conn.settimeout(8)
+        conn.connect(str(path))
+        conn.sendall(commands[action])
+        if action == 'save':
+            conn.sendall(len(payload).to_bytes(4, 'big') + payload)
+        header = conn.recv(5)
+        if header not in (b'JSON\n', b'FAIL\n'):
+            raise ValueError('host camera unavailable')
+        def exact(count):
+            data = bytearray()
+            while len(data) < count:
+                piece = conn.recv(count - len(data))
+                if not piece:
+                    raise ValueError('incomplete host camera response')
+                data.extend(piece)
+            return bytes(data)
+        size = int.from_bytes(exact(4), 'big')
+        if not 1 <= size <= 16384:
+            raise ValueError('invalid host camera response')
+        result = json.loads(exact(size))
+        if header == b'FAIL\n':
+            raise ValueError(result.get('error', 'camera configuration failed'))
+        return result
+
+
 def capture_host_frame(path):
     def exact(conn, count):
         data = bytearray()

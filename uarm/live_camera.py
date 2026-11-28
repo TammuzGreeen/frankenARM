@@ -19,6 +19,7 @@ import cv2
 import numpy as np
 
 from .capture_quality import Selection, analyze, metrics
+from . import focus
 
 
 def benchmark_enabled(state_root):
@@ -29,29 +30,11 @@ def benchmark_enabled(state_root):
 
 
 def apply_camera_settings(state_root, device):
-    """Apply measured host-only settings at start; require ownership and readback."""
-    path = Path(state_root) / 'benchmark-v3-webcam' / 'camera-calibration' / 'optimal.json'
-    if path.is_symlink():
-        raise ValueError('unsafe camera settings')
-    if not path.exists():
-        return
-    from .hardware import owner_free
-    owner_free((Path(device),))
-    settings = json.loads(path.read_text())
-    if (settings.get('device') != device or
-            settings.get('controls') != {'focus_automatic_continuous': 0,
-                                        'focus_absolute': 70, 'auto_exposure': 3}):
-        raise ValueError('unrecognized calibrated camera settings')
-    for control, value in settings['controls'].items():
-        subprocess.run(['v4l2-ctl', '--device='+device,
-                        f'--set-ctrl={control}={value}'], check=True, timeout=8)
-    result = subprocess.run(['v4l2-ctl', '--device='+device,
-        '--get-ctrl=focus_automatic_continuous,focus_absolute,auto_exposure'],
-        capture_output=True, text=True, check=True, timeout=8)
-    for key, value in settings['controls'].items():
-        if not re.search(r'^\s*' + key + r': ' + str(value) + r'(?:\s|$)',
-                         result.stdout, re.MULTILINE):
-            raise ValueError('camera calibration was not applied')
+    """Select persisted focus (autofocus by default) before opening the stream."""
+    supported = focus.controls(device)
+    row = focus.selected(state_root, device)
+    focus.apply(device, row, supported)
+    return row
 
 
 def derivative(original, *, rotation=180, roi=(0., 0., 1., 1.), width=None):
@@ -95,6 +78,9 @@ class Preview(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         self.rotation, self.roi = rotation, region
         self.state_root = path.parent
         self.busy = threading.Lock()
+        self.control_lock = threading.Lock()
+        self.focus_config = focus.selected(self.state_root, device)
+        self.focus_changed = time.monotonic()
         self.condition = threading.Condition()
         self.stop = threading.Event()
         self.latest = None
@@ -221,18 +207,95 @@ class Preview(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         return {'width': 3840, 'height': 2160, 'pixel_format': 'MJPG', 'fps': 15.,
                 'source': 'FFmpeg V4L2 negotiated input log'}
 
+    def focus_status(self):
+        with self.control_lock:
+            supported = focus.controls(self.device)
+            position = supported.get('focus_absolute', {}).get('value')
+            reading = self.latest
+            sharpness = None
+            if reading and time.monotonic() - reading[1] < 1:
+                sharpness = metrics(analyze(reading[2], rotation=self.rotation, roi=self.roi))['sharpness']
+            return {'config': self.focus_config, 'controls': supported,
+                    'position': position, 'sharpness': sharpness,
+                    'autofocus_status': 'unsupported (no focus-status control)',
+                    'single_shot': False, 'focus_lock': False,
+                    'previous_available': focus.paths(self.state_root)[1].is_file()}
+
+    def configure_focus(self, action, row=None):
+        if benchmark_enabled(self.state_root) or not self.busy.acquire(False):
+            raise ValueError('camera capture or benchmark active')
+        try:
+            with self.control_lock:
+                current, previous, _ = focus.paths(self.state_root)
+                old = dict(self.focus_config)
+                supported = focus.controls(self.device)
+                if action == 'save':
+                    if not isinstance(row, dict) or set(row) != {'mode', 'manual_position'}:
+                        raise ValueError('invalid camera settings')
+                    target = {'device': self.device, **row}
+                elif action == 'reset':
+                    target = {**old, 'mode': 'auto'}
+                elif action == 'restore':
+                    if previous.is_symlink() or not previous.is_file():
+                        raise ValueError('previous calibration unavailable')
+                    target = json.loads(previous.read_text())
+                    if target.get('device') != self.device:
+                        raise ValueError('previous calibration device mismatch')
+                else:
+                    raise ValueError('invalid camera action')
+                focus.validate(target, supported)
+                try:
+                    focus.apply(self.device, target, supported)
+                    if target != old:
+                        focus.persist(previous, old)
+                        focus.persist(current, target)
+                    self.focus_config = target
+                    self.focus_changed = time.monotonic()
+                except Exception:
+                    focus.apply(self.device, old, supported)
+                    raise
+                return self.focus_status_unlocked(supported)
+        finally:
+            self.busy.release()
+
+    def focus_status_unlocked(self, supported):
+        return {'config': self.focus_config, 'controls': supported,
+                'previous_available': focus.paths(self.state_root)[1].is_file()}
+
 
 class PreviewHandler(socketserver.BaseRequestHandler):
     def handle(self):
         self.request.settimeout(3)
-        command = self.request.recv(8)
-        if command not in (b'PREVIEW\n', b'CAPTURE\n', b'SAMPLE\n'):
+        command = bytearray()
+        while len(command) < 8 and not command.endswith(b'\n'):
+            part = self.request.recv(1)
+            if not part:
+                return
+            command.extend(part)
+        command = bytes(command)
+        if command not in (b'PREVIEW\n', b'CAPTURE\n', b'SAMPLE\n',
+                           b'STATUS\n', b'SET\n', b'RESET\n', b'RESTORE\n'):
             return
         active = benchmark_enabled(self.server.state_root)
-        if (active and command != b'SAMPLE\n') or (not active and command == b'SAMPLE\n'):
+        if (active and command not in (b'SAMPLE\n', b'STATUS\n')) or (
+                not active and command == b'SAMPLE\n'):
             return
         try:
-            if command == b'PREVIEW\n':
+            if command in (b'STATUS\n', b'SET\n', b'RESET\n', b'RESTORE\n'):
+                if command == b'STATUS\n':
+                    result = self.server.focus_status()
+                else:
+                    row = None
+                    if command == b'SET\n':
+                        size = int.from_bytes(self._exact(4), 'big')
+                        if not 1 <= size <= 1024:
+                            raise ValueError('invalid camera configuration size')
+                        row = json.loads(self._exact(size))
+                    result = self.server.configure_focus(
+                        {b'SET\n': 'save', b'RESET\n': 'reset', b'RESTORE\n': 'restore'}[command], row)
+                payload = json.dumps(result).encode()
+                self.request.sendall(b'JSON\n' + len(payload).to_bytes(4, 'big') + payload)
+            elif command == b'PREVIEW\n':
                 self.preview()
             elif command == b'SAMPLE\n':
                 self.sample()
@@ -241,8 +304,23 @@ class PreviewHandler(socketserver.BaseRequestHandler):
                     self.capture()
                 finally:
                     self.server.busy.release()
-        except (BrokenPipeError, ConnectionError, OSError, ValueError, RuntimeError):
-            pass
+        except (BrokenPipeError, ConnectionError, OSError, ValueError, RuntimeError,
+                subprocess.SubprocessError) as exc:
+            if command in (b'STATUS\n', b'SET\n', b'RESET\n', b'RESTORE\n'):
+                try:
+                    payload = json.dumps({'error': str(exc)[:150]}).encode()
+                    self.request.sendall(b'FAIL\n' + len(payload).to_bytes(4, 'big') + payload)
+                except OSError:
+                    pass
+
+    def _exact(self, count):
+        data = bytearray()
+        while len(data) < count:
+            part = self.request.recv(count - len(data))
+            if not part:
+                raise ValueError('incomplete camera request')
+            data.extend(part)
+        return bytes(data)
 
     def preview(self):
         self.request.sendall(b'READY\n')
@@ -280,7 +358,7 @@ class PreviewHandler(socketserver.BaseRequestHandler):
 
     def capture(self):
         begin = time.monotonic()
-        selection = Selection()
+        selection = Selection(warmup=2.0 + max(0., self.server.focus_changed - begin))
         seq = -1
         while not self.server.stop.is_set() and time.monotonic() - begin < 40 and selection.frames_examined < 180:
             if benchmark_enabled(self.server.state_root):
