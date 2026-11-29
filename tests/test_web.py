@@ -583,16 +583,36 @@ class WebTests(unittest.TestCase):
             cycle = store.create('/dev/sr0', 'movie')
             store.state(cycle, 'extracting')
         with DriveLease(self.tmp.name):
-            with self.assertRaises(RuntimeError):
-                App(('127.0.0.1', 0), self.tmp.name)
-            with Store(Path(self.tmp.name) / 'uarm.db') as store:
-                self.assertEqual(store.cycle(cycle)['state'], 'extracting')
+            # The dashboard must come up during a long rip without touching it.
+            self.server = App(('127.0.0.1', 0), self.tmp.name)
+            self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+            self.thread.start()
+            self.base = f'http://127.0.0.1:{self.server.server_port}'
+            self.assertEqual(self.get('/api/status')['recent'][0]['state'], 'extracting')
+            self.assertEqual(self.get('/api/cycles/' + cycle)['state'], 'extracting')
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
         self.server = App(('127.0.0.1', 0), self.tmp.name)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
         self.base = f'http://127.0.0.1:{self.server.server_port}'
         with Store(Path(self.tmp.name) / 'uarm.db') as store:
             self.assertEqual(store.cycle(cycle)['state'], 'interrupted')
+
+    def test_start_without_unfinished_work_never_requests_the_hardware_lease(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+        lock = Path(self.tmp.name) / '.hardware.lock'
+        lock.unlink(missing_ok=True)
+        with Store(Path(self.tmp.name) / 'uarm.db') as store:
+            store.state(store.create('/dev/sr0', 'movie'), 'review')
+        self.server = App(('127.0.0.1', 0), self.tmp.name)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.base = f'http://127.0.0.1:{self.server.server_port}'
+        self.assertFalse(lock.exists())
 
     def test_lan_requires_password_for_pages_static_and_api(self):
         self.server.shutdown()

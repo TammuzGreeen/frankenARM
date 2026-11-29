@@ -52,17 +52,7 @@ class App(ThreadingHTTPServer):
             self._lock_file.close()
             raise RuntimeError('another UARM server owns this state')
         try:
-            hardware_fd = os.open(self.state_root / '.hardware.lock',
-                                  os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-            try:
-                try:
-                    fcntl.flock(hardware_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except OSError as exc:
-                    raise RuntimeError('hardware job active; cannot reconcile state') from exc
-                with Store(self.state_root / 'uarm.db') as store:
-                    store.reconcile()
-            finally:
-                os.close(hardware_fd)
+            self._reconcile_orphans()
         except BaseException:
             self._lock_file.close()
             raise
@@ -100,6 +90,28 @@ class App(ThreadingHTTPServer):
             if len(self.password) < 32:
                 raise ValueError('LAN password must be at least 32 characters')
         super().__init__(address, Handler)
+
+    def _reconcile_orphans(self):
+        """Mark jobs orphaned by a restart, never one the hardware owner is running.
+
+        The lease is requested only when there is something to reconcile, so a
+        Web start cannot take it away from a supervisor about to begin a cycle.
+        While another process holds it, reconciliation is left to that owner,
+        which reconciles its drive before each cycle.
+        """
+        with Store(self.state_root / 'uarm.db') as store:
+            if not store.has_unfinished():
+                return
+            descriptor = os.open(self.state_root / '.hardware.lock',
+                                 os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+            try:
+                try:
+                    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return
+                store.reconcile()
+            finally:
+                os.close(descriptor)
 
     def model_status(self):
         url = self.config.ollama_url.rstrip('/')

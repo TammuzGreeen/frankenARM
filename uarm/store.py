@@ -152,6 +152,13 @@ class Store:
     def sources(self, cycle):
         return [dict(r) for r in self.db.execute('SELECT * FROM sources WHERE cycle_id=? ORDER BY source_id', (cycle,))]
 
+    def has_unfinished(self):
+        """True if a job is recorded as running, whether it still is or not."""
+        return self.db.execute(
+            "SELECT 1 FROM sources WHERE state IN ('queued','writing') UNION ALL "
+            "SELECT 1 FROM cycles WHERE state IN ('captured','scanning','extracting','recognizing') "
+            "LIMIT 1").fetchone() is not None
+
     def reconcile(self, drive=None):
         """Never infer a successful rip from an orphaned file after restart."""
         with self.db:
