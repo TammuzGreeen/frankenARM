@@ -244,6 +244,14 @@ def deployment_status(config):
             'engram_enabled': bool(getattr(config, 'engram_enabled', False))}
 
 
+def confirm_drive(config):
+    """Resolve the pinned mechanism using the configured MakeMKV container."""
+    container = config.makemkv_runtime == 'bookworm-container'
+    return resolve_drive(config.drive_serial,
+        install=config.path('makemkv_install') if container else None,
+        image=config.makemkv_image, state=config.path('state'))
+
+
 async def run_forever(mode, *, makemkv, makemkv_settings, ollama, models, engram,
                        samples=3, poll_seconds=2, masterlist_dir=None, config=None):
     if (not ollama or len(models) != 2 or not all(models) or
@@ -471,7 +479,7 @@ async def run_forever(mode, *, makemkv, makemkv_settings, ollama, models, engram
                 from .manual import process_requests
                 await asyncio.to_thread(process_requests, production, config.path('library_dir'))
                 if config.drive_serial:
-                    resolved = resolve_drive(config.drive_serial)
+                    resolved = await asyncio.to_thread(confirm_drive, config)
                     if resolved != (drive, generic):
                         report_status({'state': 'waiting_for_optical_drive',
                             'error': 'Waiting for optical drive',
@@ -562,7 +570,8 @@ async def run_forever(mode, *, makemkv, makemkv_settings, ollama, models, engram
                         # JPEG before the existing guarded drive transition.
                         checked_snapshot(state if mode.enabled() else production,
                                          monitor.gate.photo.name)
-                        if config.drive_serial and resolve_drive(config.drive_serial) != (drive, generic):
+                        if config.drive_serial and await asyncio.to_thread(
+                                confirm_drive, config) != (drive, generic):
                             raise ValueError('approved optical drive changed before tray closure')
                         qualify_drive(drive, generic)
                         action = LinuxTrayReader(drive).command('close')
@@ -601,7 +610,7 @@ async def wait_for_readiness(mode, config, *, interval=10):
         await asyncio.to_thread(process_requests, config.path('state'), config.path('library_dir'))
         identity_error = None
         try:
-            pair = await asyncio.to_thread(resolve_drive, config.drive_serial)
+            pair = await asyncio.to_thread(confirm_drive, config)
         except DriveIdentityError as exc:
             pair, identity_error = None, str(exc)
         candidate = Config({**config.values, 'UARM_DRIVE': pair[0],

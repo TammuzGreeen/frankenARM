@@ -65,13 +65,22 @@ retries. Every status report names the running commit, recognition profile and
 whether Engram is enabled.
 When the approved optical drive is disconnected the host service stays alive,
 reports **Waiting for optical drive**, and retries without manual activation.
-`UARM_DRIVE_SERIAL` pins the historically observed ASUS BW-16D1HT serial
-`KLUK3TA3337`; reconnecting under different `/dev/srN` and matching `/dev/sgN`
-names is supported only if the kernel/udev exposes the same `ID_SERIAL_SHORT`.
-The resolver then reruns the original host owner and paired-device preflight and
-starts a fresh empty-tray cycle. If the serial is unavailable or differs, it
-waits fail-closed for physical acceptance/identity inspection; a matching model
-alone is insufficient. No software test can verify reconnection or a physical rip.
+`UARM_DRIVE_SERIAL` pins the historically observed ASUS BW-16D1HT firmware
+serial `KLUK3TA3337`. The drive's JMicron JMS578 USB bridge reports the
+placeholder `0123456789ABCDEF` to udev and does not pass SCSI VPD pages
+`0x80`/`0x83` through, so the serial is read from the drive list of
+`makemkvcon -r info disc:9999`, run in the device-limited
+`UARM_MAKEMKV_IMAGE` container (`sudo -n docker`, no network). This check
+therefore requires `UARM_MAKEMKV_RUNTIME=bookworm-container` and
+`UARM_MAKEMKV_INSTALL`, and a USB-attached drive. It runs only on an owner-free
+drive under the hardware lease. A confirmation is held in memory for the current
+node names and USB attachment; replugging or restarting the supervisor repeats
+it. Reconnecting under different `/dev/srN` and matching `/dev/sgN` names is
+supported. The resolver then reruns the original host owner and paired-device
+preflight and starts a fresh empty-tray cycle. If the serial is unavailable or
+differs, it waits fail-closed and retries; a matching model or the bridge
+serial is never sufficient. Software tests cannot verify reconnection or a
+physical rip.
 
 Production detention is `/srv/uarm/detained`; release is
 `/srv/uarm/released/{movies,tv,music,audiobooks}`. Only the host supervisor
