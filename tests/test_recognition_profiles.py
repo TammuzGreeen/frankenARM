@@ -1,7 +1,9 @@
 import asyncio
+import http.client
 import json
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest.mock import patch
 
@@ -82,6 +84,27 @@ class RecognitionProfilesTests(unittest.TestCase):
             self.assertEqual(kwargs['timeout'], 900)
             self.assertEqual(kwargs['options'], {'num_thread': 6, 'num_gpu': 0,
                                                  'num_ctx': 16384, 'num_predict': 2048})
+
+    def test_rejected_or_refused_answer_still_runs_engine_two_and_keeps_raw(self):
+        rejected = ValueError('vision response contains no unique parseable identity')
+        rejected.raw = 'not json at all'
+        refused = urllib.error.HTTPError('http://local', 500, 'runner failed', {}, None)
+        for failure in (rejected, refused, KeyError('message')):
+            with self.subTest(failure=failure), patch('uarm.recognition.observe',
+                    side_effect=[failure, {'fields': {'category': 'tv'}, 'model': 'two'}]) as model:
+                results = asyncio.run(two_engines(self.config(), ['original.jpg']))
+                self.assertEqual(model.call_count, 2)
+                self.assertFalse(results[0]['remote_uncertain'])
+                self.assertEqual(results[1]['fields'], {'category': 'tv'})
+                self.assertEqual(results[0].get('raw'), getattr(failure, 'raw', None))
+
+    def test_uncertain_transport_failures_block_engine_two(self):
+        for failure in (urllib.error.URLError('timed out'), ConnectionResetError(),
+                        http.client.IncompleteRead(b'')):
+            with self.subTest(failure=failure), patch('uarm.recognition.observe',
+                    side_effect=failure) as model:
+                results = asyncio.run(two_engines(self.config(), ['original.jpg']))
+                self.assertEqual((model.call_count, results[1]['attempts']), (1, 0))
 
     def test_failed_engine_does_not_launch_competing_model(self):
         with patch('uarm.recognition.observe', side_effect=TimeoutError('timeout')) as model:

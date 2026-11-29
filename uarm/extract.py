@@ -4,6 +4,7 @@ This adapter deliberately has no ARM API, database or process dependency. A
 trusted supervisor must verify exclusive ownership before enabling hardware.
 """
 import asyncio
+import collections
 import csv
 import json
 import os
@@ -307,7 +308,13 @@ class MakeMKV:
         folder.mkdir(parents=True, exist_ok=False)
         home = self.private_home(folder)
         events = []
+        # Bounded transcript without progress records; the end explains failures.
+        head, tail = [], collections.deque(maxlen=1500)
+        self.last_transcript = []
         def on_line(line):
+            if not line.startswith('PRG'):
+                (head if len(head) < 500 else tail).append(line)
+                self.last_transcript = head + list(tail)
             event = progress(line)
             if event:
                 events.append(event)
@@ -320,7 +327,8 @@ class MakeMKV:
                                         timeout=self.extract_timeout, stall=900, on_line=on_line)
             files = [p for p in folder.iterdir() if p.is_file() and not p.is_symlink() and p.suffix.lower() == '.mkv']
             if len(files) != 1:
-                raise ExtractionError('unexpected MakeMKV output count; retained for review')
+                raise ExtractionError(('MakeMKV produced no file' if not files else
+                    f'MakeMKV produced {len(files)} files instead of one') + '; retained for review')
             verified = await probe_media(files[0], 'video', expected_duration=expected_duration)
             target = folder / f'DETAINED_{cycle_id}_source{source_id}.mkv'
             if files[0] != target:

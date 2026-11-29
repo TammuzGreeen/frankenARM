@@ -267,7 +267,7 @@ def disc_outcome(sources, evidence):
                 except (ValueError, AttributeError):
                     error = row['state']
                 errors.append(f"source {row['source_id']}: {error}")
-        reason = ' '.join([f'{failed} of {len(states)} sources failed.', '; '.join(errors)[:400],
+        reason = ' '.join([f'{failed} of {len(states)} sources failed.', '; '.join(errors)[:700],
                            *evidence.get('scan_problems', [])])
     else:
         outcome = 'extracted'

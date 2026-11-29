@@ -9,6 +9,7 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
+from .scan import extraction_messages
 from .selection import select
 
 
@@ -90,6 +91,21 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
     store.decisions(cycle, source_plan)
     store.state(cycle, 'extracting')
 
+    def keep_transcript(source):
+        """Store this title's MakeMKV output in state; return its explanation."""
+        lines = getattr(extractor, 'last_transcript', None)
+        if not lines:
+            return {}
+        extractor.last_transcript = []
+        log = root / 'extraction-logs' / f'{cycle}-source-{source}.txt'
+        try:
+            log.parent.mkdir(exist_ok=True, mode=0o700)
+            log.write_text('\n'.join(lines) + '\n')
+        except OSError as exc:  # Diagnostics never turn a good rip into a failure.
+            store.record(cycle, f'extraction_log_error_{source}', str(exc)[:200])
+            return {'messages': extraction_messages(lines)}
+        return {'log': str(log), 'messages': extraction_messages(lines)}
+
     async def write(title):
         source = title.source_id
         began = time.monotonic()
@@ -129,13 +145,22 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
                 # Worker/UI publish/delete requests cannot race this phase.
                 for key in ('segments_verified','sample_frames','sample_source_sha256','presentation_check'):
                     evidence.pop(key, None)
+            said = keep_transcript(source)
+            if said.get('log'):
+                evidence['makemkv_log'] = said['log']
             store.source_state(cycle, source, 'writing' if recipe else 'complete', evidence)
             store.record(cycle, f'seconds_source_{source}', round(time.monotonic() - began, 3))
         except asyncio.CancelledError:
-            store.source_state(cycle, source, 'interrupted', {'error': 'cancelled'})
+            said = keep_transcript(source)
+            store.source_state(cycle, source, 'interrupted', {'error': 'cancelled',
+                **({'makemkv_log': said['log']} if said.get('log') else {})})
             raise
         except Exception as exc:
-            store.source_state(cycle, source, 'failed', {'error': str(exc)[:500]})
+            said = keep_transcript(source)
+            detail = ' '.join([str(exc)[:200], *(['MakeMKV:', *said['messages']]
+                                                 if said.get('messages') else [])])
+            store.source_state(cycle, source, 'failed', {'error': detail[:900],
+                **({'makemkv_log': said['log']} if said.get('log') else {})})
 
     observations = None
     async def findings():

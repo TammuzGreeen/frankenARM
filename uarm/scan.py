@@ -34,7 +34,13 @@ def duration_seconds(value):
 def scan_problems(messages, *, limit=8):
     """Readable MakeMKV warnings that explain missing titles; nothing is inferred."""
     skipped, unreadable = [], []
-    for line in messages:
+    # MakeMKV probes a protected disc before switching to direct access (1011,
+    # 3007); that refused read is expected when the switch follows.
+    direct = max((index for index, line in enumerate(messages)
+                  if line.startswith(('MSG:1011,', 'MSG:3007,'))), default=-1)
+    for index, line in enumerate(messages):
+        if index < direct and 'SCRAMBLED SECTOR WITHOUT AUTHENTICATION' in line:
+            continue
         if not line.startswith(('MSG:3015,', 'MSG:2003,')):
             continue
         try:
@@ -46,6 +52,22 @@ def scan_problems(messages, *, limit=8):
         except (ValueError, IndexError, csv.Error):
             continue
     return list(dict.fromkeys(skipped + unreadable))[:limit]
+
+
+def extraction_messages(lines, *, limit=6):
+    """MakeMKV's own failure statements from an extraction, then read errors."""
+    failures = []
+    for line in lines:
+        if not line.startswith('MSG:') or line.startswith('MSG:2003,'):
+            continue
+        try:
+            text = next(csv.reader([line[4:]], strict=True))[3]
+        except (ValueError, IndexError, csv.Error):
+            continue
+        if 'fail' in text.casefold() or 'error' in text.casefold():
+            failures.append(text[:200])
+    return list(dict.fromkeys(list(dict.fromkeys(failures))[-limit:] +
+                              scan_problems(lines, limit=limit)))
 
 
 def parse_info(text):

@@ -174,7 +174,11 @@ def observe(endpoint, model, images, *, timeout=90, prompt_file=None, max_image_
     if payload.get('done') is not True or payload.get('done_reason') == 'length':
         raise ValueError('incomplete vision response')
     content = payload['message']['content']
-    fields, parsing = ({}, 'raw-ocr') if ocr_only else recover(content)
+    try:
+        fields, parsing = ({}, 'raw-ocr') if ocr_only else recover(content)
+    except ValueError as exc:
+        exc.raw = content[:8000]  # Retained to diagnose the rejected answer.
+        raise
     return {'model': model, 'fields': fields, 'raw': content,
             'parse_method': parsing, 'image_sha256': digests,
             'prompt': prompt, 'provider': 'local-ollama',

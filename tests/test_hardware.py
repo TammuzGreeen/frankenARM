@@ -12,7 +12,7 @@ from uarm.hardware import (DriveLease, QualificationError, capture_snapshot,
                             checked_snapshot, owner_free, qualify_drive, require_space,
                             require_unmounted, eject_scsi, rip_once, qualify_when_free)
 from uarm.benchmark_runner import disc_outcome
-from uarm.scan import Title
+from uarm.scan import Title, scan_problems
 from uarm.store import Store
 from uarm.config import load
 from uarm.tray import TrayTransitionError
@@ -402,6 +402,55 @@ class HardwareTests(unittest.TestCase):
             self.assertNotIn('BD-RE FIXTURE', reason)
             outcome = disc_outcome(store.sources(cycle), evidence)
             self.assertEqual((outcome['outcome'], outcome['reason']), ('nothing_extracted', reason))
+
+    def test_copy_protection_probe_is_hidden_only_when_direct_access_follows(self):
+        probe = ('MSG:2003,0,3,"x","x","Scsi error - ILLEGAL REQUEST:READ OF SCRAMBLED SECTOR '
+                 'WITHOUT AUTHENTICATION","DRIVE","1048576"')
+        direct = 'MSG:3007,0,0,"Using direct disc access mode","Using direct disc access mode"'
+        self.assertEqual(scan_problems([probe, direct]), [])
+        self.assertEqual(len(scan_problems([probe])), 1)
+        self.assertEqual(len(scan_problems([direct, probe])), 1)
+
+    def test_extraction_output_is_kept_and_explains_a_missing_file(self):
+        executable = self.root / 'private' / 'bin' / 'makemkvcon'
+        executable.parent.mkdir(parents=True)
+        (executable.parent.parent / 'lib').mkdir()
+        executable.write_text('fixture only')
+        executable.chmod(0o700)
+        output = ['PRGV:1,1,65536',
+            'MSG:2003,0,3,"x","x","Scsi error - MEDIUM ERROR:L-EC UNCORRECTABLE ERROR","DRIVE","3873112064"',
+            'MSG:5003,0,2,"Failed to save title 0 to file title_t00.mkv","x","0","title_t00.mkv"',
+            'MSG:5004,0,2,"0 titles saved, 1 failed","x","0","1"']
+        async def process(command, *, on_line=None, **kwargs):
+            if on_line:
+                for line in output:
+                    on_line(line)
+            return {'process_exit': 0, 'lines': output}
+        async def scan(maker, disc_index, work):
+            work.mkdir(parents=True)
+            (work / 'scan.txt').write_text('synthetic fixture')
+            return {1: 'DVD disc'}, [Title(0, 7200)], []
+        with Store(self.root / 'uarm.db') as store, \
+             patch('uarm.extract.run_process', process), \
+             patch('uarm.hardware.MakeMKV.scan', scan), \
+             patch('uarm.hardware.subprocess.run', return_value=SimpleNamespace(returncode=0, stdout='ok')), \
+             patch('uarm.hardware.require_space'), \
+             patch('uarm.hardware.shutil.which', return_value='/test/tool'):
+            cycle, _ = asyncio.run(rip_once(store, self.root, category='movie',
+                drive='/dev/sr0', generic='/dev/sg0', makemkv=str(executable),
+                makemkv_settings=self.video_settings(), config=self.config,
+                qualify=lambda *_: {'drive': '/dev/sr0', 'generic': '/dev/sg0', 'disc_index': 0}))
+            source = store.source(cycle, 0)
+            evidence = json.loads(source['evidence'])
+            self.assertEqual(source['state'], 'failed')
+            for text in ('MakeMKV produced no file', '0 titles saved, 1 failed',
+                         'Read error at byte 3873112064'):
+                self.assertIn(text, evidence['error'])
+            log = Path(evidence['makemkv_log'])
+            self.assertEqual(log.parent, self.root / 'extraction-logs')
+            self.assertIn('Failed to save title 0', log.read_text())
+            self.assertNotIn('PRGV', log.read_text())
+            self.assertIn('0 titles saved', disc_outcome(store.sources(cycle), {})['reason'])
 
     def test_partial_extraction_is_reported_as_failed_with_source_errors(self):
         rows = [{'source_id': 1, 'state': 'complete', 'evidence': '{}'},

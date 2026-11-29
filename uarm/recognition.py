@@ -1,9 +1,11 @@
 """Independent configurable OCR and visual recognition, without cross-engine prompts."""
 import asyncio
 import hashlib
+import http.client
 import json
 import subprocess
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -130,19 +132,35 @@ def compact_ocr(records):
     return '\n'.join(lines)[:6000]
 
 
+def may_still_be_running(exc):
+    """True unless the failed request is known to have ended.
+
+    An HTTP error status or an answer we rejected means the server replied.
+    Timeouts, broken connections and anything else leave that unknown.
+    """
+    if isinstance(exc, urllib.error.HTTPError):
+        return False
+    return isinstance(exc, (OSError, subprocess.TimeoutExpired, http.client.HTTPException))
+
+
 async def two_engines(config, images):
     """Each task gets photos only; neither sees the other's output."""
     images = images[:config.model_images]
     async def attempt(name, model, fn):
         started = time.monotonic()
+        uncertain, raw = False, None
         for i in range(config.engine_retries + 1):
             try:
                 result = await asyncio.to_thread(fn)
                 return {**result, 'engine': name, 'attempts': i + 1,
                         'pipeline_seconds': round(time.monotonic() - started, 2)}
-            except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as exc:
+            except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired,
+                    http.client.HTTPException) as exc:
                 error = type(exc).__name__ + ': ' + str(exc)[:160]
-        return {'engine': name, 'model': model, 'error': error, 'attempts': config.engine_retries + 1}
+                raw = getattr(exc, 'raw', None) or raw
+                uncertain = uncertain or may_still_be_running(exc)
+        return {'engine': name, 'model': model, 'error': error, 'attempts': config.engine_retries + 1,
+                'remote_uncertain': uncertain, **({'raw': raw} if raw else {})}
     first = lambda: attempt('engine_1', config.vision_model_1, lambda: engine_one(config, images))
     second = lambda: attempt('engine_2', config.vision_model_2, lambda: observe(
             config.ollama_url, config.vision_model_2, images,
@@ -153,7 +171,7 @@ async def two_engines(config, images):
         result = await first()
         # A transport timeout does not prove that the remote runner stopped.
         # Do not launch another model and compete with an uncertain request.
-        if result.get('error'):
+        if result.get('remote_uncertain'):
             return [result, {'engine': 'engine_2', 'model': config.vision_model_2,
                     'error': 'not started: Engine 1 failed; remote completion unconfirmed', 'attempts': 0}]
         return [result, await second()]
