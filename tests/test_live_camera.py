@@ -304,9 +304,7 @@ class LiveCameraTests(unittest.TestCase):
                             self.assertEqual(cv2.imdecode(np.frombuffer(inspection,np.uint8),1).shape[:2],(2160,3840))
                             crop=exact(capture,int.from_bytes(exact(capture,4),'big'))
                             self.assertEqual(cv2.imdecode(np.frombuffer(crop,np.uint8),1).shape[1],1280)
-                        marker=root/'benchmark'/'benchmark-mode.json'
-                        marker.parent.mkdir()
-                        marker.write_text('{"enabled":true}')
+                        # The supervisor samples the same stream; no mode gates it.
                         with socket.socket(socket.AF_UNIX) as sample:
                             sample.settimeout(8);sample.connect(str(path));sample.sendall(b'SAMPLE\n')
                             self.assertEqual(exact(sample,5),b'SAMP\n')

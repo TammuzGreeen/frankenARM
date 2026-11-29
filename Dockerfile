@@ -5,7 +5,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN pip install --no-cache-dir PyYAML==6.0.3
 WORKDIR /app
 COPY uarm/ /app/uarm/
-ENV UARM_STATE=/state UARM_BENCHMARK_STATE_ROOT=/state/benchmark
+ENV UARM_STATE=/state
 # Recorded so the dashboard can compare this image with the host services.
 ARG UARM_BUILD_COMMIT=
 ARG UARM_BUILD_TAG=

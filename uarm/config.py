@@ -22,9 +22,8 @@ class ConfigurationError(ValueError):
 # (type, safe default). Blank means an optional value until the feature is on.
 FIELDS = {
     'UARM_ENV_FILE': ('path', '.env'),
-    'UARM_MODE': ('choice:simulation,production,benchmark', 'production'),
+    'UARM_MODE': ('choice:simulation,production', 'production'),
     'UARM_STATE': ('path', './state'),
-    'UARM_BENCHMARK_STATE_ROOT': ('path', ''),
     'UARM_WEB_HOST': ('text', '127.0.0.1'),
     'UARM_WEB_PORT': ('port', '18736'),
     'UARM_WEB_AUTH_USER': ('text', 'uarm'),
@@ -33,9 +32,6 @@ FIELDS = {
     'UARM_REQUEST_TIMEOUT': ('positive', '20'),
     'UARM_RETRY_LIMIT': ('nonnegative', '0'),
     'UARM_HARDWARE_ENABLED': ('bool', '0'),
-    'UARM_BENCHMARK_ENABLED': ('bool', '0'),
-    'UARM_BENCHMARK_AUTORUN': ('bool', '0'),
-    'UARM_BENCHMARK_SUPERVISED': ('bool', '1'),
     'UARM_TRAY_AUTO': ('bool', '1'),
     'UARM_DRIVE': ('device', ''),
     'UARM_DRIVE_SERIAL': ('text', ''),
@@ -87,6 +83,8 @@ FIELDS = {
     'UARM_MODEL_THREADS': ('positive', '4'),
     'UARM_MODEL_GPU_LAYERS': ('nonnegative', '0'),
     'UARM_MODEL_CONTEXT': ('positive', '4096'),
+    'UARM_MODEL_PREDICT': ('positive', '1536'),
+    'UARM_MODEL_IMAGES': ('positive', '2'),
     'UARM_MODEL_KEEP_ALIVE': ('nonnegative', '0'),
     'UARM_OCR_EXECUTABLE': ('command', 'tesseract'),
     'UARM_OCR_TIMEOUT': ('positive', '30'),
@@ -114,27 +112,13 @@ FIELDS = {
     'UARM_DETENTION_DIR': ('path', ''),
     'UARM_LIBRARY_DIR': ('path', ''),
     'UARM_TEMP_DIR': ('path', ''),
-    'UARM_BENCHMARK_MEDIA_DIR': ('path', ''),
-    'UARM_BENCHMARK_REPORT_DIR': ('path', ''),
     'UARM_MIN_FREE_GB': ('positive', '50'),
     'UARM_REPORT_RETENTION_DAYS': ('nonnegative', '0'),
-    'UARM_BENCHMARK_FORCE_DETENTION': ('bool', '1'),
-    'UARM_BENCHMARK_INVOKE_ENGRAM': ('bool', '1'),
-    'UARM_BENCHMARK_CLEANUP': ('bool', '1'),
-    'UARM_BENCHMARK_VERBOSITY': ('choice:normal,diagnostic', 'normal'),
     'UARM_ENGRAM_BIND': ('text', '127.0.0.1'),
     'UARM_ENGRAM_PORT': ('port', '18737'),
     'UARM_CONTAINER_UID': ('positive', '1000'),
     'UARM_CONTAINER_GID': ('positive', '1000'),
 }
-
-
-def _private_roots(config):
-    """Directories that may hold MakeMKV credentials in the configured mode."""
-    benchmark = config.path('benchmark_state_root') / 'private'
-    if config.values['UARM_MODE'] == 'production':
-        return (config.path('state') / 'private', benchmark)
-    return (benchmark,)
 
 
 def parse_env(path):
@@ -222,9 +206,6 @@ class Config:
     def validate(self, *, hardware=False):
         v = self.values
         root = self.path('state')
-        benchmark = self.path('benchmark_state_root')
-        if not benchmark.is_relative_to(root) or benchmark == root:
-            raise ConfigurationError('benchmark state must be isolated inside UARM_STATE')
         if v['UARM_ENGRAM_BIND'] not in ('127.0.0.1', '::1'):
             raise ConfigurationError('Engram bind must be loopback-only')
         if v['UARM_WEB_HOST'] in ('0.0.0.0', '::', ''):
@@ -243,8 +224,7 @@ class Config:
                 not v['UARM_THIRD_MODEL'] or not v['UARM_THIRD_URL'] or
                 not v['UARM_THIRD_API_KEY_FILE']):
             raise ConfigurationError('third engine needs model, HTTPS endpoint and private credential file')
-        for name in ('temp_dir', 'benchmark_media_dir',
-                      'benchmark_report_dir', 'audio_temp'):
+        for name in ('temp_dir', 'audio_temp'):
             if self.path(name):
                 raise ConfigurationError('separate ' + name + ' not supported; configure UARM_STATE instead')
         for name in ('detention_dir', 'library_dir'):
@@ -252,8 +232,7 @@ class Config:
             raw_path = Path(v['UARM_' + name.upper()]) if path else None
             if path and (not raw_path.is_absolute() or
                          any(parent.is_symlink() for parent in (raw_path, *raw_path.parents)) or
-                         path == root or path == benchmark or
-                         path.is_relative_to(benchmark)):
+                         path == root):
                 raise ConfigurationError('unsafe ' + name + ' path')
         detention, library = self.path('detention_dir'), self.path('library_dir')
         if detention and library and (detention == library or
@@ -265,12 +244,8 @@ class Config:
         if detention and library and detention.is_dir() and library.is_dir():
             if detention.stat().st_dev != library.stat().st_dev:
                 raise ConfigurationError('publication requires detention and library on one filesystem')
-        if self.path('makemkv_home') and not any(
-                self.path('makemkv_home').is_relative_to(parent) for parent in _private_roots(self)):
+        if self.path('makemkv_home') and not self.path('makemkv_home').is_relative_to(root / 'private'):
             raise ConfigurationError('MakeMKV HOME must remain under private UARM state')
-        if v['UARM_MODE'] == 'benchmark' and self.path('makemkv_settings') and (
-                self.path('makemkv_settings').parent != benchmark / 'private'):
-            raise ConfigurationError('benchmark MakeMKV settings must remain under benchmark/private')
         if v['UARM_MAX_JOBS'] != 1:
             raise ConfigurationError('UARM_MAX_JOBS must be 1 for a single optical drive')
         if (not 640 <= v['UARM_CAMERA_WIDTH'] <= 4096 or
@@ -278,14 +253,6 @@ class Config:
                 v['UARM_CAMERA_WIDTH'] % 2 or v['UARM_CAMERA_HEIGHT'] % 2 or
                 not 1 <= v['UARM_CAMERA_FPS'] <= 30):
             raise ConfigurationError('camera capture dimensions or frame rate invalid')
-        if v['UARM_BENCHMARK_ENABLED'] and v['UARM_MODE'] != 'benchmark':
-            raise ConfigurationError('benchmark enablement requires UARM_MODE=benchmark')
-        if v['UARM_BENCHMARK_AUTORUN'] and not v['UARM_BENCHMARK_ENABLED']:
-            raise ConfigurationError('benchmark autorun requires persistent benchmark enablement')
-        if v['UARM_MODE'] == 'benchmark' and any(not v[key] for key in (
-                'UARM_BENCHMARK_FORCE_DETENTION', 'UARM_BENCHMARK_INVOKE_ENGRAM',
-                'UARM_BENCHMARK_CLEANUP')):
-            raise ConfigurationError('benchmark detention, Engram and guarded cleanup cannot be disabled')
         if v['UARM_ENGRAM_AUDIO']:
             raise ConfigurationError('Engram audio import is not supported by this adapter')
         if not v['UARM_AUDIO_VERIFY']:
@@ -296,9 +263,8 @@ class Config:
         if v['UARM_ENGRAM_ENABLED'] and (not v['UARM_ENGRAM_URL'] or not v['UARM_ENGRAM_STAGING']
                                          or not v['UARM_ENGRAM_PRIVACY_REQUIRED']):
             raise ConfigurationError('Engram requires endpoint, isolated staging and privacy checks')
-        if v['UARM_ENGRAM_ENABLED'] and (urlsplit(v['UARM_ENGRAM_URL']).hostname not in ('127.0.0.1', '::1') or
-                                         self.path('engram_staging').is_relative_to(benchmark)):
-            raise ConfigurationError('Engram must be loopback-only with staging outside benchmark originals')
+        if v['UARM_ENGRAM_ENABLED'] and urlsplit(v['UARM_ENGRAM_URL']).hostname not in ('127.0.0.1', '::1'):
+            raise ConfigurationError('Engram must be loopback-only')
         if v['UARM_OLLAMA_URL'] and (not v['UARM_VISION_MODEL_1'] or not v['UARM_VISION_MODEL_2'] or
                                     v['UARM_VISION_MODEL_1'] == v['UARM_VISION_MODEL_2']):
             raise ConfigurationError('Ollama requires two distinct configured models')
@@ -317,8 +283,6 @@ class Config:
             missing = [key for key in required if not v[key]]
             if not v['UARM_HARDWARE_ENABLED']:
                 missing.insert(0, 'UARM_HARDWARE_ENABLED')
-            if v['UARM_MODE'] == 'benchmark' and not v['UARM_ENGRAM_ENABLED']:
-                missing.append('UARM_ENGRAM_ENABLED')
             if missing:
                 raise ConfigurationError('hardware prerequisites missing: ' + ', '.join(missing))
         return self
@@ -337,8 +301,6 @@ def load(path=None, *, environ=None, hardware=False, validate=True):
         source = {**profiles[profile], **source}
     values = {key: _convert(key, kind, source.get(key, default))
               for key, (kind, default) in FIELDS.items()}
-    if not values['UARM_BENCHMARK_STATE_ROOT']:
-        values['UARM_BENCHMARK_STATE_ROOT'] = str(Path(values['UARM_STATE']) / 'benchmark')
     config = Config(values)
     return config.validate(hardware=hardware) if validate else config
 
@@ -433,7 +395,7 @@ def preflight(config, *, check_hardware=False, check_models=False):
 def init_makemkv_settings(config):
     """Create an empty, private key/settings destination; never accept a key on argv."""
     settings = config.path('makemkv_settings')
-    if (settings is None or settings.parent not in _private_roots(config) or settings.is_symlink() or
+    if (settings is None or settings.parent != config.path('state') / 'private' or settings.is_symlink() or
             settings.parent.is_symlink()):
         raise ConfigurationError('settings destination must be under private UARM state')
     settings.parent.mkdir(parents=True, exist_ok=True, mode=0o700)

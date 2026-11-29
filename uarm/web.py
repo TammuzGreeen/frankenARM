@@ -22,6 +22,8 @@ from urllib.parse import parse_qs, urlsplit
 
 from .scan import Title
 from .config import load
+from .masterlists import load as load_references
+from .runtime import durable_json, runtime_dir
 from .store import Store
 from .version import consistent, software
 from .workflow import SimulatedExtractor, destination, release, run_simulated
@@ -199,24 +201,6 @@ def engram_summary(monitor_status, web_enabled):
 
 
 class Handler(BaseHTTPRequestHandler):
-    def _benchmark_preview(self):
-        root = self.server.config.path('benchmark_state_root')
-        preview, session = root / 'preview.jpg', root / 'preview-session.json'
-        try:
-            from .benchmark import BenchmarkMode
-            if (not BenchmarkMode(root).enabled() or preview.is_symlink() or
-                    session.is_symlink() or not preview.is_file() or not session.is_file()):
-                return None
-            started = json.loads(session.read_text())['started_at']
-            if (type(started) not in (float, int) or
-                    not 0 <= time.time() - preview.stat().st_mtime <= 30 or
-                    preview.stat().st_mtime < started or
-                    not 500 <= preview.stat().st_size <= 8 * 1024 * 1024):
-                return None
-            return preview
-        except (OSError, ValueError, KeyError, TypeError):
-            return None
-
     def _authorized(self):
         expected = f'{self.server.server_address[0]}:{self.server.server_port}'
         if self.headers.get('Host') != expected:
@@ -238,6 +222,15 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Length', '0')
         self.end_headers()
         return False
+
+    def _masterlists(self):
+        """Configured reference folder, which must stay inside UARM state."""
+        state = self.server.state_root
+        folder = self.server.config.path('masterlist_dir') or state / 'masterlists'
+        if folder.is_symlink() or not folder.resolve().is_relative_to(state):
+            self._send({'error': 'unsafe masterlist directory'}, 403)
+            return None
+        return folder
 
     def _store(self):
         return Store(self.server.state_root / 'uarm.db')
@@ -319,22 +312,18 @@ class Handler(BaseHTTPRequestHandler):
             return
         if route.path == '/api/dataset/status':
             from .disc_dataset import Dataset
-            from .benchmark import BenchmarkMode
             try:
                 dataset = Dataset(self.server.state_root)
                 doc = dataset._manifest()
                 self._send({'image_count': len(doc['images']),
                     'disc_count': len({r['physical_disc_id'] for r in doc['images']}),
-                    'capture_available': (not BenchmarkMode(self.server.config.path('benchmark_state_root')).enabled() and
-                        (self.server.state_root / 'camera-preview.sock').is_socket()),
+                    'capture_available': (self.server.state_root / 'camera-preview.sock').is_socket(),
                     'manifest': 'benchmark-v3-webcam/manifest.json'})
             except (ValueError, OSError, KeyError):
                 self._send({'error': 'dataset unavailable'}, 409)
             return
         if route.path == '/api/camera/live':
-            from .benchmark import BenchmarkMode
-            if (BenchmarkMode(self.server.config.path('benchmark_state_root')).enabled() or
-                    'physical' in self.server.active):
+            if 'physical' in self.server.active:
                 self._send({'error': 'camera preview paused during hardware work'}, 409)
                 return
             path = self.server.state_root / 'camera-preview.sock'
@@ -406,105 +395,45 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(data)
             return
-        if route.path.startswith('/api/benchmark/snapshots/'):
-            name = route.path.removeprefix('/api/benchmark/snapshots/')
-            if not re.fullmatch(r'disc-[0-9a-f]{32}(?:-full)?\.jpg', name):
-                self._send({'error': 'invalid benchmark photo'}, 400)
-                return
-            try:
-                from .hardware import checked_snapshot
-                if name.endswith('-full.jpg'):
-                    root = self.server.config.path('benchmark_state_root') / 'snapshots'
-                    path = root / name
-                    if root.is_symlink() or path.is_symlink() or not path.is_file() or not 500 <= path.stat().st_size <= 8 * 1024 * 1024:
-                        raise ValueError('full frame unavailable')
-                else:
-                    path = checked_snapshot(self.server.config.path('benchmark_state_root'), name)
-                data = path.read_bytes()
-                if not (data.startswith(b'\xff\xd8') and data.endswith(b'\xff\xd9')):
-                    raise ValueError('invalid photo')
-            except (OSError, ValueError):
-                self._send({'error': 'benchmark photo unavailable'}, 404)
-                return
-            self.send_response(200)
-            self.send_header('Content-Type', 'image/jpeg')
-            self.send_header('Cache-Control', 'no-store')
-            self.send_header('Content-Length', str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
-            return
-        if route.path == '/api/benchmark/preview.jpg':
-            preview = self._benchmark_preview()
-            try:
-                if preview is None:
-                    raise ValueError('preview unavailable')
-                data = preview.read_bytes()
-                if not (data.startswith(b'\xff\xd8') and data.endswith(b'\xff\xd9')):
-                    raise ValueError('invalid preview')
-            except (OSError, ValueError):
-                self._send({'error': 'no recent tray preview'}, 404)
-                return
-            self.send_response(200)
-            self.send_header('Content-Type', 'image/jpeg')
-            self.send_header('Cache-Control', 'no-store')
-            self.send_header('Content-Length', str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
-            return
         if route.path == '/api/status':
-            from .benchmark import BenchmarkMode, history
-            benchmark_state = self.server.config.path('benchmark_state_root')
-            mode = BenchmarkMode(benchmark_state)
-            benchmark_on = mode.enabled()
-            monitor = benchmark_state / 'monitor-status.json'
+            runtime = runtime_dir(self.server.state_root)
+            monitor = runtime / 'monitor-status.json'
             try:
                 monitor_status = json.loads(monitor.read_text()) if monitor.is_file() and not monitor.is_symlink() else {}
             except (OSError, ValueError):
                 monitor_status = {'state': 'unreadable monitor status'}
             tray_status = {}
-            for filename, label in (('tray-last-action.json', 'automatic'), ('tray-request.json', 'manual')):
-                path = benchmark_state / filename
-                try:
-                    if path.is_file() and not path.is_symlink():
-                        tray_status[label] = json.loads(path.read_text())
-                except (OSError, ValueError):
-                    tray_status[label] = {'state': 'unreadable'}
-            preview_recent = self._benchmark_preview() is not None
-            marker = mode.root / 'benchmark-mode.json'
+            path = runtime / 'tray-last-action.json'
             try:
-                approved = json.loads(marker.read_text()) if benchmark_on and marker.is_file() and not marker.is_symlink() else {}
+                if path.is_file() and not path.is_symlink():
+                    tray_status = json.loads(path.read_text())
             except (OSError, ValueError):
-                approved = {}
+                tray_status = {'state': 'unreadable'}
             host_state = monitor_status.get('state', 'not running')
             last_run = monitor_status.get('run_id', '')
+            photo = None
             if isinstance(last_run, str) and re.fullmatch('[0-9a-f]{32}', last_run):
-                insertion = benchmark_state / 'insertions' / (last_run + '.json')
+                insertion = runtime / 'insertions' / (last_run + '.json')
                 try:
                     if insertion.is_file() and not insertion.is_symlink():
                         photo = json.loads(insertion.read_text()).get('photo')
-                    else:
-                        photo = None
                 except (OSError, ValueError):
                     photo = None
-            else:
-                photo = None
+            waiting = host_state == 'waiting_for_optical_drive'
             host = {'state': host_state, 'last_reported_at': monitor_status.get('at'),
-                     'drive': (None if host_state == 'waiting_for_optical_drive' else
-                               monitor_status.get('drive', approved.get('drive'))),
-                     'generic': (None if host_state == 'waiting_for_optical_drive' else
-                                 monitor_status.get('generic', approved.get('generic'))),
-                     'camera': monitor_status.get('camera', approved.get('camera')),
-                     'tray_observed': monitor_status.get('tray_observed'),
-                     'publication_root': monitor_status.get('publication_root'),
-                     'detention_root': monitor_status.get('detention_root'),
+                    'drive': None if waiting else monitor_status.get('drive'),
+                    'generic': None if waiting else monitor_status.get('generic'),
+                    'camera': monitor_status.get('camera'),
+                    'tray_observed': monitor_status.get('tray_observed'),
+                    'publication_root': monitor_status.get('publication_root'),
+                    'detention_root': monitor_status.get('detention_root'),
                     'drive_availability': 'not independently measured by Web',
                     'camera_status': ('photo retained for reported run' if photo or monitor_status.get('photo') else
                                       'no current capture reported; availability unmeasured'),
                     'makemkv': 'host-run evidence only; Web cannot test MakeMKV',
-                     'engram': engram_summary(monitor_status, self.server.config.engram_enabled)}
-            config = self.server.config
+                    'engram': engram_summary(monitor_status, self.server.config.engram_enabled)}
             blockers = []
-            if monitor_status.get('mode') not in ('production', 'benchmark'):
+            if monitor_status.get('mode') != 'production':
                 blockers.append('host hardware supervisor is not configured for production')
             if host_state == 'blocked':
                 if isinstance(monitor_status.get('error'), str):
@@ -512,7 +441,7 @@ class Handler(BaseHTTPRequestHandler):
                 if isinstance(monitor_status.get('recovery'), list):
                     blockers.extend(message[:180] for message in monitor_status['recovery'][:12]
                                     if isinstance(message, str))
-            if host_state == 'waiting_for_optical_drive':
+            if waiting:
                 blockers.append('Waiting for optical drive')
                 if isinstance(monitor_status.get('recovery'), list):
                     blockers.extend(message[:180] for message in monitor_status['recovery'][:12]
@@ -523,51 +452,28 @@ class Handler(BaseHTTPRequestHandler):
                     not isinstance(monitor_status.get('at'), (int, float)) or
                     time.time() - monitor_status['at'] > 30):
                 blockers.append('host hardware supervisor is not reporting a current heartbeat')
-            tray_error = monitor_status.get('error', '')
-            if host_state == 'completed_or_blocked' and isinstance(last_run, str) and re.fullmatch('[0-9a-f]{32}', last_run):
-                report_path = benchmark_state / 'runs' / last_run / 'report.json'
-                try:
-                    if report_path.is_file() and not report_path.is_symlink():
-                        reported = json.loads(report_path.read_text()).get('evidence', {})
-                        tray_error = reported.get('tray_open_error') or (
-                            'Previous eject command did not verify physical opening; check tray before another disc'
-                            if reported.get('tray_open') and not reported['tray_open'].get('physically_confirmed') else tray_error)
-                except (OSError, ValueError):
-                    pass
             with self._store() as store:
                 rows = [dict(r) for r in store.db.execute(
                     "SELECT id,category,state,created_at FROM cycles ORDER BY created_at DESC,id DESC LIMIT 5")]
             armed = self.server.hardware_enabled and bool(self.server.hardware_drive and self.server.hardware_generic)
+            socket_path = self.server.state_root / 'camera-preview.sock'
             self._send({'deployment': self.server.deployment(monitor_status),
-                        'mode': 'Web device access isolated; host ' + str(monitor_status.get('mode', 'not running')) +
-                          '; host benchmark ' + ('enabled' if benchmark_on else 'disabled'),
-                         'production_blockers': blockers,
-                         'hardware_armed': armed,
-                         'host_supervisor': host,
-                         'drive': host['drive'] or 'no approved host drive reported',
-                         'camera': host['camera_status'] if host['camera'] else 'no approved host camera reported',
-                         'makemkv': host['makemkv'],
-                         'audio': 'host audio extraction not measured by Web',
-                         'vision': self.server.model_status(),
-                         'engram': host['engram'],
-                         'benchmark_enabled': benchmark_on,
-                         'benchmark_runs': len(history(benchmark_state)),
-                         'benchmark_monitor': monitor_status.get('state', 'not running'),
-                          'benchmark_error': tray_error,
-                          'benchmark_run_id': monitor_status.get('run_id') if
-                               monitor_status.get('state') == 'awaiting_operator' else None,
-                          'benchmark_empty_tray_session': monitor_status.get('empty_tray_session') if
-                               host_state == 'awaiting_empty_tray' else None,
-                          'benchmark_live_run_id': monitor_status.get('run_id') if
-                              monitor_status.get('state') in ('auto_continuing', 'completed_or_blocked') else None,
-                         'benchmark_calibration': monitor_status.get('calibration', ''),
-                         'benchmark_operator_action': monitor_status.get('operator_action', ''),
-                    'benchmark_preview_available': preview_recent,
-                    'camera_stream_available': (not benchmark_on and
-                        not (self.server.state_root / 'camera-preview.sock').is_symlink() and
-                        (self.server.state_root / 'camera-preview.sock').is_socket()),
-                          'benchmark_tray': tray_status,
-                          'benchmark_tray_auto_configured': self.server.config.tray_auto,
+                        'mode': 'Web device access isolated; host ' + str(monitor_status.get('mode', 'not running')),
+                        'production_blockers': blockers,
+                        'hardware_armed': armed,
+                        'host_supervisor': host,
+                        'drive': host['drive'] or 'no approved host drive reported',
+                        'camera': host['camera_status'] if host['camera'] else 'no approved host camera reported',
+                        'makemkv': host['makemkv'],
+                        'audio': 'host audio extraction not measured by Web',
+                        'vision': self.server.model_status(),
+                        'engram': host['engram'],
+                        'monitor': host_state,
+                        'monitor_error': monitor_status.get('error', ''),
+                        'calibration': monitor_status.get('calibration', ''),
+                        'operator_action': monitor_status.get('operator_action', ''),
+                        'camera_stream_available': (not socket_path.is_symlink() and socket_path.is_socket()),
+                        'tray': tray_status,
                         'recent': rows, 'simulations_active': int('running' in self.server.active),
                         'physical_active': 'physical' in self.server.active,
                         'physical_error': self.server.hardware_error})
@@ -600,28 +506,19 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, OSError):
                 self._send({'error':'request unreadable'}, 500)
             return
-        if route.path == '/api/benchmark/history':
-            from .benchmark import history
-            self._send({'items': history(self.server.config.path('benchmark_state_root'))[-50:]})
-            return
-        if route.path == '/api/benchmark/masterlists':
-            from .benchmark import load_masterlists
-            root = self.server.config.path('benchmark_state_root')
-            folder = self.server.config.path('masterlist_dir') or root / 'masterlists'
-            if not folder.resolve().is_relative_to(root.resolve()):
-                self._send({'error': 'masterlist directory is outside benchmark state'}, 403)
+        if route.path == '/api/masterlists':
+            folder = self._masterlists()
+            if folder is None:
                 return
             try:
-                self._send({'items': load_masterlists(folder)})
+                self._send({'items': load_references(folder)})
             except (OSError, ValueError):
                 self._send({'error': 'masterlists unavailable'}, 409)
             return
-        if route.path == '/api/benchmark/masterlists/export':
+        if route.path == '/api/masterlists/export':
             from .masterlist_export import individual, bundle
-            root = self.server.config.path('benchmark_state_root')
-            folder = self.server.config.path('masterlist_dir') or root / 'masterlists'
-            if folder.is_symlink() or not folder.resolve().is_relative_to(root.resolve()):
-                self._send({'error': 'unsafe masterlist directory'}, 403)
+            folder = self._masterlists()
+            if folder is None:
                 return
             args = parse_qs(route.query)
             try:
@@ -631,7 +528,7 @@ class Handler(BaseHTTPRequestHandler):
                     kind, name = ('application/json', 'masterlist.json') if fmt == 'json' else (
                         'application/yaml', 'masterlist.yaml')
                 elif not args:
-                    data, kind, name = bundle(folder, root), 'application/zip', 'uarm-masterlists.zip'
+                    data, kind, name = bundle(folder), 'application/zip', 'uarm-masterlists.zip'
                 else:
                     raise ValueError('invalid export selection')
                 self.send_response(200)
@@ -645,12 +542,12 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, OSError, KeyError):
                 self._send({'error': 'masterlist export unavailable'}, 400)
             return
-        if route.path.startswith('/api/benchmark/masterlists/discdb-export/'):
-            export_id = route.path.removeprefix('/api/benchmark/masterlists/discdb-export/')
+        if route.path.startswith('/api/masterlists/discdb-export/'):
+            export_id = route.path.removeprefix('/api/masterlists/discdb-export/')
             if not re.fullmatch(r'[0-9a-f]{32}', export_id):
                 self._send({'error': 'invalid export ID'}, 400)
                 return
-            root = self.server.config.path('benchmark_state_root') / 'exports'
+            root = runtime_dir(self.server.state_root) / 'exports'
             output = root / (export_id + '.json')
             if root.is_symlink() or output.is_symlink() or not output.is_file():
                 self._send({'error': 'export unavailable'}, 404)
@@ -659,54 +556,6 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(json.loads(output.read_text()))
             except (OSError, ValueError):
                 self._send({'error': 'export unreadable'}, 500)
-            return
-        if route.path.startswith('/api/benchmark/live/'):
-            from .benchmark_view import inventory
-            try:
-                self._send(inventory(self.server.config.path('benchmark_state_root'),
-                                     route.path.removeprefix('/api/benchmark/live/')))
-            except (ValueError, OSError, json.JSONDecodeError):
-                self._send({'error': 'run inventory unavailable'}, 404)
-            return
-        if route.path.startswith('/api/benchmark/pending/'):
-            from .supervision import inspect
-            run_id = route.path.removeprefix('/api/benchmark/pending/')
-            try:
-                pending = inspect(self.server.config.path('benchmark_state_root'), run_id)
-                from .masterlists import match_references
-                observations = pending.get('vision') or []
-                categories = [o.get('fields', {}).get('category') for o in observations
-                              if isinstance(o, dict) and isinstance(o.get('fields'), dict)]
-                preview = match_references(pending.get('masterlist_candidates', []), observations,
-                    categories[0] if len(categories) == 2 and categories[0] == categories[1] else None)
-                self._send({'run_id': run_id, 'state': pending['state'],
-                             'photo_url': '/api/benchmark/snapshots/' + pending['photo'],
-                             'full_photo_url': '/api/benchmark/snapshots/' + pending['photo'].removesuffix('.jpg') + '-full.jpg',
-                            'vision': pending.get('vision'),
-                             'masterlist_candidates': pending.get('masterlist_candidates'),
-                             'masterlist_preview': {k: v for k, v in preview.items() if k != 'reference'},
-                            'disc_readiness': pending.get('disc_readiness'),
-                             'operator_action': ('inspect photo and results; then continue this exact run ID'
-                                                 if pending['state'] == 'awaiting_operator'
-                                                 else 'diagnostic only; automatic benchmark has no photo attestation')})
-            except (ValueError, KeyError, OSError):
-                self._send({'error': 'pending insertion unavailable'}, 404)
-            return
-        if route.path.startswith('/api/benchmark/runs/'):
-            run_id = route.path.removeprefix('/api/benchmark/runs/')
-            if not re.fullmatch(r'[0-9a-f]{32}', run_id):
-                self._send({'error': 'invalid run'}, 400)
-                return
-            root = self.server.config.path('benchmark_state_root') / 'runs' / run_id
-            report, cleanup = root / 'report.json', root / 'cleanup.json'
-            if root.is_symlink() or report.is_symlink() or cleanup.is_symlink() or not report.is_file():
-                self._send({'error': 'report unavailable'}, 404)
-                return
-            try:
-                self._send({'report': json.loads(report.read_text()),
-                            'cleanup': json.loads(cleanup.read_text()) if cleanup.is_file() else {'state': 'pending'}})
-            except (OSError, ValueError):
-                self._send({'error': 'report unreadable'}, 500)
             return
         if route.path.startswith('/api/cycles/'):
             cycle = route.path.removeprefix('/api/cycles/')
@@ -750,10 +599,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path == '/api/camera/settings':
             from .camera_client import focus_request
-            from .benchmark import BenchmarkMode
             try:
-                if BenchmarkMode(self.server.config.path('benchmark_state_root')).enabled():
-                    raise ValueError('benchmark mode active')
                 with self.server.lock:
                     if self.server.active:
                         raise ValueError('camera capture or physical job active')
@@ -772,10 +618,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path.startswith('/api/dataset/'):
             from .disc_dataset import Dataset
-            from .benchmark import BenchmarkMode
             try:
-                if BenchmarkMode(self.server.config.path('benchmark_state_root')).enabled():
-                    raise ValueError('physical-disc capture unavailable during rip benchmark mode')
                 dataset = Dataset(self.server.state_root)
                 if self.path == '/api/dataset/new':
                     if body:
@@ -785,7 +628,7 @@ class Handler(BaseHTTPRequestHandler):
                 elif self.path == '/api/dataset/capture':
                     if set(body) != {'draft_id'}:
                         raise ValueError('draft ID required')
-                    diagnostic = self.server.config.path('benchmark_state_root') / 'diagnostic-mode.json'
+                    diagnostic = runtime_dir(self.server.state_root) / 'diagnostic-mode.json'
                     if (diagnostic.is_symlink() or not diagnostic.is_file() or
                             json.loads(diagnostic.read_text()).get('enabled') is not True):
                         raise ValueError('enter diagnostic photography before capturing')
@@ -864,10 +707,6 @@ class Handler(BaseHTTPRequestHandler):
             self._send({'started': True, 'simulation_only': True}, 202)
             return
         if self.path == '/api/physical/start':
-            from .benchmark import BenchmarkMode
-            if BenchmarkMode(self.server.config.path('benchmark_state_root')).enabled():
-                self._send({'error': 'persistent benchmark mode forbids production hardware'}, 403)
-                return
             if not self.server.hardware_enabled or not self.server.hardware_drive or not self.server.hardware_generic:
                 self._send({'error': 'hardware disabled by configuration'}, 403)
                 return
@@ -893,83 +732,11 @@ class Handler(BaseHTTPRequestHandler):
             self.server.start_physical(body['category'], snapshot)
             self._send({'started': True, 'physical': True}, 202)
             return
-        if self.path == '/api/benchmark/continue':
-            from .supervision import continue_run
-            if set(body) != {'run_id'}:
-                self._send({'error': 'exact run ID required'}, 400)
-                return
-            try:
-                from .benchmark import BenchmarkMode
-                if not BenchmarkMode(self.server.config.path('benchmark_state_root')).enabled():
-                    raise ValueError('benchmark mode disabled')
-                self._send(continue_run(self.server.config.path('benchmark_state_root'), body['run_id']), 202)
-            except (ValueError, OSError):
-                self._send({'error': 'run is not awaiting an operator'}, 409)
-            return
-        if self.path == '/api/benchmark/empty-tray-confirm':
-            from .supervision import confirm_empty_tray
-            from .benchmark import BenchmarkMode
-            if set(body) != {'session', 'empty'} or body['empty'] is not True:
-                self._send({'error': 'explicit empty-tray confirmation required'}, 400)
-                return
-            try:
-                root = self.server.config.path('benchmark_state_root')
-                if not BenchmarkMode(root).enabled():
-                    raise ValueError('benchmark disabled')
-                self._send(confirm_empty_tray(root, body['session']), 202)
-            except (ValueError, OSError, KeyError):
-                self._send({'error': 'empty-tray checkpoint unavailable'}, 409)
-            return
-        if self.path == '/api/benchmark/mode':
-            from .benchmark import BenchmarkMode
-            if set(body) != {'enabled'} or type(body['enabled']) is not bool:
-                self._send({'error': 'explicit enabled boolean required'}, 400)
-                return
-            mode = BenchmarkMode(self.server.config.path('benchmark_state_root'))
-            with self.server.lock:
-                if self.server.active or (mode.root / 'cycle-active.json').exists():
-                    self._send({'error': 'Web job active'}, 409)
-                    return
-                monitor = mode.root / 'monitor-status.json'
-                try:
-                    status = json.loads(monitor.read_text()) if monitor.is_file() and not monitor.is_symlink() else {}
-                    if status.get('state') in (
-                             'recognizing', 'auto_continuing', 'awaiting_operator',
-                             'disc_detected_settling', 'disc_photo_captured', 'tray_closing',
-                             'scanning_and_recognizing', 'ready_for_disc'):
-                        raise ValueError('wait for the current disc cycle to finish before changing mode')
-                    if body['enabled'] and not mode.enabled():
-                        if status.get('engram_configured') is not True and not self.server.config.engram_enabled:
-                            raise ValueError('benchmark requires configured eligible video Engram fallback')
-                        if (status.get('drive') and status.get('generic') and status.get('camera')
-                                and time.time() - status.get('at', 0) < 30):
-                            devices = {key: status[key] for key in ('drive', 'generic', 'camera')}
-                        elif self.server.config.hardware_enabled:
-                            devices = {key: getattr(self.server.config, key) for key in ('drive', 'generic', 'camera')}
-                        elif mode.path.is_file() and not mode.path.is_symlink():
-                            # Re-enable only the same, previously approved devices;
-                            # Web may have no hardware access while the host monitor does.
-                            saved = json.loads(mode.path.read_text())
-                            devices = {key: saved[key] for key in ('drive', 'generic', 'camera')}
-                        else:
-                            raise ValueError('no previously approved benchmark devices; configure qualified host first')
-                        mode.enable(**devices)
-                    elif not body['enabled'] and mode.enabled():
-                        mode.disable()
-                    self._send({'enabled': mode.enabled(),
-                                'monitor': 'mode persisted; a separately qualified host supervisor must run'})
-                except (ValueError, OSError, KeyError) as exc:
-                    self._send({'error': str(exc)}, 409)
-            return
         if self.path == '/api/diagnostic/mode':
-            from .benchmark import BenchmarkMode, durable_json
             if set(body) != {'enabled'} or type(body['enabled']) is not bool:
                 self._send({'error': 'explicit enabled boolean required'}, 400)
                 return
-            root = self.server.config.path('benchmark_state_root')
-            if body['enabled'] and BenchmarkMode(root).enabled():
-                self._send({'error': 'disable benchmark mode before diagnostic photography'}, 409)
-                return
+            root = runtime_dir(self.server.state_root)
             marker = root / 'diagnostic-mode.json'
             active = root / 'cycle-active.json'
             with self.server.lock:
@@ -987,56 +754,14 @@ class Handler(BaseHTTPRequestHandler):
             self._send({'enabled': body['enabled'],
                         'monitor': 'a fresh empty close and open is required after photography'})
             return
-        if self.path == '/api/benchmark/tray':
-            from .benchmark import BenchmarkMode, durable_json
-            import uuid
-            if set(body) != {'action'} or body['action'] not in ('open', 'close'):
-                self._send({'error': 'explicit open or close required'}, 400)
-                return
-            mode = BenchmarkMode(self.server.config.path('benchmark_state_root'))
-            status_file, request_file = mode.root / 'monitor-status.json', mode.root / 'tray-request.json'
-            try:
-                with self.server.lock:
-                    if not mode.enabled() or status_file.is_symlink() or request_file.is_symlink():
-                        raise ValueError('benchmark mode or monitor unavailable')
-                    status = json.loads(status_file.read_text())
-                    if status.get('state') not in ('monitoring', 'blocked', 'ready_for_disc',
-                                                   'disc_photo_captured', 'completed_or_blocked'):
-                        raise ValueError('active disc operation; manual tray command refused')
-                    if request_file.is_file() and json.loads(request_file.read_text()).get('state') == 'requested':
-                        raise ValueError('tray command already pending')
-                    request = {'state': 'requested', 'action': body['action'],
-                               'id': uuid.uuid4().hex, 'at': time.time()}
-                    durable_json(request_file, request)
-                self._send({'requested': request['id'], 'action': request['action'],
-                            'status': 'queued for qualified host supervisor; not yet executed'}, 202)
-            except (ValueError, OSError, KeyError):
-                self._send({'error': 'manual tray request blocked'}, 409)
-            return
-        if self.path == '/api/benchmark/review':
-            from .benchmark_view import save_review
-            if set(body) != {'run_id', 'source_id', 'facts'}:
-                self._send({'error': 'exact run, source and facts required'}, 400)
-                return
-            try:
-                with self.server.lock:
-                    result = save_review(self.server.config.path('benchmark_state_root'),
-                                         body['run_id'], body['source_id'], body['facts'])
-                self._send(result)
-            except (ValueError, OSError, KeyError, TypeError, json.JSONDecodeError):
-                self._send({'error': 'invalid run-scoped metadata review'}, 400)
-            return
-        if self.path == '/api/benchmark/masterlists/import':
+        if self.path == '/api/masterlists/import':
             from .masterlists import expand
-            from .benchmark import durable_json
             if (set(body) not in ({'document'}, {'text', 'format'}) or
                     ('document' in body and not isinstance(body['document'], dict))):
                 self._send({'error': 'JSON/YAML masterlist document required'}, 400)
                 return
-            root = self.server.config.path('benchmark_state_root')
-            folder = self.server.config.path('masterlist_dir') or root / 'masterlists'
-            if folder.is_symlink() or not folder.resolve().is_relative_to(root.resolve()):
-                self._send({'error': 'unsafe masterlist directory'}, 403)
+            folder = self._masterlists()
+            if folder is None:
                 return
             try:
                 if 'text' in body:
@@ -1057,8 +782,7 @@ class Handler(BaseHTTPRequestHandler):
                 record = dict(document)
                 import uuid
                 folder.mkdir(parents=True, exist_ok=True)
-                from .benchmark import load_masterlists
-                existing = {ref['id'] for ref in load_masterlists(folder)}
+                existing = {ref['id'] for ref in load_references(folder)}
                 if any(ref['id'] in existing for ref in refs):
                     raise ValueError('masterlist ID already exists; no overwrite')
                 name = 'import-' + uuid.uuid4().hex + '.json'
@@ -1068,33 +792,30 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, OSError, TypeError):
                 self._send({'error': 'invalid masterlist'}, 400)
             return
-        if self.path == '/api/benchmark/masterlists/discdb-export':
+        if self.path == '/api/masterlists/discdb-export':
             from .masterlist_export import discdb_handoff
-            from .benchmark import durable_json, load_masterlists
             import uuid
             if set(body) != {'id'} or not isinstance(body['id'], str):
                 self._send({'error': 'reference ID or all required'}, 400)
                 return
-            root = self.server.config.path('benchmark_state_root')
-            folder = self.server.config.path('masterlist_dir') or root / 'masterlists'
-            if folder.is_symlink() or not folder.resolve().is_relative_to(root.resolve()):
-                self._send({'error': 'unsafe masterlist directory'}, 403)
+            folder = self._masterlists()
+            if folder is None:
                 return
             try:
-                references = load_masterlists(folder)
+                references = load_references(folder)
                 selected = references if body['id'] == 'all' else [r for r in references if r['id'] == body['id']]
                 if not selected or (body['id'] != 'all' and len(selected) != 1):
                     raise ValueError('reference unavailable or ambiguous')
                 document = discdb_handoff(selected)
                 export_id = uuid.uuid4().hex
-                export_root = root / 'exports'
+                export_root = runtime_dir(self.server.state_root) / 'exports'
                 if export_root.is_symlink():
                     raise ValueError('unsafe export directory')
                 durable_json(export_root / (export_id + '.json'), document)
                 self._send({'export_id': export_id, 'records': len(document['records']),
                             'compatible': sum(r['disc_data'] is not None for r in document['records']),
                             'errors': {r['reference_id']: r['errors'] for r in document['records'] if r['errors']},
-                            'url': '/api/benchmark/masterlists/discdb-export/' + export_id}, 201)
+                            'url': '/api/masterlists/discdb-export/' + export_id}, 201)
             except (ValueError, OSError, TypeError, KeyError):
                 self._send({'error': 'DiscDB handoff export blocked'}, 400)
             return
@@ -1164,9 +885,6 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError('source is not technically complete')
                     if row['state'] not in ('review', 'done'):
                         raise ValueError('cycle is not ready for review')
-                    from .benchmark import BenchmarkMode
-                    if BenchmarkMode(self.server.config.path('benchmark_state_root')).enabled() and self.path == '/api/release':
-                        raise ValueError('benchmark mode forbids publication')
                     evidence = json.loads(row['evidence'])
                     if evidence.get('execution_mode') == 'benchmark' and self.path == '/api/release':
                         raise ValueError('benchmark media cannot be published')

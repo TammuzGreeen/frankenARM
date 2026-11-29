@@ -1,4 +1,4 @@
-"""One host-owned native MJPEG stream for preview, manual stills and benchmark samples.
+"""One host-owned native MJPEG stream for preview, manual stills and supervisor samples.
 
 The socket never grants the Web container a camera device. JPEGs are bounded,
 fresh, and stream-copied from V4L2; only inspection/model derivatives are encoded.
@@ -21,13 +21,6 @@ import numpy as np
 from .capture_quality import Selection, analyze, metrics
 from . import focus
 from .version import software
-
-
-def benchmark_enabled(state_root):
-    marker = Path(state_root) / 'benchmark' / 'benchmark-mode.json'
-    if marker.is_symlink():
-        raise ValueError('unsafe benchmark mode marker')
-    return marker.exists() and json.loads(marker.read_text()).get('enabled') is not False
 
 
 def apply_camera_settings(state_root, device):
@@ -224,8 +217,8 @@ class Preview(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
                     'previous_available': focus.paths(self.state_root)[1].is_file()}
 
     def configure_focus(self, action, row=None):
-        if benchmark_enabled(self.state_root) or not self.busy.acquire(False):
-            raise ValueError('camera capture or benchmark active')
+        if not self.busy.acquire(False):
+            raise ValueError('camera capture active')
         try:
             with self.control_lock:
                 current, previous, _ = focus.paths(self.state_root)
@@ -285,10 +278,6 @@ class PreviewHandler(socketserver.BaseRequestHandler):
             except OSError:
                 pass
             return
-        active = benchmark_enabled(self.server.state_root)
-        if (active and command not in (b'SAMPLE\n', b'STATUS\n')) or (
-                not active and command == b'SAMPLE\n'):
-            return
         try:
             if command in (b'STATUS\n', b'SET\n', b'RESET\n', b'RESTORE\n'):
                 if command == b'STATUS\n':
@@ -334,7 +323,7 @@ class PreviewHandler(socketserver.BaseRequestHandler):
     def preview(self):
         self.request.sendall(b'READY\n')
         seq, deadline, last = 0, time.monotonic() + 20, 0.
-        while not self.server.stop.is_set() and time.monotonic() < deadline and not benchmark_enabled(self.server.state_root):
+        while not self.server.stop.is_set() and time.monotonic() < deadline:
             reading = self.server.fresh(seq, 1)
             if reading is None:
                 continue
@@ -370,9 +359,6 @@ class PreviewHandler(socketserver.BaseRequestHandler):
         selection = Selection(warmup=2.0 + max(0., self.server.focus_changed - begin))
         seq = -1
         while not self.server.stop.is_set() and time.monotonic() - begin < 40 and selection.frames_examined < 180:
-            if benchmark_enabled(self.server.state_root):
-                self._reject({'status':'rejected','reason':'benchmark mode took camera ownership'})
-                return
             reading = self.server.fresh(seq, 1)
             if reading is None:
                 continue

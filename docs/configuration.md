@@ -7,7 +7,7 @@ deployment checkpoints do not override those production gates.
 1. Copy `.env.example` to `.env`. Keep `.env` private and uncommitted. Configure
    `UARM_STATE` to a private, writable location. All UARM settings are described
    in the template; environment variables override the file. Copying the
-   example leaves Web device access, Engram and persistent benchmarking **disabled**.
+   example leaves Web device access, Engram **disabled**.
    The normal operating mode is production; the independent host service in
    `deploy/uarm-hardware.service` supplies the required qualified device and
    storage settings via ignored `state/production.env`.
@@ -34,8 +34,7 @@ deployment checkpoints do not override those production gates.
     and build `UARM_MAKEMKV_IMAGE` from `Dockerfile.hardware`. Do not copy
     ARM's MakeMKV key or settings.
 4. Set `UARM_MAKEMKV_SETTINGS` to an absolute file under
-   `<UARM_STATE>/private/` (benchmark mode:
-   `<UARM_BENCHMARK_STATE_ROOT>/private/`) and run
+   `<UARM_STATE>/private/` and run
    `python3 -m uarm.config init-makemkv` to create it empty with mode `0600`.
    Enter your separately licensed registration in that file **locally**;
    never put it in `.env`, chat, the image or Git. The runner creates a
@@ -49,7 +48,7 @@ deployment checkpoints do not override those production gates.
    validates Compose without starting any service. Set `UARM_WEB_HOST` to an
    explicit trusted interface for LAN access; Basic authentication is not TLS.
 
-## Production host service and optional benchmark
+## Production host service
 
 Keep `compose.yaml` device-free. Install `deploy/production.env.example` as
 ignored `state/production.env` (mode `0600`); it is the only environment file the
@@ -60,7 +59,7 @@ not repeat them. The file and MakeMKV settings under `state/private/` never belo
 in Git or the Web image. The host service checks the designated drive, shared
 camera, local models, MakeMKV and writable same-filesystem production storage
 before monitoring. A missing required dependency prevents monitoring and reports
-a specific error in `state/benchmark/monitor-status.json` while the service
+a specific error in `state/runtime/monitor-status.json` while the service
 retries. Every status report names the running commit, recognition profile and
 whether Engram is enabled.
 When the approved optical drive is disconnected the host service stays alive,
@@ -78,14 +77,11 @@ Production detention is `/srv/uarm/detained`; release is
 touches the drive; the Bookworm MakeMKV adapter mounts working state, detained
 video and the private executable, never the publication library. An empty
 close followed by a fresh empty opening is required on startup and after
-diagnostic photography. Do not insert a disc during calibration. The Web
-checkbox selects benchmark mode per fresh disc cycle; eligible video is
-detained, assessed via Engram and cleaned only after durable reports. Audio is
-never sent to Engram. The dataset tab suspends the hardware monitor and stores
-images and ground truth under `state/benchmark-v3-webcam/`.
+diagnostic photography. Do not insert a disc during calibration. The dataset tab
+suspends the hardware monitor and stores images and ground truth under
+`state/benchmark-v3-webcam/` (a historical directory name).
 
-The old foreground, operator-continued benchmark instructions in
-`docs/hardware-test.md` describe a historical supervised checkpoint, not the
-default production procedure. Software tests do not qualify a physical rip.
+`docs/hardware-test.md` describes a historical supervised checkpoint, not the
+production procedure. Software tests do not qualify a physical rip.
 
 Run `python3 -m unittest discover -s tests -q` before any hardware change.

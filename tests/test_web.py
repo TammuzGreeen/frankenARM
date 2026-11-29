@@ -17,224 +17,51 @@ from uarm.web import App
 from uarm.disc_dataset import FIELDS
 from uarm.store import Store
 from uarm.hardware import DriveLease
-from uarm.benchmark import BenchmarkMode
-from uarm.benchmark import durable_json
-from uarm.supervision import process_start
+from uarm.runtime import durable_json
 
 STATE = Path(__file__).resolve().parents[1] / 'state'
 STATE.mkdir(exist_ok=True)
 
 
 class WebTests(unittest.TestCase):
-    def test_supervised_web_pending_photo_and_exact_run_approval(self):
-        root = Path(self.tmp.name) / 'benchmark'
-        BenchmarkMode(root).enable(drive='/dev/sr0', generic='/dev/sg0', camera='/dev/video0')
-        run_id = 'a' * 32
-        photo_name = 'disc-' + 'b' * 32 + '.jpg'
-        photo = root / 'snapshots' / photo_name
-        photo.parent.mkdir(parents=True)
-        photo.write_bytes(b'\xff\xd8' + b'fixture-only' * 70 + b'\xff\xd9')
-        durable_json(root / 'insertions' / (run_id + '.json'), {
-            'run_id': run_id, 'photo': photo_name, 'state': 'awaiting_operator',
-            'session': 'fixture-session', 'supervisor_pid': os.getpid(),
-            'supervisor_start': process_start(os.getpid()),
-            'vision': [{'model': 'fixture-1', 'fields': {}}, {'model': 'fixture-2', 'fields': {}}],
-            'masterlist_candidates': [], 'disc_readiness': 'fixture; no hardware opened'})
-        durable_json(root / 'monitor-status.json', {'state': 'awaiting_operator', 'run_id': run_id})
-        self.assertEqual(self.get('/api/status')['benchmark_run_id'], run_id)
-        self.assertEqual(len(self.get('/api/benchmark/pending/' + run_id)['vision']), 2)
-        self.assertEqual(self.get('/api/benchmark/pending/' + run_id)['masterlist_preview']['status'], 'unmatched')
-        with urllib.request.urlopen(self.base + '/api/benchmark/snapshots/' + photo_name) as response:
-            self.assertEqual(response.read(), photo.read_bytes())
-        with self.assertRaises(urllib.error.HTTPError) as err:
-            self.post('/api/benchmark/continue', {'run_id': 'b' * 32})
-        self.assertEqual(err.exception.code, 409)
-        err.exception.close()
-        self.assertTrue(self.post('/api/benchmark/continue', {'run_id': run_id})['approved'])
-        with self.assertRaises(urllib.error.HTTPError) as err:
-            self.post('/api/benchmark/continue', {'run_id': run_id})
-        self.assertEqual(err.exception.code, 409)
-        err.exception.close()
-
-    def test_pending_masterlist_preview_is_descriptive_only(self):
-        root = Path(self.tmp.name) / 'benchmark'
-        run_id = 'e' * 32
-        candidate = {'id': 'fixture/s1d1', 'trusted': True, 'facts': {
-            'media_type': 'tv', 'series': 'Star Trek: Voyager', 'season': 1, 'disc': 1},
-            'aliases': ['Voyager'], 'sources': {}}
-        record = {'run_id': run_id, 'photo': 'fixture.jpg', 'state': 'awaiting_operator',
-                  'vision': [{'model': 'one', 'fields': {'category': 'tv', 'series': 'Voyager', 'season': 1, 'disc': 1}},
-                             {'model': 'two', 'fields': {'category': 'tv', 'series': 'Star Trek', 'season': 1, 'disc': 1}}],
-                  'masterlist_candidates': [candidate]}
-        durable_json(root / 'insertions' / (run_id + '.json'), record)
-        response = self.get('/api/benchmark/pending/' + run_id)
-        self.assertEqual(response['masterlist_preview']['id'], candidate['id'])
-        self.assertNotIn('reference', response['masterlist_preview'])
-        self.assertEqual(response['masterlist_preview']['source_mapping'],
-                         'explicit only; not inferred from episode order')
-
-    def test_open_tray_preview_only_when_benchmark_mode_is_enabled(self):
-        root = Path(self.tmp.name) / 'benchmark'
-        root.mkdir()
-        preview = root / 'preview.jpg'
-        preview.write_bytes(b'\xff\xd8' + b'synthetic-preview' * 60 + b'\xff\xd9')
-        self.assertFalse(self.get('/api/status')['benchmark_preview_available'])
-        with self.assertRaises(urllib.error.HTTPError) as error:
-            urllib.request.urlopen(self.base + '/api/benchmark/preview.jpg')
-        self.assertEqual(error.exception.code, 404)
-        error.exception.close()
-        BenchmarkMode(root).enable(drive='/dev/sr0', generic='/dev/sg0', camera='/dev/video0')
-        durable_json(root / 'preview-session.json', {'started_at': time.time() - 1})
-        self.assertTrue(self.get('/api/status')['benchmark_preview_available'])
-        with urllib.request.urlopen(self.base + '/api/benchmark/preview.jpg') as response:
-            self.assertEqual(response.read(), preview.read_bytes())
-        durable_json(root / 'preview-session.json', {'started_at': time.time() + 1})
-        self.assertFalse(self.get('/api/status')['benchmark_preview_available'])
-
-    def test_empty_tray_checkpoint_requires_live_supervisor_and_exact_session(self):
-        root = Path(self.tmp.name) / 'benchmark'
-        BenchmarkMode(root).enable(drive='/dev/sr0', generic='/dev/sg0', camera='/dev/video0')
-        session = 'f' * 32
-        durable_json(root / 'empty-tray.json', {'session': session,
-                     'supervisor_pid': os.getpid(), 'supervisor_start': process_start(os.getpid())})
-        durable_json(root / 'monitor-status.json', {'state': 'awaiting_empty_tray',
-                     'empty_tray_session': session, 'at': time.time()})
-        self.assertEqual(self.get('/api/status')['benchmark_empty_tray_session'], session)
-        with self.assertRaises(urllib.error.HTTPError) as bad:
-            self.post('/api/benchmark/empty-tray-confirm', {'session': session, 'empty': False})
-        self.assertEqual(bad.exception.code, 400); bad.exception.close()
-        self.assertTrue(self.post('/api/benchmark/empty-tray-confirm',
-                                 {'session': session, 'empty': True})['confirmed'])
-        with self.assertRaises(urllib.error.HTTPError) as duplicate:
-            self.post('/api/benchmark/empty-tray-confirm', {'session': session, 'empty': True})
-        self.assertEqual(duplicate.exception.code, 409); duplicate.exception.close()
-
-    def test_benchmark_live_inventory_and_scoped_review_never_release(self):
-        root = Path(self.tmp.name) / 'benchmark'
-        run = 'c' * 32
-        folder = root / 'runs' / run
-        folder.mkdir(parents=True)
-        with Store(folder / 'uarm.db') as store:
-            cycle = store.create('/dev/fixture', 'tv', {'execution_mode': 'benchmark'})
-            store.record(cycle, 'source_plan', {'selected': [0], 'deferred': [1], 'skipped': [],
-                         'source_inventory': [{'source_id': 0, 'duration': 2400},
-                                              {'source_id': 1, 'duration': 60}]})
-            store.record(cycle, 'progress_source_0', {'percent': 40})
-            store.state(cycle, 'extracting')
-        durable_json(root / 'monitor-status.json', {'state': 'auto_continuing', 'run_id': run})
-        self.assertEqual(self.get('/api/status')['benchmark_live_run_id'], run)
-        rows = self.get('/api/benchmark/live/' + run)['sources']
-        self.assertEqual([r['selection'] for r in rows], ['selected', 'deferred'])
-        self.assertEqual(rows[0]['progress_percent'], 40)
-        self.assertEqual(rows[0]['detained_filename'], f'DETAINED_{cycle}_source0.mkv')
-        with self.assertRaises(urllib.error.HTTPError) as error:
-            self.post('/api/benchmark/review', {'run_id': 'd' * 32, 'source_id': 0,
-                'facts': {'series': 'Fixture', 'season': 1, 'episode': 1}})
-        self.assertEqual(error.exception.code, 400); error.exception.close()
-        suggestion = self.post('/api/benchmark/review', {'run_id': run, 'source_id': 0,
-            'facts': {'series': 'Fixture', 'season': 1, 'episode': 1}})
-        self.assertEqual(suggestion['suggested_filename'], 'DETAINED_Fixture - S01E01.mkv')
-        self.assertIsNotNone(self.get('/api/benchmark/live/' + run)['sources'][0]['review'])
-        with Store(folder / 'uarm.db') as store:
-            self.assertNotIn('metadata', store.cycle(cycle)['evidence'])
-        self.assertFalse((folder / 'released').exists())
-        with self.assertRaises(urllib.error.HTTPError) as error:
-            self.get('/api/benchmark/live/' + '../' + run)
-        self.assertIn(error.exception.code, (400, 404)); error.exception.close()
-
-    def test_benchmark_web_toggle_persists_without_opening_devices(self):
-        root = Path(self.tmp.name) / 'benchmark'
-        with self.assertRaises(urllib.error.HTTPError) as error:
-            self.post('/api/benchmark/mode', {'enabled': True})
-        self.assertEqual(error.exception.code, 409); error.exception.close()
-        self.server.config.values['UARM_HARDWARE_ENABLED'] = True
-        self.server.config.values['UARM_ENGRAM_ENABLED'] = True
-        self.server.config.values['UARM_DRIVE'] = '/dev/sr0'
-        self.server.config.values['UARM_GENERIC'] = '/dev/sg0'
-        self.server.config.values['UARM_CAMERA'] = '/dev/video0'
-        self.assertTrue(self.post('/api/benchmark/mode', {'enabled': True})['enabled'])
-        self.assertTrue(BenchmarkMode(root).enabled())
-        status = self.get('/api/status')
-        self.assertEqual(status['host_supervisor']['drive'], '/dev/sr0')
-        self.assertEqual(status['drive'], '/dev/sr0')
-        self.assertIn('isolated', status['mode'])
-        self.assertIn('production_blockers', status)
-        self.assertEqual(status['host_supervisor']['drive_availability'],
-                         'not independently measured by Web')
-        durable_json(root / 'monitor-status.json', {'state': 'auto_continuing'})
-        with self.assertRaises(urllib.error.HTTPError) as error:
-            self.post('/api/benchmark/mode', {'enabled': False})
-        self.assertEqual(error.exception.code, 409); error.exception.close()
-        durable_json(root / 'monitor-status.json', {'state': 'completed_or_blocked'})
-        self.assertFalse(self.post('/api/benchmark/mode', {'enabled': False})['enabled'])
-        self.assertFalse(BenchmarkMode(root).enabled())
-        self.server.config.values['UARM_HARDWARE_ENABLED'] = False
-        self.server.config.values['UARM_ENGRAM_ENABLED'] = False
-        with self.assertRaises(urllib.error.HTTPError) as error:
-            self.post('/api/benchmark/mode', {'enabled': True})
-        self.assertEqual(error.exception.code, 409); error.exception.close()
-        durable_json(root / 'monitor-status.json', {'state': 'completed_or_blocked',
-                                                    'engram_configured': True})
-        self.assertTrue(self.post('/api/benchmark/mode', {'enabled': True})['enabled'])
-        self.assertEqual(json.loads((root / 'benchmark-mode.json').read_text())['drive'], '/dev/sr0')
-        with self.assertRaises(urllib.error.HTTPError) as error:
-            self.post('/api/benchmark/mode', {'enabled': False}, origin='https://foreign.example')
-        self.assertEqual(error.exception.code, 403); error.exception.close()
-        self.assertTrue(BenchmarkMode(root).enabled())
-
-    def test_manual_tray_request_never_opens_hardware_from_web(self):
-        root = Path(self.tmp.name) / 'benchmark'
-        BenchmarkMode(root).enable(drive='/dev/sr0', generic='/dev/sg0', camera='/dev/video0')
-        durable_json(root / 'monitor-status.json', {'state': 'auto_continuing'})
-        with self.assertRaises(urllib.error.HTTPError) as error:
-            self.post('/api/benchmark/tray', {'action': 'open'})
-        self.assertEqual(error.exception.code, 409); error.exception.close()
-        durable_json(root / 'monitor-status.json', {'state': 'completed_or_blocked'})
-        request = self.post('/api/benchmark/tray', {'action': 'open'})
-        self.assertEqual(request['status'], 'queued for qualified host supervisor; not yet executed')
-        self.assertEqual(json.loads((root / 'tray-request.json').read_text())['state'], 'requested')
-        with self.assertRaises(urllib.error.HTTPError) as error:
-            self.post('/api/benchmark/tray', {'action': 'close'})
-        self.assertEqual(error.exception.code, 409); error.exception.close()
-
     def test_masterlist_import_never_inherits_approval_or_scope(self):
         document = {'id': 'fixture', 'series': 'Star Trek: Voyager', 'season': 1,
                     'approved': True, 'provenance': 'operator-confirmed',
                     'scan_sha256': 'x' * 64,
                     'discs': [{'number': 1, 'episodes': [{'number': 1, 'title': 'Caretaker'}]}]}
-        result = self.post('/api/benchmark/masterlists/import', {'document': document})
+        result = self.post('/api/masterlists/import', {'document': document})
         self.assertEqual(result['publication_status'], 'unverified; no publication authority')
-        saved = json.loads((Path(self.tmp.name) / 'benchmark' / 'masterlists' / result['file']).read_text())
+        saved = json.loads((Path(self.tmp.name) / 'masterlists' / result['file']).read_text())
         self.assertEqual(saved['provenance'], 'operator-confirmed')
         self.assertIn('scan_sha256', saved)  # Lossless archive, not policy approval.
-        refs = self.get('/api/benchmark/masterlists')['items']
+        refs = self.get('/api/masterlists')['items']
         self.assertFalse(refs[0]['trusted'])
         self.assertEqual(refs[0]['facts']['series'], 'Star Trek: Voyager')
         self.assertEqual(refs[0]['episode_names']['1'], 'Caretaker')
         with self.assertRaises(urllib.error.HTTPError) as error:
-            self.post('/api/benchmark/masterlists/import', {'document': document})
+            self.post('/api/masterlists/import', {'document': document})
         self.assertEqual(error.exception.code, 400); error.exception.close()
 
     def test_masterlist_export_and_local_discdb_status(self):
         document = {'id': 'fixture', 'facts': {'media_type': 'tv', 'series': 'Fixture',
                     'season': 1, 'disc': 2}, 'sources': {'0': {'source_id': 0, 'episode': 1}},
                     'provenance': ['test-only']}
-        self.post('/api/benchmark/masterlists/import', {'document': document})
-        with urllib.request.urlopen(self.base + '/api/benchmark/masterlists/export?id=fixture&format=json') as reply:
+        self.post('/api/masterlists/import', {'document': document})
+        with urllib.request.urlopen(self.base + '/api/masterlists/export?id=fixture&format=json') as reply:
             exported = json.load(reply)
         self.assertEqual(exported, document)
-        with urllib.request.urlopen(self.base + '/api/benchmark/masterlists/export?id=fixture&format=yaml') as reply:
+        with urllib.request.urlopen(self.base + '/api/masterlists/export?id=fixture&format=yaml') as reply:
             self.assertIn(b'Fixture', reply.read())
-        with urllib.request.urlopen(self.base + '/api/benchmark/masterlists/export') as reply:
+        with urllib.request.urlopen(self.base + '/api/masterlists/export') as reply:
             self.assertEqual(reply.headers['Content-Type'], 'application/zip')
-        status = self.post('/api/benchmark/masterlists/discdb-export', {'id': 'all'})
+        status = self.post('/api/masterlists/discdb-export', {'id': 'all'})
         self.assertEqual(status['compatible'], 0)
         self.assertIn('fixture', status['errors'])
         self.assertEqual(self.get(status['url'])['supported_engram_write_api'], False)
         yaml_text = 'id: yaml-fixture\nfacts:\n  media_type: movie\n  title: Sample Film\nprovenance:\n  - fixture only\n'
-        imported = self.post('/api/benchmark/masterlists/import', {'text': yaml_text, 'format': 'yaml'})
+        imported = self.post('/api/masterlists/import', {'text': yaml_text, 'format': 'yaml'})
         self.assertEqual(imported['publication_status'], 'unverified; no publication authority')
-        self.assertIn('yaml-fixture', [r['id'] for r in self.get('/api/benchmark/masterlists')['items']])
+        self.assertIn('yaml-fixture', [r['id'] for r in self.get('/api/masterlists')['items']])
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(dir=STATE)
@@ -265,13 +92,16 @@ class WebTests(unittest.TestCase):
             self.assertEqual(response.headers['Cache-Control'], 'no-store')
             self.assertIn(b'Universal Autonomous Ripping Machine', html)
             self.assertIn(b'id="camera-tile"', html)
-            self.assertIn(b'id="benchmark-live-preview"', html)
+            self.assertIn(b'id="live-preview"', html)
         self.assertEqual(self.get('/api/status')['drive'], 'no approved host drive reported')
         self.assertEqual(self.get('/api/status')['host_supervisor']['drive_availability'],
                          'not independently measured by Web')
-        self.assertIn(b'type="checkbox" id="benchmark-toggle"', html)
+        self.assertNotIn(b'benchmark', html.lower())
         self.assertNotIn(b'SOFTWARE-ONLY DEVELOPMENT', html)
-        self.assertEqual(html.count(b'id="benchmark-toggle"'), 1)
+        with self.assertRaises(urllib.error.HTTPError) as removed:
+            self.post('/api/benchmark/mode', {'enabled': True})
+        self.assertEqual(removed.exception.code, 404)
+        removed.exception.close()
         self.post('/api/simulate', {'category': 'movie'})
         for _ in range(40):
             rows = self.get('/api/history?limit=2')['items']
@@ -309,7 +139,7 @@ class WebTests(unittest.TestCase):
         err.exception.close()
 
     def test_diagnostic_mode_requires_explicit_entry_and_blocks_mode_change_during_cycle(self):
-        root = self.server.config.path('benchmark_state_root')
+        root = Path(self.tmp.name) / 'runtime'
         draft = self.post('/api/dataset/new', {})['draft_id']
         with self.assertRaises(urllib.error.HTTPError) as err:
             self.post('/api/dataset/capture', {'draft_id': draft})
@@ -325,7 +155,7 @@ class WebTests(unittest.TestCase):
         self.assertFalse(self.post('/api/diagnostic/mode', {'enabled': False})['enabled'])
 
     def test_host_startup_blocker_shows_specific_recovery_in_web_status(self):
-        root = self.server.config.path('benchmark_state_root')
+        root = Path(self.tmp.name) / 'runtime'
         durable_json(root / 'monitor-status.json', {'state': 'blocked', 'mode': 'production',
             'at': time.time(), 'error': 'startup dependency checks failed',
             'recovery': ['set UARM_DRIVE to the qualified device node',
@@ -337,7 +167,7 @@ class WebTests(unittest.TestCase):
                       status['production_blockers'])
 
     def test_waiting_for_optical_drive_shows_live_waiting_state(self):
-        root = self.server.config.path('benchmark_state_root')
+        root = Path(self.tmp.name) / 'runtime'
         durable_json(root / 'monitor-status.json', {
             'state': 'waiting_for_optical_drive', 'mode': 'production', 'at': time.time(),
             'error': 'Waiting for optical drive',
@@ -514,17 +344,6 @@ class WebTests(unittest.TestCase):
         retry.exception.close()
         self.assertEqual(len(dataset._manifest()['images']),1)
 
-    def test_dataset_capture_refuses_active_rip_benchmark_mode(self):
-        draft = self.post('/api/dataset/new', {})['draft_id']
-        BenchmarkMode(Path(self.tmp.name) / 'benchmark').enable(
-            drive='/dev/sr0', generic='/dev/sg0', camera='/dev/video0')
-        with patch('uarm.web.capture_host_frame') as capture:
-            with self.assertRaises(urllib.error.HTTPError) as error:
-                self.post('/api/dataset/capture', {'draft_id':draft})
-            self.assertEqual(error.exception.code, 409)
-            error.exception.close()
-            capture.assert_not_called()
-
     def test_real_manual_release_requires_current_preview_and_verified_bytes(self):
         with Store(Path(self.tmp.name) / 'uarm.db') as store:
             scan = Path(self.tmp.name) / 'scans' / 'fixture'
@@ -605,16 +424,10 @@ class WebTests(unittest.TestCase):
         self.assertEqual(err.exception.code, 400)
         err.exception.close()
 
-    def test_live_camera_requires_host_socket_and_benchmark_disabled(self):
+    def test_live_camera_requires_host_socket(self):
         with self.assertRaises(urllib.error.HTTPError) as err:
             urllib.request.urlopen(self.base + '/api/camera/live', timeout=5)
         self.assertEqual(err.exception.code, 503)
-        err.exception.close()
-        BenchmarkMode(Path(self.tmp.name) / 'benchmark').enable(
-            drive='/dev/sr0', generic='/dev/sg0', camera='/dev/video0')
-        with self.assertRaises(urllib.error.HTTPError) as err:
-            urllib.request.urlopen(self.base + '/api/camera/live', timeout=5)
-        self.assertEqual(err.exception.code, 409)
         err.exception.close()
 
     def test_real_audio_release_is_blocked_pending_tagging(self):
@@ -641,38 +454,6 @@ class WebTests(unittest.TestCase):
         report = process_requests(Path(self.tmp.name), Path(self.tmp.name) / 'released')
         self.assertEqual(report[0]['state'], 'blocked', report)
         self.assertTrue(path.is_file())
-
-    def test_benchmark_mode_blocks_web_manual_release_even_with_preview(self):
-        mode = BenchmarkMode(Path(self.tmp.name) / 'benchmark')
-        mode.enable(drive='/dev/sr0', generic='/dev/sg0', camera='/dev/video0')
-        with Store(Path(self.tmp.name) / 'uarm.db') as store:
-            scan = Path(self.tmp.name) / 'scans' / 'benchmark-fixture'
-            scan.mkdir(parents=True)
-            (scan / 'scan.txt').write_text('synthetic scan')
-            cycle = store.create('/dev/sr0', 'movie', {'simulated': False,
-                'scan_reference': str(scan), 'execution_mode': 'benchmark'})
-            path = Path(self.tmp.name) / 'detention' / cycle / 'source-2' / f'DETAINED_{cycle}_source2.mkv'
-            path.parent.mkdir(parents=True)
-            content = b'synthetic fixture, not a rip'
-            path.write_bytes(content)
-            store.reserve(cycle, 2, path)
-            store.source_state(cycle, 2, 'complete', {'verified': True, 'process_exit': 0,
-                'bytes': len(content), 'duration': 7200, 'streams': [{'codec_type': 'video'}],
-                'sha256': hashlib.sha256(content).hexdigest()})
-            store.state(cycle, 'review')
-        body = {'cycle': cycle, 'source_id': 2, 'category': 'movie',
-                'facts': {'title': 'Fixture', 'source_id': 2}}
-        body['preview_token'] = self.post('/api/preview', body)['preview_token']
-        with self.assertRaises(urllib.error.HTTPError) as err:
-            self.post('/api/release', body)
-        self.assertEqual(err.exception.code, 400)
-        err.exception.close()
-        self.assertTrue(path.exists())
-        mode.disable()
-        with self.assertRaises(urllib.error.HTTPError) as err:
-            self.post('/api/release', body)
-        self.assertEqual(err.exception.code, 400)
-        err.exception.close()
 
     def test_explicitly_armed_endpoint_uses_configured_device_not_http_path(self):
         self.server.shutdown()

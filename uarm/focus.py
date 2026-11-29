@@ -79,7 +79,7 @@ def apply(device, row, supported):
 
 
 def persist(path, row):
-    from .benchmark import durable_json
+    from .runtime import durable_json
     if path.is_symlink():
         raise ValueError('unsafe camera settings')
     durable_json(path, row)

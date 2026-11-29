@@ -2,27 +2,20 @@
 const $ = id => document.getElementById(id);
 let activeCycle = null, offset = 0, activeTab = 'dashboard', editing = false;
 let pendingSnapshot = null;
-let benchmarkEnabled = false, inventoryRun = null, inventoryEditing = false;
 let cameraSince = 0;
 let cameraPauseUntil = 0;
 let latestCameraStatus = null;
 let refreshInProgress = false;
 let backgroundWarning = false;
 function stopCamera(pauseMs = 0) {
-  const live = $('benchmark-live-preview'); live.removeAttribute('src');
+  const live = $('live-preview'); live.removeAttribute('src');
   cameraSince = 0;
   if (pauseMs) cameraPauseUntil = Date.now() + pauseMs;
 }
 function cameraPreview(status) {
-  const live = $('benchmark-live-preview');
+  const live = $('live-preview');
   if (document.hidden || status.physical_active || Date.now() < cameraPauseUntil) {
     stopCamera(); live.hidden = true; return;
-  }
-  if (status.benchmark_enabled) {
-    stopCamera(); live.hidden = !status.benchmark_preview_available;
-    if (!live.hidden) live.src = `/api/benchmark/preview.jpg?t=${Date.now()}`;
-    $('camera-tile-status').textContent = 'Recent benchmark tray sample (not live).';
-    return;
   }
   if (!status.camera_stream_available) {
     stopCamera(); live.hidden = true;
@@ -83,87 +76,16 @@ async function refresh() {
     if (activeTab === 'dataset') { cameraPreview(status); return; }
     if (backgroundWarning) { $('message').textContent = ''; backgroundWarning = false; }
     for (const id of ['mode', 'drive', 'camera', 'makemkv', 'audio', 'vision', 'engram']) $(id).textContent = status[id];
-    $('benchmark-mode').textContent = status.benchmark_enabled ? 'enabled' : 'disabled';
-    benchmarkEnabled = status.benchmark_enabled;
-    $('benchmark-toggle').checked = benchmarkEnabled;
-    $('benchmark-toggle').disabled = ['recognizing', 'awaiting_operator', 'auto_continuing',
-      'disc_detected_settling', 'disc_photo_captured', 'tray_closing'].includes(status.benchmark_monitor);
     $('web-hardware').textContent = 'isolated; no directly mounted drive or camera';
     $('supervisor').textContent = `${status.host_supervisor.state === 'waiting_for_optical_drive' ? 'Waiting for optical drive' : status.host_supervisor.state} (last report: ${status.host_supervisor.last_reported_at ? new Date(status.host_supervisor.last_reported_at * 1000).toLocaleString() : 'unknown'})` +
       (status.production_blockers?.length ? ` · Production blocked: ${status.production_blockers.join('; ')}` : '');
     $('release').textContent = releaseSummary(status.deployment);
-    $('physical-benchmark').textContent = status.benchmark_enabled ? status.host_supervisor.state.replaceAll('_', ' ') : 'disabled';
-    $('benchmark-count').textContent = status.benchmark_runs;
-    $('benchmark-monitor').textContent = status.benchmark_monitor;
-    $('benchmark-error').textContent = status.benchmark_error || '';
-    $('benchmark-calibration').textContent = status.benchmark_calibration || '';
-    $('benchmark-action').textContent = status.benchmark_operator_action || '';
-    $('benchmark-tray-status').textContent = JSON.stringify(status.benchmark_tray || {});
+    $('monitor').textContent = status.monitor;
+    $('monitor-error').textContent = status.monitor_error || '';
+    $('calibration').textContent = status.calibration || '';
+    $('operator-action').textContent = status.operator_action || '';
+    $('tray-status').textContent = JSON.stringify(status.tray || {});
     cameraPreview(status);
-    const checkpoint = $('benchmark-checkpoint');
-    checkpoint.hidden = !status.benchmark_run_id;
-    if (status.benchmark_run_id) {
-      const pending = await api(`/api/benchmark/pending/${status.benchmark_run_id}`);
-      checkpoint.dataset.runId = pending.run_id;
-      $('benchmark-disc-ready').textContent = `${pending.run_id} · ${pending.disc_readiness || 'disc status unverified'}`;
-      if ($('benchmark-photo').getAttribute('src') !== pending.photo_url) {
-        $('benchmark-photo').src = pending.photo_url;
-        $('benchmark-attest').checked = false;
-      }
-      $('benchmark-full-link').href = pending.full_photo_url;
-      $('benchmark-vision').textContent = JSON.stringify(pending.vision, null, 2);
-      $('benchmark-masterlist').textContent = JSON.stringify(pending.masterlist_candidates, null, 2);
-    }
-    if (status.benchmark_live_run_id && !inventoryEditing) {
-      const liveRun = status.benchmark_live_run_id;
-      const inventory = await api(`/api/benchmark/live/${liveRun}`);
-      if (!inventoryEditing && liveRun === status.benchmark_live_run_id) {
-        renderBenchmark(inventory);
-        try {
-          const pending = await api(`/api/benchmark/pending/${liveRun}`);
-          element('p', `Vision 1: ${JSON.stringify(pending.vision?.[0]?.fields || pending.vision?.[0]?.error || 'pending')}`, $('benchmark-inventory'));
-          element('p', `Vision 2: ${JSON.stringify(pending.vision?.[1]?.fields || pending.vision?.[1]?.error || 'pending')}`, $('benchmark-inventory'));
-          element('p', `Masterlist candidates: ${pending.masterlist_candidates?.length ?? 0}`, $('benchmark-inventory'));
-          element('p', `Preliminary trusted reference: ${pending.masterlist_preview?.id || pending.masterlist_preview?.status || 'none'} (photo/scan ownership still required)`, $('benchmark-inventory'));
-          const photo = element('a', 'Inspect retained disc crop', $('benchmark-inventory')); photo.href = pending.photo_url;
-          const full = element('a', ' · Inspect full frame (if available)', $('benchmark-inventory')); full.href = pending.full_photo_url;
-        } catch (_) { /* A terminal report remains inspectable in history. */ }
-      }
-    } else if (!status.benchmark_live_run_id && !inventoryEditing) {
-      $('benchmark-inventory').replaceChildren(); inventoryRun = null;
-    }
-    const benchmarks = await api('/api/benchmark/history');
-    $('benchmark-history').replaceChildren();
-    const latest = benchmarks.items.at(-1);
-    if (latest?.summary) {
-      const s = latest.summary;
-      const panel = element('div', '', $('benchmark-history')); panel.className = 'source';
-      element('h3', `Latest completed run ${s.run_id} · ${s.media_type} (${s.physical_format})`, panel);
-      element('p', `Sources detected ${s.detected_sources}, selected ${s.selected_sources}, verified ${s.extracted_sources}; deferred ${JSON.stringify(s.deferred_sources)}`, panel);
-      element('p', `Vision: ${s.vision.map(o => `${o.model}: ${JSON.stringify(o.fields || o.error)}`).join(' · ')} · trusted references: ${JSON.stringify(s.trusted_masterlists)}`, panel);
-      element('p', `Engram: ${JSON.stringify(s.engram)} · publication: ${JSON.stringify(s.policy)} · detention: ${JSON.stringify(s.detention_reason)}`, panel);
-      element('p', `Extracted bytes: ${JSON.stringify(s.file_sizes)} · extraction seconds: ${s.extraction_seconds} · verification: ${JSON.stringify(s.verification)}`, panel);
-      element('p', `Camera: ${s.camera} · close: ${s.tray_close} · open: ${s.tray_open} · problems: ${JSON.stringify(s.device_errors)}`, panel);
-      element('p', `Deleted: ${s.cleanup.removed.length} · residual: ${s.cleanup.residual.length + s.cleanup.organized_residuals.length} · blocked: ${JSON.stringify(s.cleanup.blocked)}`, panel);
-    }
-    for (const run of benchmarks.items.slice(-10).reverse()) {
-      const button = element('button', `${run.run_id.slice(0, 10)} · ${run.category || 'incomplete'} · ${(run.classification || []).join(', ') || run.state || 'pending'} · cleanup: ${run.cleanup?.blocked?.length ? 'blocked' : run.cleanup?.state || 'recorded'}`, $('benchmark-history'));
-      button.type = 'button';
-      button.addEventListener('click', async () => {
-        try {
-          const result = await api(`/api/benchmark/runs/${run.run_id}`);
-          const panel = $('detail'); panel.replaceChildren();
-          element('h2', `Benchmark ${run.run_id}`, panel);
-          if (run.summary) element('pre', JSON.stringify(run.summary, null, 2), panel);
-          for (const source of result.report.results || []) {
-            element('p', `Source ${source?.source_id ?? '?'}: ${source?.classification || 'unresolved'} · ${source?.blockers?.join('; ') || 'no policy blockers'}`, panel);
-            element('p', `Vision 1: ${JSON.stringify(source?.vision_model_1?.fields || source?.vision_model_1?.error || 'missing')} · Vision 2: ${JSON.stringify(source?.vision_model_2?.fields || source?.vision_model_2?.error || 'missing')}`, panel);
-            element('p', `Trusted masterlist: ${source?.trusted_masterlist?.id || source?.trusted_masterlist?.status || 'unresolved'} · source assignment: ${JSON.stringify(source?.masterlist_match?.sources?.[String(source?.source_id)] || 'not established')} · Engram job: ${source?.engram?.job_id ?? 'none'} · ${source?.engram?.status || 'not used'} · TMDB: ${source?.engram?.tmdb_configured === true ? 'configured' : 'unconfigured/unknown'} · source mapping: ${JSON.stringify(source?.engram?.sources || {})}`, panel);
-          }
-          element('p', `Cleanup: ${JSON.stringify(result.cleanup)}`, panel);
-        } catch (error) { notice(error.message, true); }
-      });
-    }
     $('activity').textContent = status.simulations_active ? 'Synthetic cycle running…' : 'No simulation running';
     $('physical-controls').hidden = !status.hardware_armed;
     $('physical-start').disabled = !!status.physical_active;
@@ -177,50 +99,6 @@ async function refresh() {
       notice(`Dashboard refresh temporarily unavailable: ${err.message}. Dataset saves have separate confirmation.`, true);
     }
   } finally { refreshInProgress = false; }
-}
-function renderBenchmark(data) {
-  inventoryRun = data.run_id;
-  const panel = $('benchmark-inventory'); panel.replaceChildren();
-  element('h3', `Live benchmark ${data.run_id.slice(0, 12)} · ${data.state}`, panel);
-  element('p', `${data.reason || 'Scan pending'} · Suggested names do not rename files or affect publication.`, panel);
-  for (const row of data.sources) {
-    const wrap = element('div', '', panel); wrap.className = 'source';
-    element('h4', `Source ${row.source_id} · ${row.selection} · ${row.state}`, wrap);
-    element('p', `${row.duration_seconds ?? '—'} s · extraction ${row.progress_percent ?? '—'}% · proposed detention: ${row.detained_filename}`, wrap);
-    if (row.review) element('p', `Review suggestion: ${row.review.suggested_filename} (not applied)`, wrap);
-    const button = element('button', 'Suggest metadata (review only)', wrap); button.type = 'button';
-    button.addEventListener('click', () => benchmarkReview(data, row, wrap));
-  }
-}
-function benchmarkReview(data, row, wrap) {
-  inventoryEditing = true;
-  const previous = wrap.querySelector('form'); if (previous) previous.remove();
-  const form = document.createElement('form'); wrap.appendChild(form);
-  element('p', 'Operator suggestion only. Does not modify identity evidence, filename, extraction, Engram or publication.', form);
-  const names = {tv:['series','season','episode','version'], movie:['title','version'],
-    music:['artist','album','disc','track','track_title'], audiobook:['author','narrator','performer','book','part','disc','track','track_title']}[data.category] || [];
-  for (const name of names) {
-    const label = element('label', name.replaceAll('_',' '), form);
-    const input = document.createElement('input'); input.name = name;
-    input.autocomplete = 'off'; input.value = String(row.review?.facts?.[name] ?? '');
-    label.appendChild(input);
-  }
-  const message = element('p', '', form);
-  const save = element('button', 'Save review suggestion', form); save.type = 'submit';
-  const cancel = element('button', 'Cancel', form); cancel.type = 'button';
-  cancel.addEventListener('click', () => {inventoryEditing = false; refresh();});
-  form.addEventListener('submit', async event => {
-    event.preventDefault();
-    const facts = {};
-    for (const input of form.querySelectorAll('input')) {
-      const value = input.value.trim(); if (value) facts[input.name] = ['season','episode','track','part','disc','disc_total','year'].includes(input.name) ? Number(value) : value;
-    }
-    try {
-      const result = await api('/api/benchmark/review', {method:'POST', headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({run_id:data.run_id,source_id:row.source_id,facts})});
-      inventoryEditing = false; notice(`Review-only suggestion saved: ${result.suggested_filename}`); refresh();
-    } catch (error) {message.textContent = error.message;}
-  });
 }
 async function detail(id, quiet = false) {
   try {
@@ -835,7 +713,7 @@ function renderMasterlists() {
 }
 async function masterlists() {
   try {
-    const data = await api('/api/benchmark/masterlists');
+    const data = await api('/api/masterlists');
     masterlistRows = data.items; renderMasterlists();
   } catch (error) {notice(error.message, true);}
 }
@@ -844,11 +722,11 @@ $('masterlist-search').addEventListener('input', renderMasterlists);
 for (const fmt of ['json','yaml']) $('masterlist-export-' + fmt).addEventListener('click', () => {
   const id = $('masterlist-select').value;
   if (!id || id === 'all') {notice('Select one reference for individual export.', true); return;}
-  window.location.assign(`/api/benchmark/masterlists/export?id=${encodeURIComponent(id)}&format=${fmt}`);
+  window.location.assign(`/api/masterlists/export?id=${encodeURIComponent(id)}&format=${fmt}`);
 });
 $('masterlist-discdb').addEventListener('click', async () => {
   try {
-    const result = await api('/api/benchmark/masterlists/discdb-export', {method:'POST',
+    const result = await api('/api/masterlists/discdb-export', {method:'POST',
       headers:{'Content-Type':'application/json'}, body:JSON.stringify({id:$('masterlist-select').value || 'all'})});
     const status = $('masterlist-discdb-status'); status.replaceChildren();
     element('span', `${result.compatible}/${result.records} compatible; ${JSON.stringify(result.errors)} · local handoff only, never submitted. `, status);
@@ -857,38 +735,10 @@ $('masterlist-discdb').addEventListener('click', async () => {
 });
 $('masterlist-import').addEventListener('click', async () => {
   try {
-    const result = await api('/api/benchmark/masterlists/import', {method:'POST',
+    const result = await api('/api/masterlists/import', {method:'POST',
       headers:{'Content-Type':'application/json'}, body:JSON.stringify({text:$('masterlist-json').value,format:$('masterlist-format').value})});
     notice(`Imported ${result.file}: ${result.publication_status}`); masterlists();
   } catch (error) {notice(error.message, true);}
-});
-$('benchmark-toggle').addEventListener('change', async () => {
-  const enabled = $('benchmark-toggle').checked;
-  if (!confirm(`${enabled ? 'Enable' : 'Disable'} persistent benchmark mode? This does not start or stop the host supervisor.`)) {
-    $('benchmark-toggle').checked = benchmarkEnabled; return;
-  }
-  try {
-    const result = await api('/api/benchmark/mode', {method:'POST', headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({enabled})});
-    notice(`Benchmark mode ${result.enabled ? 'enabled' : 'disabled'}. ${result.monitor}`); refresh();
-  } catch (error) {$('benchmark-toggle').checked = benchmarkEnabled; notice(error.message, true); refresh();}
-});
-for (const action of ['open','close']) $('benchmark-tray-' + action).addEventListener('click', async () => {
-  if (!confirm(`Request ${action} on the designated UARM tray? The host supervisor will recheck ownership and readiness.`)) return;
-  try {
-    const result = await api('/api/benchmark/tray', {method:'POST', headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({action})}); notice(`Tray ${action} queued (${result.requested}); not yet executed.`); refresh();
-  } catch (error) {notice(error.message, true);}
-});
-$('benchmark-continue').addEventListener('click', async () => {
-  if (!$('benchmark-attest').checked) { notice('Inspect the photographed disc before continuing.', true); return; }
-  try {
-    const run_id = $('benchmark-checkpoint').dataset.runId;
-    await api('/api/benchmark/continue', {method:'POST', headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({run_id})});
-    $('benchmark-attest').checked = false;
-    notice(`Operator approved benchmark ${run_id}. Physical scan may now begin.`);
-  } catch (error) { notice(error.message, true); }
 });
 $('simulate').addEventListener('click', async () => {
   try {await api('/api/simulate', {method:'POST',headers:{'Content-Type':'application/json'},

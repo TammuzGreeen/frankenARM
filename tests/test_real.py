@@ -61,14 +61,14 @@ class RealCoordinatorTests(unittest.TestCase):
         self.assertTrue(Path(source['path']).exists())
         self.assertIn('progress_source_2', json.loads(self.store.cycle(cycle)['evidence']))
 
-    def test_benchmark_extracts_four_ambiguous_main_titles_despite_movie_hint(self):
+    def test_automatic_cycle_extracts_four_ambiguous_main_titles_despite_movie_hint(self):
         titles = [Title(i, duration, chapters=8, streams={0: {1: 'Video'}})
                   for i, duration in enumerate((2627, 2636, 2629, 2633))]
         async def uncertain(_):
             return [{'fields': {'category': 'tv', 'series': 'Voyager'}},
                     {'error': 'invalid episodes'}]
         cycle, plan = asyncio.run(run_real(self.store, self.root, 'movie', titles,
-            FakeRealExtractor(), uncertain, drive='/dev/sr0', benchmark_selection=True))
+            FakeRealExtractor(), uncertain, drive='/dev/sr0', auto_association=True, snapshot_reference=None))
         self.assertEqual(plan.selected, (0, 1, 2, 3))
         evidence = json.loads(self.store.cycle(cycle)['evidence'])
         self.assertEqual(evidence['source_plan']['technical_selection_kind'], 'unknown')
@@ -84,7 +84,7 @@ class RealCoordinatorTests(unittest.TestCase):
             return [{'model': 'one', 'fields': {'category': 'movie', 'title': 'Borgia'}},
                     {'model': 'two', 'fields': {'category': 'movie', 'title': 'Borgia'}}]
         cycle, plan = asyncio.run(run_real(self.store, self.root, 'movie', episodes + [play_all],
-            FakeRealExtractor(), mistaken, drive='/dev/sr0', benchmark_selection=True))
+            FakeRealExtractor(), mistaken, drive='/dev/sr0', auto_association=True, snapshot_reference=None))
         self.assertEqual(plan.selected, tuple(range(6)))
         self.assertEqual(plan.skipped, (9,))
         evidence = json.loads(self.store.cycle(cycle)['evidence'])

@@ -13,7 +13,7 @@ def main():
     project = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser()
     parser.add_argument('--helper', type=Path, default=project.parent / 'recognition-helper')
-    parser.add_argument('--destination', type=Path, default=project / 'state/benchmark/masterlists')
+    parser.add_argument('--destination', type=Path, default=project / 'state/masterlists')
     args = parser.parse_args()
     target = args.destination.resolve()
     if not target.is_relative_to((project / 'state').resolve()):

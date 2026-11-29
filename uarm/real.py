@@ -16,7 +16,7 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
                     *, drive, disc_index=0, scan_reference=None,
                      snapshot_reference=None, publish_root=None, explicit_assignments=None,
                      photo_disc_confirmed=False, on_disc_reads_finished=None,
-                       benchmark_selection=False, auto_association=False, detention_root=None,
+                       auto_association=False, detention_root=None,
                         category_future=None, presentation_references=None,
                         presentation_timeout=7200, presentation_threads=2):
     """Overlap recognition and extraction, but never auto-release real output.
@@ -53,9 +53,9 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
             image.seek(-2, 2)
             if image.read(2) != b'\xff\xd9':
                 raise ValueError('invalid retained JPEG')
-    # Benchmark technical selection must not depend on an uncertain camera
+    # Automatic technical selection must not depend on an uncertain camera
     # category; identity and episode assignment are evaluated after detention.
-    plan = select(inventory, 'unknown' if benchmark_selection else category) if category in ('movie', 'tv') else None
+    plan = select(inventory, 'unknown' if auto_association else category) if category in ('movie', 'tv') else None
     cycle = store.create(drive, category, {'simulated': False,
                                            'scan_reference': scan_reference,
                                             'snapshot_reference': snapshot_reference,
@@ -82,7 +82,7 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
                    'deferred': list(plan.deferred) if plan else [],
                    'skipped': list(plan.skipped) if plan else [],
                     'reason': plan.reason if plan else 'physical CD TOC order',
-                    'technical_selection_kind': 'unknown' if benchmark_selection and plan else category,
+                    'technical_selection_kind': 'unknown' if auto_association and plan else category,
                     'source_inventory': [{'source_id': t.source_id, 'duration': t.duration}
                                          for t in inventory],
                     'title_decisions': list(plan.evidence) if plan else []}

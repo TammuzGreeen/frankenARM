@@ -100,46 +100,6 @@ class EngramTests(unittest.TestCase):
         self.assertEqual(client.cleanup_job_copy(self.cycle, 3, result)['status'], 'cleaned')
         self.assertEqual(client.cleanup_job_copy(self.cycle, 2, result)['status'], 'blocked')
 
-    def test_only_exact_run_owned_isolated_organized_copy_can_be_removed(self):
-        import os
-        run = 'a' * 32
-        cycle = self.cycle
-        stage = self.root / 'engram' / 'staging'
-        library = self.root / 'engram' / 'library' / 'tv' / 'Series'
-        library.mkdir(parents=True)
-        path = library / 'episode.mkv'
-        path.write_bytes(self.media.read_bytes())
-        old = self.root / 'engram' / 'config' / 'engram' / 'tv' / 'old.mkv'
-        old.parent.mkdir(parents=True)
-        old.write_bytes(b'unrelated historical media')
-        original = (self.root / 'benchmark' / 'runs' / run / 'detention' / cycle /
-                    'source-3' / f'DETAINED_{cycle}_source3.mkv')
-        expected = f'/staging/uarm-{run}-{cycle}-source-3'
-        copy = stage / expected.removeprefix('/staging/') / original.name
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()
-        entry = {'path': str(original), 'source_id': 3, 'bytes': path.stat().st_size,
-                 'sha256': digest}
-        result = {'run_id': run, 'status': 'complete', 'job_id': 9,
-                  'job': {'state': 'completed'}, 'staging_path': expected,
-                  'staged_copy': str(copy), 'staged_sha256': digest,
-                  'titles': [{'job_id': 9, 'state': 'completed',
-                              'file_size_bytes': entry['bytes'],
-                              'organized_from': expected + '/' + copy.name,
-                              'organized_to': '/media/tv/Series/episode.mkv'}]}
-        config = {'library_movies_path': '/media/movies', 'library_tv_path': '/media/tv'}
-        client = EngramClient('http://127.0.0.1:18737', stage,
-                              request=lambda method, route, body=None: config)
-        self.assertEqual(client.cleanup_organized(cycle, 3, {**result, 'run_id': None}, entry)['status'], 'blocked')
-        self.assertTrue(path.exists())
-        path.write_bytes(b'changed')
-        self.assertEqual(client.cleanup_organized(cycle, 3, result, entry)['status'], 'blocked')
-        path.write_bytes(self.media.read_bytes())
-        self.assertEqual(client.cleanup_organized(cycle, 3, result, {**entry, 'path': str(old)})['status'], 'blocked')
-        self.assertTrue(path.exists())
-        self.assertEqual(client.cleanup_organized(cycle, 3, result, entry)['status'], 'cleaned')
-        self.assertFalse(path.exists())
-        self.assertEqual(old.read_bytes(), b'unrelated historical media')
-
     def test_unverified_or_missing_source_never_imports(self):
         self.store.source_state(self.cycle, 3, 'failed', {'verified': False})
         def unavailable(*args):

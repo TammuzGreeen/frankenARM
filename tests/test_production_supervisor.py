@@ -7,7 +7,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from uarm.benchmark import BenchmarkMode
 from uarm.benchmark_runner import run_forever, wait_for_readiness
 from uarm.config import load
 
@@ -20,14 +19,13 @@ class SupervisorIntegrationTests(unittest.TestCase):
     def test_missing_drive_keeps_supervisor_alive_and_exposes_recovery(self):
         with tempfile.TemporaryDirectory(dir=STATE) as temporary:
             root = Path(temporary)
-            mode = BenchmarkMode(root / 'benchmark')
             config = load(root / '.synthetic-env', environ={
                 'UARM_STATE': str(root), 'UARM_DRIVE_SERIAL': 'KLUK3TA3337',
                 'UARM_DRIVE': '/dev/sr0', 'UARM_GENERIC': '/dev/sg0'})
             checks = [{'check': 'drive device', 'ok': False,
                        'correction': 'restore designated /dev/sr0'}]
             async def interrupted(_interval):
-                state = json.loads((mode.root / 'monitor-status.json').read_text())
+                state = json.loads((root / 'runtime' / 'monitor-status.json').read_text())
                 self.assertEqual(state['state'], 'waiting_for_optical_drive')
                 self.assertEqual(state['error'], 'Waiting for optical drive')
                 self.assertEqual(state['recognition_profile'], 'custom')
@@ -38,30 +36,29 @@ class SupervisorIntegrationTests(unittest.TestCase):
                   patch('uarm.benchmark_runner.resolve_drive', return_value=None),
                   patch('uarm.benchmark_runner.asyncio.sleep', interrupted)):
                 with self.assertRaises(asyncio.CancelledError):
-                    asyncio.run(wait_for_readiness(mode, config))
+                    asyncio.run(wait_for_readiness(config))
             with patch('uarm.benchmark_runner.preflight',
                        return_value=[{'check': 'drive device', 'ok': True,
                                       'correction': ''}]), patch(
                        'uarm.benchmark_runner.resolve_drive', return_value=('/dev/sr3', '/dev/sg6')):
-                selected = asyncio.run(wait_for_readiness(mode, config))
+                selected = asyncio.run(wait_for_readiness(config))
                 self.assertEqual((selected.drive, selected.generic), ('/dev/sr3', '/dev/sg6'))
 
     def test_reconnect_resolves_new_paths_in_same_waiting_task(self):
         with tempfile.TemporaryDirectory(dir=STATE) as temporary:
             root = Path(temporary)
-            mode = BenchmarkMode(root / 'benchmark')
             config = load(root / '.synthetic-env', environ={
                 'UARM_STATE': str(root), 'UARM_DRIVE_SERIAL': 'KLUK3TA3337',
                 'UARM_DRIVE': '/dev/sr0', 'UARM_GENERIC': '/dev/sg0'})
             async def reconnect(_interval):
-                status = json.loads((mode.root / 'monitor-status.json').read_text())
+                status = json.loads((root / 'runtime' / 'monitor-status.json').read_text())
                 self.assertEqual(status['state'], 'waiting_for_optical_drive')
             with (patch('uarm.benchmark_runner.resolve_drive',
                         side_effect=[None, ('/dev/sr2', '/dev/sg5')]) as identity,
                   patch('uarm.benchmark_runner.preflight',
                         return_value=[{'check': 'ownership', 'ok': True}]) as preflight,
                   patch('uarm.benchmark_runner.asyncio.sleep', reconnect)):
-                selected = asyncio.run(wait_for_readiness(mode, config))
+                selected = asyncio.run(wait_for_readiness(config))
             self.assertEqual((selected.drive, selected.generic), ('/dev/sr2', '/dev/sg5'))
             self.assertEqual(identity.call_count, 2)
             self.assertEqual(preflight.call_args.args[0].drive, '/dev/sr2')
@@ -69,9 +66,6 @@ class SupervisorIntegrationTests(unittest.TestCase):
     def test_fresh_calibration_capture_close_and_one_production_cycle(self):
         with tempfile.TemporaryDirectory(dir=STATE) as temporary:
             root = Path(temporary)
-            mode = BenchmarkMode(root / 'benchmark')
-            mode.root.mkdir()
-            (mode.root / 'insertions').mkdir()
             (root / 'snapshots').mkdir()
             (root / 'detained').mkdir()
             (root / 'released').mkdir()
@@ -122,31 +116,26 @@ class SupervisorIntegrationTests(unittest.TestCase):
 
             async def rip(store, _root, **kwargs):
                 events.append('rip')
-                self.assertEqual(kwargs['mode'], 'production')
                 self.assertEqual(kwargs['snapshot'], photo.name)
                 self.assertTrue(kwargs['auto_association'])
                 cycle = store.create('/dev/sr0', 'movie', {'simulated': False})
                 store.state(cycle, 'review')
                 return cycle, None
 
-            async def benchmark(*_args, **_kwargs):
-                self.fail('production must not enter benchmark extraction')
-
             with (patch('uarm.benchmark_runner.LinuxTrayReader', Reader),
-                  patch('uarm.benchmark_runner.BenchmarkMonitor', Monitor),
+                  patch('uarm.benchmark_runner.TrayMonitor', Monitor),
                   patch('uarm.benchmark_runner.qualify_drive', lambda *_: None),
                   patch('uarm.benchmark_runner.load_masterlists', lambda *_: {}),
                   patch('uarm.benchmark_runner.two_local', vision),
-                  patch('uarm.benchmark_runner.rip_once', rip),
-                  patch('uarm.benchmark_runner.run_benchmark', benchmark)):
+                  patch('uarm.benchmark_runner.rip_once', rip)):
                 with self.assertRaises(asyncio.CancelledError):
-                    asyncio.run(run_forever(mode, makemkv='unused', makemkv_settings='unused',
+                    asyncio.run(run_forever(makemkv='unused', makemkv_settings='unused',
                         ollama='http://127.0.0.1:11434', models=('one', 'two'),
                         engram=None, poll_seconds=0, config=config))
             self.assertEqual(events.count('close'), 1)
             self.assertEqual(events.count('rip'), 1)
-            self.assertFalse((mode.root / 'cycle-active.json').exists())
-            status = json.loads((mode.root / 'monitor-status.json').read_text())
+            self.assertFalse((root / 'runtime' / 'cycle-active.json').exists())
+            status = json.loads((root / 'runtime' / 'monitor-status.json').read_text())
             self.assertEqual(status['mode'], 'production')
             self.assertEqual(status['state'], 'completed_or_blocked')
             self.assertFalse(status['engram_enabled'])

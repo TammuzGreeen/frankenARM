@@ -8,6 +8,6 @@ from uarm.masterlist_discovery import discover
 
 if __name__ == '__main__':
     project = Path(__file__).resolve().parents[2] / 'ARM-ripper-vision'
-    state = Path(__file__).resolve().parents[1] / 'state' / 'benchmark'
-    result = discover(project, state / 'masterlists', report_path=state / 'masterlist-discovery.json')
+    state = Path(__file__).resolve().parents[1] / 'state'
+    result = discover(project, state / 'masterlists', report_path=state / 'runtime' / 'masterlist-discovery.json')
     print(json.dumps({k: v for k, v in result.items() if k != 'sources'}, indent=2))

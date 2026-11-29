@@ -33,18 +33,13 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.web_port, 18740)
         self.assertEqual(config.mode, 'production')
         self.assertFalse(config.hardware_enabled)
-        self.assertTrue(config.benchmark_supervised)
         self.assertTrue(config.tray_auto)
         self.assertFalse(load(self.env, environ={'UARM_TRAY_AUTO': '0'}).tray_auto)
-        self.assertFalse(load(self.env, environ={'UARM_STATE': self.temp.name,
-            'UARM_BENCHMARK_SUPERVISED': '0'}).benchmark_supervised)
-        self.assertEqual(config.path('benchmark_state_root'), Path(self.temp.name) / 'benchmark')
         with patch('uarm.config.shutil.disk_usage', return_value=SimpleNamespace(free=100 * 1024**3)):
             self.assertTrue(preflight(config)[0]['ok'])
 
     def test_invalid_values_and_missing_hardware_fail_without_leaking_values(self):
-        self.env.write_text('UARM_MODE=benchmark\nUARM_BENCHMARK_ENABLED=1\n'
-                            'UARM_HARDWARE_ENABLED=1\nUARM_WEB_PORT=1234\n')
+        self.env.write_text('UARM_MODE=simulation\nUARM_HARDWARE_ENABLED=1\nUARM_WEB_PORT=1234\n')
         with self.assertRaisesRegex(ConfigurationError, 'hardware prerequisites missing'):
             load(self.env, environ={})
         self.env.write_text('UARM_WEB_PORT=secret-token-value\n')
@@ -55,11 +50,10 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(ConfigurationError, 'camera capture dimensions'):
             load(self.env, environ={})
 
-    def test_benchmark_policy_cannot_be_disabled_and_engram_audio_rejected(self):
-        for entry in ('UARM_BENCHMARK_FORCE_DETENTION=0',
-                      'UARM_BENCHMARK_INVOKE_ENGRAM=0', 'UARM_ENGRAM_AUDIO=1'):
-            self.env.write_text('UARM_MODE=benchmark\n' + entry + '\n')
-            with self.assertRaises(ConfigurationError):
+    def test_removed_benchmark_mode_and_engram_audio_rejected(self):
+        for entry in ('UARM_MODE=benchmark', 'UARM_BENCHMARK_ENABLED=1', 'UARM_ENGRAM_AUDIO=1'):
+            self.env.write_text(entry + '\n')
+            with self.subTest(entry=entry), self.assertRaises(ConfigurationError):
                 load(self.env, environ={})
 
     def test_reject_unknown_duplicate_and_symlinked_configuration(self):
@@ -75,7 +69,7 @@ class ConfigTests(unittest.TestCase):
 
     def test_initializer_never_overwrites_private_settings(self):
         root = Path(self.temp.name)
-        settings = root / 'benchmark' / 'private' / 'makemkv-settings.conf'
+        settings = root / 'private' / 'makemkv-settings.conf'
         config = load(self.env, environ={'UARM_STATE': str(root),
             'UARM_MAKEMKV_SETTINGS': str(settings)})
         self.assertEqual(init_makemkv_settings(config), settings)

@@ -3,7 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from .benchmark import durable_json
+from .runtime import durable_json
 from .masterlists import expand, load
 
 

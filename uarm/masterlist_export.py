@@ -57,21 +57,12 @@ def individual(folder, reference_id, fmt='json'):
     return raw
 
 
-def bundle(folder, benchmark_root=None):
-    """ZIP of original helper-compatible documents and separate review records."""
+def bundle(folder):
+    """ZIP of the original helper-compatible documents."""
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, 'w', zipfile.ZIP_DEFLATED) as archive:
         for row in source_documents(folder):
             archive.writestr('masterlists/' + row['file'], row['raw'])
-        if benchmark_root is not None:
-            root = Path(benchmark_root) / 'runs'
-            if root.is_dir() and not root.is_symlink():
-                for run in sorted(root.iterdir()):
-                    if not re.fullmatch('[0-9a-f]{32}', run.name) or run.is_symlink():
-                        continue
-                    review = run / 'metadata-review.json'
-                    if review.is_file() and not review.is_symlink() and review.stat().st_size <= 1024 * 1024:
-                        archive.writestr('reviews/' + run.name + '.json', review.read_bytes())
     return buffer.getvalue()
 
 

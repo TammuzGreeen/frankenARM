@@ -16,7 +16,6 @@ services:
     user: "${UARM_CONTAINER_UID:-1000}:${UARM_CONTAINER_GID:-1000}"
     environment:
       UARM_STATE: /state
-      UARM_BENCHMARK_STATE_ROOT: /state/benchmark
       UARM_HARDWARE_ENABLED: "0"
     volumes:
       - ${UARM_STATE:-./state}:/state

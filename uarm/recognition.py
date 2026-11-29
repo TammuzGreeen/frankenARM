@@ -69,7 +69,7 @@ def engine_one(config, images):
                             'latency_seconds': result['latency_seconds']})
             # Keep completed OCR even if a later image or VLM request fails.
             # Missing coordinates are explicit, never fabricated from text.
-            from .benchmark import durable_json
+            from .runtime import durable_json
             digest = hashlib.sha256(json.dumps(records, sort_keys=True).encode()).hexdigest()
             durable_json(config.path('state') / 'recognition-ocr' / (digest + '.json'), records)
         result = observe(config.ollama_url, config.vision_model_1, images,
@@ -80,7 +80,8 @@ def engine_one(config, images):
     if kind == 'multimodal':
         return observe(config.ollama_url, config.vision_model_1, images,
                        timeout=config.model_timeout, prompt_file=config.path('prompt_file'),
-                       max_image_bytes=config.image_max_bytes)
+                       max_image_bytes=config.image_max_bytes, options=model_options(config),
+                       keep_alive=config.model_keep_alive)
     records = ocr(images, executable=config.ocr_executable, timeout=config.ocr_timeout)
     if kind == 'ocr':
         return {'model': 'ocr:' + config.ocr_executable, 'engine': 'engine_1',
@@ -107,9 +108,14 @@ def engine_one(config, images):
     raise ValueError('invalid Engine 1 pipeline')
 
 
+def uses_configured_engines(config):
+    """A named profile, or an OCR pipeline, applies its own runtime options."""
+    return config.engine_1_pipeline != 'multimodal' or config.recognition_profile != 'custom'
+
+
 def model_options(config):
     return {'num_thread': config.model_threads, 'num_gpu': config.model_gpu_layers,
-            'num_ctx': config.model_context}
+            'num_ctx': config.model_context, 'num_predict': config.model_predict}
 
 
 def compact_ocr(records):
@@ -126,6 +132,7 @@ def compact_ocr(records):
 
 async def two_engines(config, images):
     """Each task gets photos only; neither sees the other's output."""
+    images = images[:config.model_images]
     async def attempt(name, model, fn):
         started = time.monotonic()
         for i in range(config.engine_retries + 1):

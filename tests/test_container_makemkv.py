@@ -21,9 +21,11 @@ class ContainerMakeMKVTests(unittest.TestCase):
     def test_only_run_owned_paths_and_devices_are_mapped(self):
         with tempfile.TemporaryDirectory(dir=STATE) as temp:
             base = Path(temp)
-            root = base / 'benchmark'
-            work = root / 'runs' / ('a' * 32) / 'scans'
+            root = base / 'state'
+            work = root / 'scans' / ('a' * 32)
             work.mkdir(parents=True)
+            detention = base / 'detained'
+            detention.mkdir()
             bin_dir = base / 'private-tools' / 'bin'
             bin_dir.mkdir(parents=True)
             binary = bin_dir / 'makemkvcon'
@@ -31,7 +33,8 @@ class ContainerMakeMKVTests(unittest.TestCase):
             drive = base / 'fake-drive'
             drive.touch()
             maker = MakeMKV(str(binary), enabled=True, home=root / 'private' / 'home',
-                container={'benchmark_root': str(root), 'install': str(bin_dir.parent),
+                container={'production_root': str(root), 'detention_root': str(detention),
+                           'install': str(bin_dir.parent),
                            'drive': str(drive), 'generic': str(base / 'fake-generic'),
                            'image': 'fixture-bookworm', 'run_id': 'a' * 32})
             command, _ = maker.command([str(binary), '--robot', 'info', 'disc:0', str(work)],
@@ -40,7 +43,7 @@ class ContainerMakeMKVTests(unittest.TestCase):
             self.assertEqual(command[command.index('--network') + 1], 'none')
             self.assertIn(str(drive), command)
             self.assertIn(str(base / 'fake-generic'), command)
-            self.assertEqual(command[-1], '/benchmark/runs/' + 'a' * 32 + '/scans')
+            self.assertEqual(command[-1], '/production/scans/' + 'a' * 32)
             self.assertNotIn('/dev/sr0', command)
             with self.assertRaises(ExtractionError):
                 maker.command([str(binary), '--robot', str(base / 'outside')],
@@ -77,7 +80,7 @@ class ContainerMakeMKVTests(unittest.TestCase):
             binary.touch()
             drive = base / 'fake-drive'
             drive.touch()
-            home = state / 'benchmark' / 'private' / 'makemkv-home'
+            home = state / 'private' / 'makemkv-home'
             home.mkdir(parents=True)
             maker = MakeMKV(str(binary), enabled=True, container={
                 'production_root': str(state), 'detention_root': str(detention),

@@ -5,7 +5,6 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from uarm.benchmark import cleanup, manifest
 from uarm.store import Store
 from uarm.subtitles import analyze_subtitles
 
@@ -36,11 +35,8 @@ class SubtitleTests(unittest.TestCase):
                 self.assertEqual(records[0]['status'], 'extracted')
                 self.assertEqual(records[1]['kind'], 'image; OCR unavailable')
                 self.assertNotIn('path', records[1])
-                store.record(cycle, 'subtitle_evidence', records)
-                items = manifest(store, cycle, root)
-                subtitle = next(i for i in items if i.get('kind') == 'subtitle')
-                self.assertTrue(Path(subtitle['path']).is_file())
-                terminal = [{'engram': {'status': 'complete', 'job': {'state': 'completed'}}}]
-                result = cleanup(root, cycle, items, evidence_saved=True, reports=terminal)
-                self.assertIn(subtitle['path'], result['removed'])
-                self.assertFalse(Path(subtitle['path']).exists())
+                self.assertTrue(Path(records[0]['path']).is_file())
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,7 +1,6 @@
-"""Single-drive host supervisor for production and explicitly selected benchmark."""
+"""Single-drive host supervisor. The module name is historical."""
 import argparse
 import asyncio
-import contextlib
 import hashlib
 import json
 import os
@@ -11,16 +10,17 @@ import time
 import uuid
 from pathlib import Path
 
-from .benchmark import BenchmarkMode, InsertionGate, durable_json, history, load_masterlists, reconcile_runs, run_benchmark
 from .config import Config, load, preflight
 from .drive_identity import DriveIdentityError, resolve as resolve_drive
 from .engram import EngramClient
 from .extract import AudioCD
 from .camera import Baseline, difference, frame_quality
-from .hardware import DriveLease, checked_snapshot, qualify_drive, eject_scsi, rip_once
+from .hardware import checked_snapshot, qualify_drive, rip_once
+from .masterlists import load as load_masterlists
+from .runtime import InsertionGate, durable_json, runtime_dir
 from .tray import LinuxTrayReader
 from .version import software
-from .supervision import await_continue, continue_run, inspect, process_start
+from .recognition import two_engines, uses_configured_engines
 from .vision import two_local
 
 
@@ -58,7 +58,7 @@ async def retain_pair(state, samples):
     return checked_snapshot(state, name + '.jpg')
 
 
-class BenchmarkMonitor:
+class TrayMonitor:
     def __init__(self, reader, capture, process, *, samples=3, interval=2, sample=None, settle=0,
                    threshold=14, calibration_timeout=60, stable_samples=1,
                    require_empty_confirmation=False, capture_pair=None,
@@ -244,34 +244,28 @@ def deployment_status(config):
             'engram_enabled': bool(getattr(config, 'engram_enabled', False))}
 
 
-async def run_forever(mode, *, makemkv, makemkv_settings, ollama, models, engram,
+async def run_forever(*, makemkv, makemkv_settings, ollama, models, engram,
                        samples=3, poll_seconds=2, masterlist_dir=None, config=None):
     if (not ollama or len(models) != 2 or not all(models) or
              models[0] == models[1]):
         raise ValueError('hardware supervisor requires two distinct local models')
     drive, generic, camera = config.drive, config.generic, config.camera
-    state = mode.root
     production = config.path('state')
+    state = runtime_dir(production)
     status = state / 'monitor-status.json'
-    tray_request = state / 'tray-request.json'
-    preview = state / 'preview.jpg'
-    outstanding = reconcile_runs(state)
     def report_status(data):
         durable_json(status, {**data, **deployment_status(config), 'at': time.time(),
-            'mode': 'benchmark' if mode.enabled() else 'production',
+            'mode': 'production',
             'drive': drive, 'generic': generic, 'camera': camera,
             'engram_configured': engram is not None,
             'publication_root': str(config.path('library_dir')),
             'detention_root': str(config.path('detention_dir'))})
-    if outstanding:
-        durable_json(status, {'state': 'reconciliation_required', 'outstanding_run_ids': outstanding,
-                              **deployment_status(config)})
     async def take_photo():
         # The automatic monitor must not open a second camera process.
         raise ValueError('shared camera samples are required for automatic capture')
 
     def receive_sample():
-        path = mode.root.parent / 'camera-preview.sock'
+        path = production / 'camera-preview.sock'
         if path.is_symlink() or not path.is_socket():
             raise ValueError('shared host camera unavailable')
         def exact(conn, count):
@@ -309,37 +303,23 @@ async def run_forever(mode, *, makemkv, makemkv_settings, ollama, models, engram
                                        'roi': info['roi'], 'rotation': info['rotation']}
 
     async def sample_camera():
-        gray, frame, original, quality = await asyncio.to_thread(receive_sample)
-        if preview.is_symlink():
-            raise ValueError('unsafe benchmark preview path')
-        temporary = state / ('.preview-' + uuid.uuid4().hex + '.jpg')
-        try:
-            with temporary.open('xb') as output:
-                output.write(frame)
-                output.flush()
-                os.fsync(output.fileno())
-            os.replace(temporary, preview)
-        finally:
-            temporary.unlink(missing_ok=True)
-        return gray, frame, original, quality
+        return await asyncio.to_thread(receive_sample)
 
     async def process(photo):
         begun = time.time()
         insertion_id = uuid.uuid4().hex
-        cycle_mode = 'benchmark' if mode.enabled() else 'production'
         active = state / 'cycle-active.json'
         pending_path = state / 'insertions' / (insertion_id + '.json')
         pending = {'run_id': insertion_id, 'at': begun, 'photo': photo.name,
-                    'supervisor_pid': os.getpid(), 'state': 'scan_and_recognition', 'mode': cycle_mode}
+                    'supervisor_pid': os.getpid(), 'state': 'scan_and_recognition'}
         durable_json(pending_path, pending)
         report_status({'state': 'scanning_and_recognizing', 'run_id': insertion_id,
                        'photo': photo.name})
         second = photo.with_name(photo.stem + '-second.jpg')
         if not second.is_file() or second.is_symlink():
             raise ValueError('second stable model input unavailable')
-        references = load_masterlists(masterlist_dir or state / 'masterlists')
-        if config and config.engine_1_pipeline != 'multimodal':
-            from .recognition import two_engines
+        references = load_masterlists(masterlist_dir or production / 'masterlists')
+        if config and uses_configured_engines(config):
             vision_task = asyncio.create_task(two_engines(config, [photo, second]))
         else:
             vision_task = asyncio.create_task(two_local(ollama, models, [photo, second],
@@ -382,7 +362,7 @@ async def run_forever(mode, *, makemkv, makemkv_settings, ollama, models, engram
                 'reason': 'optical media type unresolved after nondestructive retries',
                 'photo': photo.name, 'observations': observations})
             raise ValueError('optical media type unavailable; refusing scan')
-        durable_json(active, {'run_id': insertion_id, 'mode': cycle_mode, 'at': begun})
+        durable_json(active, {'run_id': insertion_id, 'at': begun})
 
         async def identified_category():
             observations = await vision_task
@@ -406,195 +386,138 @@ async def run_forever(mode, *, makemkv, makemkv_settings, ollama, models, engram
                 'masterlist_candidates': references})
             return observations
         try:
-            if cycle_mode == 'benchmark':
-                report, cleaned = await run_benchmark(state, camera=camera, snapshot=photo,
-                    run_id=insertion_id, rip=rip_once, engram=engram, drive=drive, generic=generic,
+            from .store import Store
+            with Store(production / 'uarm.db') as store:
+                cycle, _ = await rip_once(store, production,
+                    snapshot=photo.name, engram=engram, drive=drive, generic=generic,
                     category=category, category_future=identified_category,
                     makemkv=makemkv, makemkv_settings=makemkv_settings,
                     ollama=ollama, models=models, recognize=recorded,
                     auto_association=True, masterlist=references, config=config)
-            else:
-                from .store import Store
-                with Store(production / 'uarm.db') as store:
-                    cycle, _ = await rip_once(store, production, mode='production',
-                        snapshot=photo.name, engram=engram, drive=drive, generic=generic,
-                        category=category, category_future=identified_category,
-                        makemkv=makemkv, makemkv_settings=makemkv_settings,
-                        ollama=ollama, models=models, recognize=recorded,
-                        auto_association=True, masterlist=references, config=config)
-                    row = store.cycle(cycle)
-                    evidence = json.loads(row['evidence'])
-                    result = {'run_id': insertion_id, 'cycle': cycle, 'category': row['category'],
-                              'sources': store.sources(cycle), 'evidence': evidence}
-                    durable_json(production / 'production-runs' / (insertion_id + '.json'), result)
-                return {'run_id': insertion_id, 'cycle': cycle, 'mode': cycle_mode,
-                        'classification': [evidence.get(f'policy_source_{s["source_id"]}', {}).get('classification')
-                                           for s in result['sources']],
-                        'error': evidence.get('tray_open_error', ''),
-                        'operator_action': 'remove ejected disc; close tray empty and reopen for the next disc'}
+                row = store.cycle(cycle)
+                evidence = json.loads(row['evidence'])
+                result = {'run_id': insertion_id, 'cycle': cycle, 'category': row['category'],
+                          'sources': store.sources(cycle), 'evidence': evidence}
+                durable_json(production / 'production-runs' / (insertion_id + '.json'), result)
+            return {'run_id': insertion_id, 'cycle': cycle,
+                    'classification': [evidence.get(f'policy_source_{s["source_id"]}', {}).get('classification')
+                                       for s in result['sources']],
+                    'error': evidence.get('tray_open_error', ''),
+                    'operator_action': 'remove ejected disc; close tray empty and reopen for the next disc'}
         finally:
             if not vision_task.done():
                 vision_task.cancel()
                 await asyncio.gather(vision_task, return_exceptions=True)
             active.unlink(missing_ok=True)
-        from .benchmark_summary import summarize
-        summary = summarize(report, cleaned)
-        print(json.dumps({'benchmark_completed': summary}), flush=True)
-        return {'run_id': report['run_id'], 'classification':
-                [r['classification'] for r in report['results']], 'cleanup': cleaned,
-                'summary': summary,
-                'error': report['evidence'].get('tray_open_error', ''),
-                'operator_action': ('tray did not confirm open; inspect mount/owner status and use guarded manual recovery'
-                                    if report['evidence'].get('tray_open_error') else
-                                    'remove ejected disc; wait for verified empty-tray calibration')}
 
     def new_monitor():
-        return BenchmarkMonitor(LinuxTrayReader(drive), take_photo, process,
+        return TrayMonitor(LinuxTrayReader(drive), take_photo, process,
             samples=samples, interval=poll_seconds, sample=sample_camera,
             settle=config.camera_settle_seconds, threshold=config.recognition_threshold,
             calibration_timeout=config.camera_calibration_timeout,
             stable_samples=config.camera_stable_samples,
-            capture_pair=lambda frames: retain_pair(
-                state if mode.enabled() else production, frames),
+            capture_pair=lambda frames: retain_pair(production, frames),
             require_fresh_opening=True, calibration_samples=10)
     monitor = new_monitor()
     diagnostic_was_active = False
-    previous_benchmark = mode.enabled()
-    with contextlib.nullcontext():  # rip_once owns the common drive lease during optical access.
-        durable_json(state / 'preview-session.json', {'started_at': time.time()})
-        report_status({'state': 'monitoring',
-            'calibration': 'requires empty open tray; not yet verified',
-            'operator_action': 'open tray while empty, allow stable calibration, then insert one disc'})
-        while True:
-            event = None
-            try:
-                from .manual import process_requests
-                await asyncio.to_thread(process_requests, production, config.path('library_dir'))
-                if config.drive_serial:
-                    resolved = resolve_drive(config.drive_serial)
-                    if resolved != (drive, generic):
-                        report_status({'state': 'waiting_for_optical_drive',
-                            'error': 'Waiting for optical drive',
-                            'operator_action': 'reconnect the approved drive; a fresh empty opening is required'})
-                        return  # Outer service loop requalifies paths and starts a fresh monitor.
-                diagnostic_file = state / 'diagnostic-mode.json'
-                if diagnostic_file.is_symlink():
-                    raise ValueError('unsafe diagnostic mode marker')
-                diagnostic = diagnostic_file.is_file() and json.loads(
-                    diagnostic_file.read_text()).get('enabled') is True
-                if diagnostic:
-                    if not diagnostic_was_active:
-                        monitor = new_monitor()
-                    diagnostic_was_active = True
-                    report_status({'state': 'diagnostic_photography',
-                        'operator_action': 'automatic ripping suspended; leave photography to resume monitoring'})
-                    await asyncio.sleep(poll_seconds)
-                    continue
-                if diagnostic_was_active:
-                    monitor = new_monitor()  # A fresh empty close/open is mandatory after photography.
-                    diagnostic_was_active = False
-                    report_status({'state': 'monitoring',
-                        'operator_action': 'close tray empty, then open it empty for a fresh disc cycle'})
-                selected_benchmark = mode.enabled()
-                if selected_benchmark != previous_benchmark:
+    # rip_once owns the common drive lease during optical access.
+    report_status({'state': 'monitoring',
+        'calibration': 'requires empty open tray; not yet verified',
+        'operator_action': 'open tray while empty, allow stable calibration, then insert one disc'})
+    while True:
+        event = None
+        try:
+            from .manual import process_requests
+            await asyncio.to_thread(process_requests, production, config.path('library_dir'))
+            if config.drive_serial:
+                resolved = resolve_drive(config.drive_serial)
+                if resolved != (drive, generic):
+                    report_status({'state': 'waiting_for_optical_drive',
+                        'error': 'Waiting for optical drive',
+                        'operator_action': 'reconnect the approved drive; a fresh empty opening is required'})
+                    return  # Outer service loop requalifies paths and starts a fresh monitor.
+            diagnostic_file = state / 'diagnostic-mode.json'
+            if diagnostic_file.is_symlink():
+                raise ValueError('unsafe diagnostic mode marker')
+            diagnostic = diagnostic_file.is_file() and json.loads(
+                diagnostic_file.read_text()).get('enabled') is True
+            if diagnostic:
+                if not diagnostic_was_active:
                     monitor = new_monitor()
-                    previous_benchmark = selected_benchmark
-                    report_status({'state': 'monitoring',
-                        'operator_action': 'mode changed; close tray empty and reopen for a fresh cycle'})
-                qualify_drive(drive, generic)
-                # EngramClient.analyze checks privacy before every import. A
-                # disabled/unavailable service must not block optical access;
-                # any failed import remains detained with no media cleanup.
-                if tray_request.is_symlink():
-                    raise ValueError('unsafe manual tray request')
-                if tray_request.is_file():
-                    request = json.loads(tray_request.read_text())
-                    if request.get('state') == 'requested':
-                        action = request.get('action')
-                        if action not in ('open', 'close'):
-                            raise ValueError('invalid manual tray request')
-                        # Acknowledging before command prevents replay on restart.
-                        durable_json(tray_request, {**request, 'state': 'attempting'})
-                        try:
-                            if action == 'close':
-                                if monitor.gate.photo is None:
-                                    raise ValueError('cannot close without this cycle’s retained photo')
-                                checked_snapshot(state if mode.enabled() else production,
-                                                 monitor.gate.photo.name)
-                                result = LinuxTrayReader(drive).command(action)
-                            else:
-                                result = eject_scsi(drive, generic)
-                            durable_json(tray_request, {**request, **result, 'state': 'completed',
-                                                        'finished_at': time.time(), 'drive': drive})
-                        except (OSError, ValueError) as exc:
-                            durable_json(tray_request, {**request, 'state': 'failed',
-                                'error': type(exc).__name__ + ': ' + str(exc)[:160],
-                                'finished_at': time.time()})
-                        continue
-                event = await monitor.step()
-                if isinstance(event, dict):
-                    report_status({'state': 'completed_or_blocked', **event})
-                elif event == 'open':
-                    report_status({'state': 'calibrating_empty_tray',
-                        'calibration': 'fresh empty opening observed; measuring stable usable frames'})
-                elif event == 'post_rip_open':
-                    report_status({'state': 'awaiting_empty_tray_reset',
-                        'operator_action': 'remove ejected disc, close tray empty, then reopen empty for calibration'})
-                elif event == 'ready_empty_tray':
-                    report_status({'state': 'ready_for_disc',
-                        'calibration': 'ten stable empty-tray frames; insert disc and wait for stable capture before closing'})
-                elif event == 'empty_calibration_failed':
-                    report_status({'state': 'blocked',
-                        'error': 'empty tray did not calibrate within timeout; close, wait, reopen empty'})
-                elif event == 'disc_detected_settling':
-                    report_status({'state': 'disc_detected_settling',
-                        'calibration': 'disc detected; leave tray open while image stabilizes'})
-                elif event == 'disc_photo_captured':
-                    report_status({'state': 'disc_photo_captured',
-                        'operator_action': 'photograph retained; automatic close pending' if config.tray_auto
-                                           else 'photograph retained; close tray to run both vision models'})
-                    if config.tray_auto:
-                        if (diagnostic_file.is_file() and
-                                json.loads(diagnostic_file.read_text()).get('enabled') is True):
-                            monitor = new_monitor()
-                            continue  # Never close a tray after entering diagnostic mode.
-                        # The shared camera stays open. Bind the exact retained
-                        # JPEG before the existing guarded drive transition.
-                        checked_snapshot(state if mode.enabled() else production,
-                                         monitor.gate.photo.name)
-                        if config.drive_serial and resolve_drive(config.drive_serial) != (drive, generic):
-                            raise ValueError('approved optical drive changed before tray closure')
-                        qualify_drive(drive, generic)
-                        action = LinuxTrayReader(drive).command('close')
-                        durable_json(state / 'tray-last-action.json', {**action, 'at': time.time(),
-                            'photo': monitor.gate.photo.name, 'drive': drive})
-                        report_status({'state': 'tray_closing',
-                            'photo': monitor.gate.photo.name, 'tray_action': 'close',
-                            'operator_action': 'waiting for ready disc before recognition'})
-                elif event == 'closed_without_photo':
-                    report_status({'state': 'blocked',
-                                          'error': 'tray closed without a qualified photo'})
-                elif event == 'disc_ready_timeout':
-                    report_status({'state': 'blocked',
-                        'error': 'tray closed but disc never became ready; inspect drive before a fresh empty opening'})
-            except DriveIdentityError as exc:
-                report_status({'state': 'waiting_for_optical_drive',
-                               'error': 'Waiting for optical drive',
-                               'recovery': [str(exc)]})
-                return
-            except Exception as exc:
+                diagnostic_was_active = True
+                report_status({'state': 'diagnostic_photography',
+                    'operator_action': 'automatic ripping suspended; leave photography to resume monitoring'})
+                await asyncio.sleep(poll_seconds)
+                continue
+            if diagnostic_was_active:
+                monitor = new_monitor()  # A fresh empty close/open is mandatory after photography.
+                diagnostic_was_active = False
+                report_status({'state': 'monitoring',
+                    'operator_action': 'close tray empty, then open it empty for a fresh disc cycle'})
+            qualify_drive(drive, generic)
+            event = await monitor.step()
+            if isinstance(event, dict):
+                report_status({'state': 'completed_or_blocked', **event})
+            elif event == 'open':
+                report_status({'state': 'calibrating_empty_tray',
+                    'calibration': 'fresh empty opening observed; measuring stable usable frames'})
+            elif event == 'post_rip_open':
+                report_status({'state': 'awaiting_empty_tray_reset',
+                    'operator_action': 'remove ejected disc, close tray empty, then reopen empty for calibration'})
+            elif event == 'ready_empty_tray':
+                report_status({'state': 'ready_for_disc',
+                    'calibration': 'ten stable empty-tray frames; insert disc and wait for stable capture before closing'})
+            elif event == 'empty_calibration_failed':
                 report_status({'state': 'blocked',
-                                        'error': type(exc).__name__ + ': ' + str(exc)[:160]})
-            if event is None:
-                try:
-                    current = json.loads(status.read_text())
-                    report_status({**current, 'tray_observed': monitor.gate.known})
-                except (ValueError, OSError):
-                    pass
-            await asyncio.sleep(poll_seconds)
+                    'error': 'empty tray did not calibrate within timeout; close, wait, reopen empty'})
+            elif event == 'disc_detected_settling':
+                report_status({'state': 'disc_detected_settling',
+                    'calibration': 'disc detected; leave tray open while image stabilizes'})
+            elif event == 'disc_photo_captured':
+                report_status({'state': 'disc_photo_captured',
+                    'operator_action': 'photograph retained; automatic close pending' if config.tray_auto
+                                       else 'photograph retained; close tray to run both vision models'})
+                if config.tray_auto:
+                    if (diagnostic_file.is_file() and
+                            json.loads(diagnostic_file.read_text()).get('enabled') is True):
+                        monitor = new_monitor()
+                        continue  # Never close a tray after entering diagnostic mode.
+                    # The shared camera stays open. Bind the exact retained
+                    # JPEG before the existing guarded drive transition.
+                    checked_snapshot(production, monitor.gate.photo.name)
+                    if config.drive_serial and resolve_drive(config.drive_serial) != (drive, generic):
+                        raise ValueError('approved optical drive changed before tray closure')
+                    qualify_drive(drive, generic)
+                    action = LinuxTrayReader(drive).command('close')
+                    durable_json(state / 'tray-last-action.json', {**action, 'at': time.time(),
+                        'photo': monitor.gate.photo.name, 'drive': drive})
+                    report_status({'state': 'tray_closing',
+                        'photo': monitor.gate.photo.name, 'tray_action': 'close',
+                        'operator_action': 'waiting for ready disc before recognition'})
+            elif event == 'closed_without_photo':
+                report_status({'state': 'blocked',
+                                      'error': 'tray closed without a qualified photo'})
+            elif event == 'disc_ready_timeout':
+                report_status({'state': 'blocked',
+                    'error': 'tray closed but disc never became ready; inspect drive before a fresh empty opening'})
+        except DriveIdentityError as exc:
+            report_status({'state': 'waiting_for_optical_drive',
+                           'error': 'Waiting for optical drive',
+                           'recovery': [str(exc)]})
+            return
+        except Exception as exc:
+            report_status({'state': 'blocked',
+                                    'error': type(exc).__name__ + ': ' + str(exc)[:160]})
+        if event is None:
+            try:
+                current = json.loads(status.read_text())
+                report_status({**current, 'tray_observed': monitor.gate.known})
+            except (ValueError, OSError):
+                pass
+        await asyncio.sleep(poll_seconds)
 
 
-async def wait_for_readiness(mode, config, *, interval=10):
+async def wait_for_readiness(config, *, interval=10):
     """Stay alive but fail closed until designated devices and local tools return."""
     while True:
         from .manual import process_requests
@@ -624,7 +547,7 @@ async def wait_for_readiness(mode, config, *, interval=10):
         if pair and not missing:
             return candidate
         waiting = pair is None
-        durable_json(mode.root / 'monitor-status.json', {
+        durable_json(runtime_dir(config.path('state')) / 'monitor-status.json', {
             'state': 'waiting_for_optical_drive' if waiting else 'blocked',
             **deployment_status(config),
             'at': time.time(), 'mode': 'production',
@@ -637,73 +560,36 @@ async def wait_for_readiness(mode, config, *, interval=10):
 
 def main():
     parser = argparse.ArgumentParser(description='Persistent, fail-closed UARM hardware supervisor')
-    parser.add_argument('action', choices=('enable', 'start', 'run', 'status', 'history', 'inspect', 'continue', 'disable'))
-    parser.add_argument('--state', help='override isolated benchmark directory from .env')
-    parser.add_argument('--drive', help='override qualified drive from .env')
-    parser.add_argument('--generic', help='override matching generic node from .env')
-    parser.add_argument('--camera', help='override qualified camera from .env')
-    parser.add_argument('--makemkv', help='override private executable from .env')
-    parser.add_argument('--makemkv-settings', help='override private settings from .env')
-    parser.add_argument('--run-id', help='exact insertion ID shown for supervised continuation')
+    parser.add_argument('action', choices=('start', 'status'))
     args = parser.parse_args()
-    config = load(validate=args.action in ('enable', 'start', 'run'))
-    mode = BenchmarkMode(args.state or config.benchmark_state_root)
+    config = load(validate=args.action == 'start')
     if args.action == 'status':
-        status_path = mode.root / 'monitor-status.json'
+        status_path = runtime_dir(config.path('state')) / 'monitor-status.json'
         observed = (json.loads(status_path.read_text()) if status_path.is_file() and
                     not status_path.is_symlink() else {'state': 'not running'})
-        print(json.dumps({'enabled': mode.enabled(), 'root': str(mode.root),
-                          'runs': len(history(mode.root)), 'monitor': observed}))
-    elif args.action == 'history':
-        print(json.dumps(history(mode.root), indent=2))
-    elif args.action == 'inspect':
-        try:
-            record = inspect(mode.root, args.run_id)
-            print(json.dumps({'run_id': args.run_id, 'state': record['state'],
-                'photo': str(mode.root / 'snapshots' / record['photo']),
-                'vision': record.get('vision'),
-                'masterlist_candidates': record.get('masterlist_candidates'),
-                'disc_readiness': record.get('disc_readiness')}, indent=2))
-        except (ValueError, KeyError, OSError) as exc:
-            parser.error('supervised insertion unavailable: ' + type(exc).__name__)
-    elif args.action == 'continue':
-        if not mode.enabled():
-            parser.error('benchmark mode is not enabled')
-        try:
-            print(json.dumps(continue_run(mode.root, args.run_id)))
-        except ValueError as exc:
-            parser.error(str(exc))
-    elif args.action == 'enable':
-        if config.mode != 'production':
-            parser.error('production configuration required for shared supervisor')
-        config.validate(hardware=True)
-        mode.enable(drive=args.drive or config.drive, generic=args.generic or config.generic,
-                    camera=args.camera or config.camera)
-        print('Benchmark mode persists across restarts; no devices accessed by enable.')
-    elif args.action == 'disable':
-        mode.disable()  # Explicit operator instruction only; never automatic.
-    else:
-        if config.mode != 'production':
-            parser.error('UARM_MODE=production required for shared hardware supervisor')
-        config.validate(hardware=True)
-        print(json.dumps({'uarm_startup': deployment_status(config),
-                          'engram': 'enabled' if config.engram_enabled else 'disabled'}), flush=True)
-        engram = None
-        if config.engram_enabled:
-            engram = EngramClient(config.engram_url, config.engram_staging,
-                                   max_wait=config.engram_timeout,
-                                   poll_seconds=config.engram_poll_seconds)
-        async def serve():
-            while True:
-                selected = await wait_for_readiness(mode, config)
-                await run_forever(mode, makemkv=args.makemkv or selected.makemkv_path,
-                    makemkv_settings=args.makemkv_settings or selected.makemkv_settings,
-                    ollama=selected.ollama_url,
-                    models=(selected.vision_model_1, selected.vision_model_2),
-                    engram=engram, samples=selected.tray_samples,
-                    poll_seconds=selected.poll_seconds,
-                    masterlist_dir=selected.path('masterlist_dir'), config=selected)
-        asyncio.run(serve())
+        print(json.dumps(observed))
+        return
+    if config.mode != 'production':
+        parser.error('UARM_MODE=production required for shared hardware supervisor')
+    config.validate(hardware=True)
+    print(json.dumps({'uarm_startup': deployment_status(config),
+                      'engram': 'enabled' if config.engram_enabled else 'disabled'}), flush=True)
+    engram = None
+    if config.engram_enabled:
+        engram = EngramClient(config.engram_url, config.engram_staging,
+                               max_wait=config.engram_timeout,
+                               poll_seconds=config.engram_poll_seconds)
+    async def serve():
+        while True:
+            selected = await wait_for_readiness(config)
+            await run_forever(makemkv=selected.makemkv_path,
+                makemkv_settings=selected.makemkv_settings,
+                ollama=selected.ollama_url,
+                models=(selected.vision_model_1, selected.vision_model_2),
+                engram=engram, samples=selected.tray_samples,
+                poll_seconds=selected.poll_seconds,
+                masterlist_dir=selected.path('masterlist_dir'), config=selected)
+    asyncio.run(serve())
 
 
 if __name__ == '__main__':

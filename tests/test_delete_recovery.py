@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from uarm import deletion
-from uarm.benchmark import durable_json
+from uarm.runtime import durable_json
 from uarm.manual import apply, process_requests, request
 from uarm.store import Store
 

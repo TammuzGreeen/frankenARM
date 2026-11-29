@@ -1,4 +1,4 @@
-"""Production-only evidence assessment; benchmark reports retain their own policy."""
+"""Production evidence assessment and publication decision."""
 import hashlib
 import json
 from pathlib import Path

@@ -9,7 +9,7 @@ shared host camera `/dev/video0`, and UARM-owned state and storage:
 `/srv/uarm/released/{movies,tv,music,audiobooks}/`. This includes guarded
 camera capture, tray control, extraction, recognition, verified publication,
 detention, and optional private Engram integration. The Web UI may select
-benchmark or diagnostic photography without repeated terminal approvals.
+diagnostic photography without repeated terminal approvals.
 The same approved optical mechanism may be assigned different `/dev/srN` and
 matching `/dev/sgN` nodes after reconnection; require its pinned stable serial
 and the existing paired-node/ownership checks before using those new paths.

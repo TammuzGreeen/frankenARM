@@ -1,5 +1,7 @@
 # Physical-disc V3 webcam dataset (photo-only)
 
+**Rip benchmark mode no longer exists.** References to it below are historical.
+
 The **Physical-disc dataset capture** tab is separate from persistent rip benchmark
 mode, physical ripping, masterlist uploads and the production review form. It uses
 the existing host-owned camera service; the Web container has no camera device.

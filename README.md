@@ -34,16 +34,17 @@ from `deploy/production.env.example`. MakeMKV registration lives in
 `state/private/makemkv-settings.conf` (mode `0600`) and its home in
 `state/private/makemkv-home`. Never commit either, or the Web password.
 
-- `UARM_RECOGNITION_PROFILE=current-nuc` selects the models in
-  `uarm/recognition_profiles.json`. **On the CPU-only NUC this profile timed out
-  without identifying the recorded test photo.** Expect discs to stay detained
-  until recognition is measured to work. Extraction does not depend on it.
+- `UARM_RECOGNITION_PROFILE=current-nuc` selects the models and runtime settings
+  in `uarm/recognition_profiles.json`: Qwen3.5 9B and MiniCPM-V 8B, one photo
+  each, one after the other. In the 2026-11-26 NUC benchmark (nine discs) this
+  pair published nothing and published nothing wrongly, at about 10 minutes per
+  disc; it was **not** recommended for unattended publication. Expect discs to
+  stay detained. Extraction does not wait for recognition.
 - Engram and the third engine are disabled.
-- Runtime status, tray records and cycle snapshots of the supervisor are still
-  written below `state/benchmark/` (a historical path, not configuration).
-- The Web **Benchmark mode** switch is not supported with this configuration:
-  a benchmark rip is refused because MakeMKV settings are no longer under
-  `state/benchmark/private/`. Leave it off.
+- Supervisor status, tray and insertion records live in `state/runtime/`,
+  retained photos in `state/snapshots/` and references in `state/masterlists/`.
+- There is no benchmark mode. Earlier data under `state/benchmark*/` is only
+  history; nothing reads it.
 
 ## Deploy
 
@@ -61,7 +62,7 @@ Verify:
 git -C state/deployed status --short          # prints nothing
 systemctl --user status uarm-hardware uarm-camera-preview
 journalctl --user -u uarm-hardware | grep uarm_startup | tail -1
-cat state/benchmark/monitor-status.json       # software, recognition_profile, engram_enabled
+cat state/runtime/monitor-status.json       # software, recognition_profile, engram_enabled
 ```
 
 The dashboard's **Release** line must say *all services on one commit*.
@@ -69,15 +70,17 @@ To roll back, deploy the previous tag.
 
 ## Operate
 
-Open `http://<UARM_WEB_HOST>:18736`. With `127.0.0.1` the dashboard is reachable
-only from the host itself (or through an SSH tunnel) and asks for no password.
-Set a trusted LAN address to expose it; it then requires user `uarm` and the
-password in `state/.web-password`. HTTP is unencrypted.
+Open `http://192.168.9.119:18736` (`UARM_WEB_HOST`) on the trusted LAN. User
+`uarm`; the password is in `state/.web-password`. HTTP is unencrypted, so use it
+only on a trusted network. With `127.0.0.1` the dashboard is reachable only from
+the host and asks for no password.
 
 1. With the tray **empty**, open it and wait for `ready_for_disc`. If the tray was
    already open at startup, close it empty and reopen it.
 2. Insert one disc and leave the tray open. UARM photographs it and closes the tray.
 3. Wait. The drive determines the format; UARM extracts into detention and ejects.
+   The cycle also finishes recognition (about 10 minutes of CPU time in the
+   benchmark) before UARM accepts the next disc.
 4. Remove the disc, **close the tray empty and reopen it** before the next disc.
 
 Output:
@@ -96,7 +99,7 @@ autofocus by default). The dataset tab suspends disc monitoring while in use.
 | --- | --- |
 | Waiting for optical drive | Reconnect the approved drive. A bridge that hides its serial keeps UARM waiting. |
 | blocked | Read `error` / `recovery` in the status; `journalctl --user -u uarm-hardware`. |
-| reconciliation_required | An earlier cycle was interrupted; inspect the listed run IDs before inserting a disc. |
+| previous active cycle requires recovery | A cycle was interrupted; inspect `state/runtime/cycle-active.json` and that run's records before removing the marker. |
 | SERVICES DIFFER OR UNVERIFIED | Redeploy one tag; check each service is running. |
 
 Do not remove media, databases or detained files to clear an error.

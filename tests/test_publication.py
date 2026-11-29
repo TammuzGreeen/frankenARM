@@ -6,7 +6,7 @@ from presentation_fixtures import confirm_single
 from pathlib import Path
 
 from uarm.publication import video_assignments
-from uarm.modes import assess_cycle
+from uarm.production_policy import assess
 from uarm.real import run_real
 from uarm.scan import Title
 from uarm.store import Store
@@ -69,7 +69,7 @@ class PublicationTests(unittest.TestCase):
                     photo_disc_confirmed=True, auto_association=True))
                 store.record(cycle, 'disc_format', 'dvd')
                 confirm_single(store, cycle, 2)
-                asyncio.run(assess_cycle(store, cycle, mode='production', publish_root=root / 'released'))
+                asyncio.run(assess(store, cycle, publish_root=root / 'released'))
                 self.assertEqual(store.source(cycle, 2)['state'], 'released')
                 self.assertEqual(store.cycle(cycle)['state'], 'done')
                 self.assertTrue(Path(store.source(cycle, 2)['released_path']).is_file())

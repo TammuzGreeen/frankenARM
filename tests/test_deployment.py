@@ -53,7 +53,7 @@ class ProductionConfigurationTests(unittest.TestCase):
         self.assertEqual(config.recognition_profile, 'current-nuc')
         self.assertFalse(config.engram_enabled)
         self.assertEqual(config.third_provider, 'none')
-        self.assertEqual(config.vision_model_1, 'minicpm-v:8b-2.6-q8_0')
+        self.assertEqual(config.vision_model_1, 'qwen3.5:9b-q4_K_M')
         self.assertFalse([key for key, value in values.items() if 'benchmark' in value])
 
     def test_units_read_only_the_production_environment_and_one_checkout(self):
@@ -70,10 +70,9 @@ class ProductionConfigurationTests(unittest.TestCase):
             root = Path(folder)
             env = {'UARM_STATE': folder, 'UARM_MAKEMKV_HOME': str(root / 'private' / 'home')}
             load(root / '.none', environ=env)
-            for bad in (env | {'UARM_MAKEMKV_HOME': str(root / 'home')},
-                        env | {'UARM_MODE': 'benchmark'}):
-                with self.assertRaisesRegex(ConfigurationError, 'MakeMKV HOME'):
-                    load(root / '.none', environ=bad)
+            for bad in (root / 'home', root / 'benchmark' / 'private' / 'home'):
+                with self.subTest(bad=bad), self.assertRaisesRegex(ConfigurationError, 'MakeMKV HOME'):
+                    load(root / '.none', environ=env | {'UARM_MAKEMKV_HOME': str(bad)})
 
 
 class ServiceVersionTests(unittest.TestCase):
@@ -108,7 +107,7 @@ class ServiceVersionTests(unittest.TestCase):
 
     def test_status_endpoint_shows_supervisor_release_and_disabled_engram(self):
         with tempfile.TemporaryDirectory(dir=STATE) as folder:
-            monitor = Path(folder) / 'benchmark' / 'monitor-status.json'
+            monitor = Path(folder) / 'runtime' / 'monitor-status.json'
             monitor.parent.mkdir()
             monitor.write_text(json.dumps({'state': 'ready_for_disc', 'software': CLEAN,
                 'engram_enabled': False, 'recognition_profile': 'current-nuc'}))

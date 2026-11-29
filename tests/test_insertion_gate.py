@@ -5,8 +5,8 @@ from unittest.mock import patch
 from pathlib import Path
 import tempfile
 
-from uarm.benchmark import InsertionGate
-from uarm.benchmark_runner import BenchmarkMonitor, detect_category, retain_pair
+from uarm.runtime import InsertionGate
+from uarm.benchmark_runner import TrayMonitor, detect_category, retain_pair
 
 STATE = Path(__file__).resolve().parents[1] / 'state'
 
@@ -80,7 +80,7 @@ class InsertionGateTests(unittest.TestCase):
         async def process(photo):
             runs.append(photo)
             return {'photo': photo}
-        monitor = BenchmarkMonitor(lambda: next(samples), capture, process,
+        monitor = TrayMonitor(lambda: next(samples), capture, process,
                                    samples=2, interval=100)
         async def exercise():
             return [await monitor.step(now=i) for i in range(16)]
@@ -88,7 +88,7 @@ class InsertionGateTests(unittest.TestCase):
         self.assertEqual([e['photo'] for e in events if isinstance(e, dict)],
                          ['photo-1', 'photo-2'])
         self.assertEqual(len(runs), 2)
-        restarted = BenchmarkMonitor(lambda: 4, capture, process, samples=2)
+        restarted = TrayMonitor(lambda: 4, capture, process, samples=2)
         asyncio.run(restarted.step())
         asyncio.run(restarted.step())
         self.assertEqual(len(runs), 2)
@@ -104,7 +104,7 @@ class InsertionGateTests(unittest.TestCase):
             return 'photo.jpg', await sample()
         async def process(photo):
             runs.append(photo)
-        monitor = BenchmarkMonitor(lambda: next(signals), capture, process,
+        monitor = TrayMonitor(lambda: next(signals), capture, process,
                                    samples=2, sample=sample)
         async def exercise():
             return [await monitor.step(now=i) for i in range(7)]
@@ -122,7 +122,7 @@ class InsertionGateTests(unittest.TestCase):
             return bytes([100] * (WIDTH * HEIGHT))
         async def photo():
             raise AssertionError('no photo before empty confirmation')
-        monitor = BenchmarkMonitor(lambda: next(samples), photo, lambda _: None,
+        monitor = TrayMonitor(lambda: next(samples), photo, lambda _: None,
             samples=2, sample=sample, require_empty_confirmation=True)
         events = asyncio.run(self._steps(monitor, 5))
         self.assertIn('open', events)
@@ -146,7 +146,7 @@ class InsertionGateTests(unittest.TestCase):
             return 'two-photos.jpg'
         async def process(photo): processed.append(photo)
         reader = iter([4] * 3 + [2] * 22 + [4] * 3)
-        monitor = BenchmarkMonitor(lambda: next(reader), lambda: None, process,
+        monitor = TrayMonitor(lambda: next(reader), lambda: None, process,
             samples=2, sample=sample, capture_pair=save_pair)
         async def exercise():
             return [await monitor.step(now=i) for i in range(28)]
@@ -164,7 +164,7 @@ class InsertionGateTests(unittest.TestCase):
         async def sample(): return next(frames), b'crop', b'original'
         async def save_pair(_): raise AssertionError('no disc present')
         signals = iter([4, 4, 2, 2] + [2] * 19)
-        monitor = BenchmarkMonitor(lambda: next(signals), lambda: None, lambda _: None,
+        monitor = TrayMonitor(lambda: next(signals), lambda: None, lambda _: None,
             samples=2, sample=sample, capture_pair=save_pair, calibration_samples=10)
         events = asyncio.run(self._steps(monitor, 23))
         self.assertEqual(events.count('ready_empty_tray'), 1)
@@ -184,7 +184,7 @@ class InsertionGateTests(unittest.TestCase):
             retained.extend(pairs)
             return 'new-streak.jpg'
         signals = iter([4, 4, 2, 2] + [2] * 32)
-        monitor = BenchmarkMonitor(lambda: next(signals), lambda: None, lambda _: None,
+        monitor = TrayMonitor(lambda: next(signals), lambda: None, lambda _: None,
             samples=2, sample=sample, capture_pair=save_pair)
         events = asyncio.run(self._steps(monitor, 36))
         self.assertEqual(events.count('disc_photo_captured'), 1)
@@ -209,7 +209,7 @@ class InsertionGateTests(unittest.TestCase):
             retained.extend(rows)
             return 'shared-pair.jpg'
         signals=iter([4,4,2,2]+[2]*27)
-        monitor=BenchmarkMonitor(lambda:next(signals),lambda:None,lambda _:None,
+        monitor=TrayMonitor(lambda:next(signals),lambda:None,lambda _:None,
             samples=2,sample=sample,capture_pair=save_pair,calibration_samples=10)
         events=asyncio.run(self._steps(monitor,31))
         self.assertIn('ready_empty_tray',events)
@@ -230,7 +230,7 @@ class InsertionGateTests(unittest.TestCase):
         captured=[]
         async def sample():return next(frames)
         async def save(rows):captured.extend(rows);return 'sparse.jpg'
-        monitor=BenchmarkMonitor(lambda:next(signals),lambda:None,lambda _:None,
+        monitor=TrayMonitor(lambda:next(signals),lambda:None,lambda _:None,
             sample=sample,capture_pair=save,samples=2,calibration_samples=3)
         signals=iter([4,4,2,2]+[2]*20)
         events=asyncio.run(self._steps(monitor,24))
@@ -239,7 +239,7 @@ class InsertionGateTests(unittest.TestCase):
         self.assertGreater(captured[0][3]['change_fraction'],.12)
 
     def test_already_open_startup_waits_for_close_and_fresh_opening(self):
-        from uarm.benchmark import InsertionGate
+        from uarm.runtime import InsertionGate
         gate = InsertionGate(samples=2, require_fresh_opening=True)
         self.assertEqual([gate.poll(raw) for raw in (2, 2, 2)], [None, None, None])
         self.assertFalse(gate.opened)
@@ -269,7 +269,7 @@ class InsertionGateTests(unittest.TestCase):
             samples.append(True)
             return bytes([100] * (WIDTH * HEIGHT))
         signals = iter([2, 2, 2, 1, 1, 2, 2])
-        monitor = BenchmarkMonitor(lambda: next(signals), lambda: None,
+        monitor = TrayMonitor(lambda: next(signals), lambda: None,
                                    lambda _: None, samples=2, sample=sample,
                                    require_fresh_opening=True)
         for raw in (1, 1, 2, 2):
@@ -287,7 +287,7 @@ class InsertionGateTests(unittest.TestCase):
         self.assertEqual(len(samples), 1)
 
     def test_delayed_disc_ready_does_not_lose_captured_photo_or_repeat_cycle(self):
-        from uarm.benchmark import InsertionGate
+        from uarm.runtime import InsertionGate
         gate = InsertionGate(samples=2)
         self.assertEqual([gate.poll(raw) for raw in (4, 4, 2, 2)][-1], 'open')
         gate.photo = 'retained-photo.jpg'
@@ -313,7 +313,7 @@ class InsertionGateTests(unittest.TestCase):
             return 'new-disc.jpg', disc
         async def process(photo):
             runs.append(photo)
-        monitor = BenchmarkMonitor(lambda: next(signals), capture, process,
+        monitor = TrayMonitor(lambda: next(signals), capture, process,
                                    samples=2, sample=sample, interval=2)
         async def exercise():
             return [await monitor.step(now=i) for i in range(10)]
@@ -334,7 +334,7 @@ class InsertionGateTests(unittest.TestCase):
             return 'stable-disc.jpg', disc
         async def process(photo):
             runs.append(photo)
-        monitor = BenchmarkMonitor(lambda: next(signals), capture, process,
+        monitor = TrayMonitor(lambda: next(signals), capture, process,
                                    samples=2, sample=sample, stable_samples=3)
         async def exercise():
             return [await monitor.step(now=i) for i in range(11)]
@@ -359,7 +359,7 @@ class InsertionGateTests(unittest.TestCase):
             return 'open-disc.jpg', disc
         async def process(photo):
             calls.append(photo)
-        monitor = BenchmarkMonitor(lambda: next(signals), capture, process,
+        monitor = TrayMonitor(lambda: next(signals), capture, process,
                                    samples=3, sample=sample)
         async def exercise():
             return [await monitor.step(now=i) for i in range(10)]

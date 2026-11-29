@@ -253,46 +253,35 @@ class DriveLease:
 async def rip_once(store, state_root, *, category, drive, generic, makemkv,
                    recognize=None, qualify=qualify_drive, snapshot=None,
                    ollama=None, models=(), makemkv_settings=None,
-                    mode='production', confirm_photo_disc=False, auto_association=False,
+                    confirm_photo_disc=False, auto_association=False,
                     category_future=None, masterlist=None,
                      engram=None, config=None, on_disc_reads_finished=None):
     """Scan once, then detain selected titles/tracks; no automatic publication."""
     if category not in ('movie', 'tv', 'music', 'audiobook'):
         raise ValueError('explicit media category required')
-    if mode not in ('production', 'benchmark') or (mode == 'benchmark' and not snapshot):
-        raise QualificationError('benchmark requires a retained disc photograph and two models')
-    from .benchmark import BenchmarkMode
     from .config import load
     config = config or load(path=Path(state_root) / '.no-env-for-tests', environ={})
-    persistent = BenchmarkMode(config.path('benchmark_state_root'))
-    if persistent.enabled() and mode != 'benchmark':
-        raise QualificationError('persistent benchmark mode enabled; production hardware is disabled')
-    if mode == 'benchmark' and not persistent.enabled():
-        raise QualificationError('benchmark mode must be explicitly enabled')
-    if persistent.enabled() and not Path(state_root).resolve().is_relative_to(persistent.root / 'runs'):
-        raise QualificationError('active benchmark requires an isolated run directory')
     if confirm_photo_disc and not snapshot:
         raise QualificationError('photo confirmation requires a retained disc photograph')
     if auto_association and not snapshot:
         raise QualificationError('automatic association requires this cycle’s retained photograph')
     state_root = Path(state_root).resolve()
     scan_started = time.monotonic()
-    with DriveLease(config.path('state') if mode == 'benchmark' else state_root):
+    with DriveLease(state_root):
         # Never reconcile a different in-flight process: the lease is held
         # before changing its database state.
         store.reconcile(str(drive))
         require_space(state_root, minimum_bytes=config.min_free_gb * 1024**3 if category in ('movie', 'tv')
                       else 2 * 1024**3)
-        if mode == 'production':
-            detention, library = config.path('detention_dir'), config.path('library_dir')
-            if not detention or not library or not detention.is_dir() or not library.is_dir():
-                raise QualificationError('production detention and publication roots must exist')
-            if (detention.is_symlink() or library.is_symlink() or
-                    detention.stat().st_dev != library.stat().st_dev or
-                    not os.access(detention, os.W_OK) or not os.access(library, os.W_OK)):
-                raise QualificationError('unsafe or incompatible production storage')
-            require_space(detention, minimum_bytes=config.min_free_gb * 1024**3
-                          if category in ('movie', 'tv') else 2 * 1024**3)
+        detention, library = config.path('detention_dir'), config.path('library_dir')
+        if not detention or not library or not detention.is_dir() or not library.is_dir():
+            raise QualificationError('production detention and publication roots must exist')
+        if (detention.is_symlink() or library.is_symlink() or
+                detention.stat().st_dev != library.stat().st_dev or
+                not os.access(detention, os.W_OK) or not os.access(library, os.W_OK)):
+            raise QualificationError('unsafe or incompatible production storage')
+        require_space(detention, minimum_bytes=config.min_free_gb * 1024**3
+                      if category in ('movie', 'tv') else 2 * 1024**3)
         tools = (('ffprobe', 'ffmpeg', 'fuser', 'sudo', 'ldd') if category in ('movie', 'tv') else
                   ('ffprobe', 'flac', 'metaflac', 'cd-discid', 'cdparanoia', 'fuser', 'sudo'))
         missing = [tool for tool in tools if not shutil.which(tool)]
@@ -306,9 +295,7 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
         if category in ('movie', 'tv'):
             settings = Path(makemkv_settings) if makemkv_settings else None
             if (settings is None or settings.is_symlink() or not settings.is_file() or
-                      settings.parent.resolve() not in (
-                          (persistent.root / 'private',) if mode == 'benchmark' else
-                          (state_root / 'private', persistent.root / 'private')) or
+                      settings.parent.resolve() != state_root / 'private' or
                     settings.stat().st_mode & 0o077 or settings.stat().st_uid != os.geteuid()):
                 raise QualificationError('private UARM-only MakeMKV settings (mode 0600) required')
         qualified = qualify(drive, generic)
@@ -322,9 +309,6 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
                 raise QualificationError('private MakeMKV runtime libraries unavailable')
             container = None
             if config.makemkv_runtime == 'bookworm-container':
-                if mode == 'benchmark' and (state_root.parent != persistent.root / 'runs' or
-                         not re.fullmatch('[0-9a-f]{32}', state_root.name)):
-                    raise QualificationError('benchmark requires an isolated Bookworm run')
                 install = Path(makemkv).resolve().parent.parent
                 if config.path('makemkv_install') and config.path('makemkv_install') != install:
                     raise QualificationError('configured private MakeMKV installation differs from binary')
@@ -332,12 +316,9 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
                     raise QualificationError('Bookworm container runtime unavailable')
                 container = {'install': str(install), 'drive': str(drive),
                              'generic': str(generic), 'image': config.makemkv_image,
-                             'run_id': state_root.name if mode == 'benchmark' else os.urandom(16).hex()}
-                if mode == 'benchmark':
-                    container['benchmark_root'] = str(persistent.root)
-                else:
-                    container.update(production_root=str(state_root),
-                                     detention_root=str(config.path('detention_dir')))
+                             'run_id': os.urandom(16).hex(),
+                             'production_root': str(state_root),
+                             'detention_root': str(config.path('detention_dir'))}
                 linkage = subprocess.run(bookworm_linkage_command(install, config.makemkv_image),
                     capture_output=True, text=True, timeout=30, check=False)
             else:
@@ -352,8 +333,7 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
                                 scan_timeout=config.makemkv_scan_timeout,
                                 extract_timeout=config.makemkv_extract_timeout,
                                 home=config.path('makemkv_home') or
-                                (persistent.root / 'private' / 'makemkv-home' if mode == 'benchmark'
-                                 else state_root / 'private' / 'makemkv-home'),
+                                state_root / 'private' / 'makemkv-home',
                                 container=container)
             attempts = []
             disc_format = None
@@ -374,7 +354,7 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
                     await asyncio.sleep(2)
             if not disc_format:
                 # Only the scan's explicit CINFO:1 media type is authoritative.
-                from .benchmark import durable_json
+                from .runtime import durable_json
                 durable_json(state_root / 'format-attempts' / (scan.name + '.json'), {
                     'drive': str(drive), 'attempts': attempts,
                     'status': 'detained_without_ripping', 'reason': 'physical video format unresolved'})
@@ -393,8 +373,8 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
         async def no_identity(_cycle):
             return {}  # Never fabricate recognition from category alone.
         async def local_identity(_cycle):
-            if config.engine_1_pipeline != 'multimodal':
-                from .recognition import two_engines
+            from .recognition import two_engines, uses_configured_engines
+            if uses_configured_engines(config):
                 return await two_engines(config, [photo])
             return await two_local(ollama, models, [photo], timeout=config.model_timeout,
                                      prompt_file=config.path('prompt_file'),
@@ -418,11 +398,10 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
                                scan_reference=str(scan), snapshot_reference=str(photo) if photo else None,
                                 publish_root=None, photo_disc_confirmed=confirm_photo_disc,
                                 on_disc_reads_finished=on_disc_reads_finished or safe_eject,
-                                  benchmark_selection=mode == 'benchmark' or auto_association,
                                   auto_association=auto_association,
-                                  detention_root=config.path('detention_dir') if mode == 'production' else None,
+                                  detention_root=config.path('detention_dir'),
                                     category_future=category_future,
-                                    presentation_references=masterlist if mode == 'production' else None,
+                                    presentation_references=masterlist,
                                     presentation_timeout=config.presentation_verify_timeout,
                                     presentation_threads=config.presentation_verify_threads)
         store.record(cycle, 'disc_format', disc_format)
@@ -452,12 +431,11 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
             from .subtitles import analyze_subtitles
             store.record(cycle, 'subtitle_evidence',
                          await analyze_subtitles(store, cycle, state_root))
-        from .modes import assess_cycle
+        from .production_policy import assess
         from .third_engine import ThirdEngine
-        await assess_cycle(store, cycle, mode=mode, publish_root=(
-                            config.path('library_dir') if mode == 'production' else state_root / 'released'),
-                           masterlist=masterlist, engram=engram,
-                           third=ThirdEngine(config) if config.third_provider != 'none' else None)
+        await assess(store, cycle, publish_root=config.path('library_dir'),
+                     masterlist=masterlist, engram=engram,
+                     third=ThirdEngine(config) if config.third_provider != 'none' else None)
         return cycle, plan
 
 
@@ -470,7 +448,6 @@ def main():
     parser.add_argument('--makemkv')
     parser.add_argument('--makemkv-settings', help='private UARM-only settings.conf under state/private')
     parser.add_argument('--snapshot', help='basename of fresh photo under state/snapshots')
-    parser.add_argument('--mode', choices=('production', 'benchmark'), default='production')
     parser.add_argument('--confirm-photo-disc', action='store_true',
                         help='operator attests the photographed disc is the one being scanned')
     parser.add_argument('--enable-hardware', action='store_true')
@@ -490,7 +467,7 @@ def main():
                                             drive=args.drive or config.drive, generic=args.generic or config.generic,
                                             makemkv=args.makemkv or config.makemkv_path,
                                             makemkv_settings=args.makemkv_settings or config.makemkv_settings,
-                                           snapshot=args.snapshot, mode=args.mode,
+                                           snapshot=args.snapshot,
                                            confirm_photo_disc=args.confirm_photo_disc, engram=engram,
                                             ollama=config.ollama_url,
                                             models=(config.vision_model_1, config.vision_model_2),

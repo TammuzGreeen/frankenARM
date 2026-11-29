@@ -8,7 +8,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .benchmark import durable_json
+from .runtime import durable_json
 
 FIELDS = ('media_type', 'title', 'franchise', 'series', 'season',
           'disc_number', 'episode_range', 'edition')
