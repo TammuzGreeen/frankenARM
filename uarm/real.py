@@ -12,6 +12,41 @@ from pathlib import Path
 from .scan import extraction_messages
 from .selection import select
 
+# Technical fallback for a video disc on which nothing could be selected.
+FALLBACK_MIN_SECONDS = 600
+FALLBACK_MAX_TITLES = 12
+
+
+def technical_fallback(plan, inventory, require_space):
+    """Return (plan, source IDs) extracting every long deferred title, or none.
+
+    ``require_space`` receives the scan's estimated output bytes and raises when
+    detention cannot hold them. A refusal is stated in the plan reason; there is
+    never a silent partial choice. Selection and exclusions are not revisited.
+    """
+    titles = [t for t in inventory if t.source_id in plan.deferred
+              and t.duration >= FALLBACK_MIN_SECONDS]
+    if plan.selected or not titles:
+        return plan, ()
+    def refused(why):
+        return replace(plan, reason=f'{plan.reason}; technical fallback extracted none of '
+                       f'{len(titles)} long titles: {why}'), ()
+    if len(titles) > FALLBACK_MAX_TITLES:
+        return refused(f'more than the limit of {FALLBACK_MAX_TITLES}')
+    sizes = [t.attributes.get(11, '') for t in titles]
+    try:
+        # A title without a reported size is covered by the free-space reserve only.
+        require_space(sum(int(size) for size in sizes if size.isdecimal()))
+    except (OSError, RuntimeError) as exc:
+        return refused(str(exc)[:160])
+    chosen = tuple(sorted(t.source_id for t in titles))
+    reason = (f'{plan.reason}; technical fallback: all {len(chosen)} deferred titles of at least '
+              f'{FALLBACK_MIN_SECONDS} s extracted into detention for manual review')
+    return replace(plan, selected=chosen, reason=reason,
+        deferred=tuple(s for s in plan.deferred if s not in chosen),
+        evidence=tuple({**row, 'status': 'selected', 'reason': reason}
+                       if row['source_id'] in chosen else row for row in plan.evidence)), chosen
+
 
 async def run_real(store, state_root, category, inventory, extractor, recognize,
                     *, drive, disc_index=0, scan_reference=None,
@@ -19,12 +54,14 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
                      photo_disc_confirmed=False, on_disc_reads_finished=None,
                        auto_association=False, detention_root=None,
                         category_future=None, presentation_references=None,
-                        presentation_timeout=7200, presentation_threads=2):
+                        presentation_timeout=7200, presentation_threads=2,
+                        fallback_space=None):
     """Overlap recognition and extraction, but never auto-release real output.
 
     ``extractor`` is a previously qualified MakeMKV or AudioCD instance.
     ``recognize`` receives the cycle ID; observations never create an automatic
     episode-to-source mapping. Partial files remain in detention on every error.
+    Passing ``fallback_space`` (production) enables ``technical_fallback``.
     """
     if category not in ('movie', 'tv', 'music', 'audiobook'):
         raise ValueError('unsupported real category')
@@ -76,6 +113,9 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
                 skipped=tuple(sorted(excluded)), reason=reason,
                 evidence=tuple({**row, 'status':'selected' if row['source_id'] in selected_ids else 'excluded',
                                 'reason':reason} for row in plan.evidence))
+    fallback = ()
+    if plan and fallback_space is not None:
+        plan, fallback = technical_fallback(plan, inventory, fallback_space)
     chosen = tuple(plan.selected) if plan else tuple(t.source_id for t in inventory)
     if len(set(chosen)) != len(chosen):
         raise ValueError('duplicate source ID')
@@ -87,6 +127,8 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
                     'source_inventory': [{'source_id': t.source_id, 'duration': t.duration}
                                          for t in inventory],
                     'title_decisions': list(plan.evidence) if plan else []}
+    if fallback:
+        source_plan['technical_fallback'] = list(fallback)
     store.record(cycle, 'source_plan', source_plan)
     store.decisions(cycle, source_plan)
     store.state(cycle, 'extracting')

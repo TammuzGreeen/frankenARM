@@ -31,6 +31,11 @@ missing snapshot/scan association or unresolved re-rip stays detained. Technical
 complete individual TV sources may publish independently if their episode mapping
 is proven; failed siblings remain detained.
 
+If production can select no video title at all, every deferred title of at least
+10 minutes is extracted as `technical_fallback` and always stays detained. With
+more than 12 such titles, or too little free space for their reported sizes plus
+the reserve, none is extracted and the source plan states why.
+
 Normal production releases are stored below
 `/srv/uarm/released/{movies,tv,music,audiobooks}/YYYY-MM-DD/...`.
 Existing older releases remain in place. Final names are exclusively linked,

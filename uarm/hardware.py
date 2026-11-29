@@ -451,7 +451,9 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
                                     category_future=category_future,
                                     presentation_references=masterlist,
                                     presentation_timeout=config.presentation_verify_timeout,
-                                    presentation_threads=config.presentation_verify_threads)
+                                    presentation_threads=config.presentation_verify_threads,
+                                    fallback_space=lambda estimate: require_space(
+                                        detention, minimum_bytes=config.min_free_gb * 1024**3 + estimate))
         store.record(cycle, 'disc_format', disc_format)
         store.record(cycle, 'disc_structure', {
             'source_inventory': [{'source_id': t.source_id, 'duration': t.duration,

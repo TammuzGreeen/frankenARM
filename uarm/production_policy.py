@@ -47,6 +47,8 @@ def completeness(store, cycle, category, presentation_report=None):
         authoring = scope.get('presentation_authoring', {})
         if presentation_report['status'] != 'verified' and authoring.get('status') == 'blocked':
             problems.extend(authoring.get('blockers') or [authoring.get('reason', 'presentation authoring incomplete')])
+    if plan.get('technical_fallback'):
+        problems.append('technical fallback extraction: source selection unresolved')
     if not selected or sorted(selected) != sorted(row['source_id'] for row in sources):
         problems.append('selected optical source inventory is incomplete')
     if category in ('music','audiobook') and plan.get('deferred'):

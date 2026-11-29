@@ -403,6 +403,48 @@ class HardwareTests(unittest.TestCase):
             outcome = disc_outcome(store.sources(cycle), evidence)
             self.assertEqual((outcome['outcome'], outcome['reason']), ('nothing_extracted', reason))
 
+    def test_ambiguous_disc_is_detained_after_checking_space_for_its_titles(self):
+        executable = self.root / 'private' / 'bin' / 'makemkvcon'
+        executable.parent.mkdir(parents=True)
+        (executable.parent.parent / 'lib').mkdir()
+        executable.write_text('fixture only')
+        executable.chmod(0o700)
+        class FakeMaker:
+            enabled = True
+            def __init__(self, *args, **kwargs):
+                pass
+            async def scan(self, disc_index, work):
+                work.mkdir(parents=True)
+                (work / 'scan.txt').write_text('synthetic fixture')
+                return {1: 'Blu-ray disc'}, [Title(3, 6598, attributes={11: '1000'}),
+                                             Title(16, 3429, attributes={11: '500'})], []
+            async def extract(inner, disc_index, source, cycle, folder, **kwargs):
+                folder.mkdir(parents=True, exist_ok=False)
+                out = folder / f'DETAINED_{cycle}_source{source}.mkv'
+                out.write_bytes(b'not a real rip')
+                return out, {'process_exit': 0, 'verified': True,
+                             'duration': kwargs['expected_duration'],
+                             'bytes': out.stat().st_size, 'streams': [{'codec_type': 'video'}]}
+        with Store(self.root / 'uarm.db') as store, \
+             patch('uarm.hardware.MakeMKV', FakeMaker), \
+             patch('uarm.hardware.subprocess.run', return_value=SimpleNamespace(returncode=0, stdout='ok')), \
+             patch('uarm.hardware.require_space') as space, \
+             patch('uarm.hardware.shutil.which', return_value='/test/tool'):
+            cycle, plan = asyncio.run(rip_once(store, self.root, category='movie',
+                drive='/dev/sr0', generic='/dev/sg0', makemkv=str(executable),
+                makemkv_settings=self.video_settings(), config=self.config,
+                qualify=lambda *_: {'drive': '/dev/sr0', 'generic': '/dev/sg0', 'disc_index': 0}))
+            self.assertEqual(plan.selected, (3, 16))
+            self.assertEqual([s['state'] for s in store.sources(cycle)], ['complete'] * 2)
+            detention = self.config.path('detention_dir')
+            self.assertEqual((space.call_args.args[0], space.call_args.kwargs['minimum_bytes']),
+                             (detention, self.config.min_free_gb * 1024**3 + 1500))
+            evidence = json.loads(store.cycle(cycle)['evidence'])
+            self.assertNotIn('no_extraction_reason', evidence)
+            for source in (3, 16):
+                self.assertEqual(evidence[f'policy_source_{source}']['classification'],
+                                 'REMAIN_DETAINED')
+
     def test_unknown_disc_key_is_stated(self):
         problems = scan_problems([
             'MSG:3303,16777216,0,"The volume key is unknown for this disc - video can\'t be decrypted","x"',
