@@ -61,6 +61,15 @@ function releaseSummary(deployment) {
     ` · supervisor ${name(deployment.supervisor)} · camera ${name(deployment.camera)} · web ${name(deployment.web)}` +
     ` · recognition profile ${deployment.recognition_profile || 'unknown'} · Engram ${engram}`;
 }
+function lastDiscSummary(disc) {
+  if (!disc) return 'No finished disc to report.';
+  const title = {extracted: 'Extracted', nothing_extracted: 'NOTHING WAS EXTRACTED',
+    extraction_failed: 'EXTRACTION FAILED', failed: 'DISC CYCLE FAILED'}[disc.outcome] || disc.outcome;
+  const counts = disc.verified === undefined ? '' :
+    ` · ${disc.verified} verified, ${disc.failed} failed, ${disc.published} published`;
+  const when = disc.at ? ` (${new Date(disc.at * 1000).toLocaleString()})` : '';
+  return `${title}${counts}${when}${disc.reason ? ` — ${disc.reason}` : ''}`;
+}
 async function refresh() {
   if (refreshInProgress) return;
   // Dataset operations have their own status and success messages. Never let
@@ -82,6 +91,8 @@ async function refresh() {
     $('release').textContent = releaseSummary(status.deployment);
     $('monitor').textContent = status.monitor;
     $('monitor-error').textContent = status.monitor_error || '';
+    $('last-disc').textContent = lastDiscSummary(status.last_disc);
+    $('last-disc').className = status.last_disc && status.last_disc.outcome !== 'extracted' ? 'bad' : '';
     $('calibration').textContent = status.calibration || '';
     $('operator-action').textContent = status.operator_action || '';
     $('tray-status').textContent = JSON.stringify(status.tray || {});
@@ -127,6 +138,8 @@ async function detail(id, quiet = false) {
     const evidence = element('details', '', photograph);
     element('summary', 'Raw recognition, OCR, drive identifiers and audit evidence', evidence);
     element('pre', JSON.stringify(facts, null, 2), evidence);
+    if (facts.no_extraction_reason) element('p', facts.no_extraction_reason, panel).className = 'bad';
+    else for (const problem of facts.scan_problems || []) element('p', problem, panel).className = 'bad';
     element('p', `Source plan: ${facts.source_plan?.reason ?? 'unavailable'}`, panel);
     if (facts.source_plan) element('p', `Selected: ${facts.source_plan.selected.join(', ') || 'none'} · Deferred: ${facts.source_plan.deferred.join(', ') || 'none'} · Skipped: ${facts.source_plan.skipped.join(', ') || 'none'}`, panel);
     if (facts.scan_reference) element('p', `Scan evidence: ${facts.scan_reference}`, panel);

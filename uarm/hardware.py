@@ -18,6 +18,7 @@ from pathlib import Path
 from .camera import Webcam
 from .extract import AudioCD, MakeMKV, audio_inventory
 from .real import run_real
+from .scan import scan_problems
 from .store import Store
 from .vision import two_local
 
@@ -65,6 +66,24 @@ def owner_free(devices, *, runner=subprocess.run):
         raise QualificationError('unable to inspect device owners') from exc
     if owners.returncode != 1 or getattr(owners, 'stderr', b''):
         raise QualificationError('device owner detected or ownership check failed')
+
+
+def qualify_when_free(drive, generic, *, qualify=None, wait=20, interval=2,
+                      clock=time.monotonic, sleep=time.sleep):
+    """qualify_drive, tolerating a brief owner such as the OS probing a new disc.
+
+    Only the ownership check is retried, for a bounded time; every attempt must
+    pass all checks, so a persistent owner still fails closed.
+    """
+    qualify = qualify or qualify_drive
+    deadline = clock() + wait
+    while True:
+        try:
+            return qualify(drive, generic)
+        except QualificationError as exc:
+            if 'device owner detected' not in str(exc) or clock() >= deadline:
+                raise
+        sleep(interval)
 
 
 def require_unmounted(drive, *, runner=subprocess.run):
@@ -337,11 +356,13 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
                                 container=container)
             attempts = []
             disc_format = None
+            problems = []
             for index in range(config.format_retries + 1):
                 scan = state_root / 'scans' / os.urandom(16).hex()
                 try:
                     disc_metadata, inventory, scan_messages = await extractor.scan(
                         qualified['disc_index'], scan)
+                    problems = scan_problems(scan_messages)
                     disc_format = video_format(disc_metadata) if inventory else None
                     attempts.append({'scan_reference':str(scan), 'metadata':disc_metadata,
                                      'messages':scan_messages[:100], 'format':disc_format})
@@ -358,7 +379,8 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
                 durable_json(state_root / 'format-attempts' / (scan.name + '.json'), {
                     'drive': str(drive), 'attempts': attempts,
                     'status': 'detained_without_ripping', 'reason': 'physical video format unresolved'})
-                raise QualificationError('physical video format unresolved; no ripping attempted')
+                raise QualificationError(' '.join(
+                    ['physical video format unresolved; no ripping attempted.', *problems]))
         else:
             extractor = AudioCD(str(drive), enabled=True, discid=config.cd_disc_id,
                                 reader=config.cd_paranoia, encoder=config.flac)
@@ -411,6 +433,14 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
             'scan_reference': str(scan)})
         if category in ('movie', 'tv'):
             store.record(cycle, 'drive_disc_metadata', disc_metadata)
+            if problems:
+                store.record(cycle, 'scan_problems', problems)
+            if plan and not plan.selected:
+                longest = max(int(title.duration or 0) for title in inventory)
+                store.record(cycle, 'no_extraction_reason', ' '.join([
+                    f'No title was extracted: MakeMKV listed {len(inventory)} title(s), the longest '
+                    f'{longest // 3600}:{longest // 60 % 60:02d}:{longest % 60:02d}, '
+                    f'and none could be selected ({plan.reason}).', *problems]))
         category = store.cycle(cycle)['category']
         store.record(cycle, 'seconds_scan_and_preflight', round(time.monotonic() - scan_started, 3))
         if audio_toc is not None:

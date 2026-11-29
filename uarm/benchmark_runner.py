@@ -15,7 +15,7 @@ from .drive_identity import DriveIdentityError, resolve as resolve_drive
 from .engram import EngramClient
 from .extract import AudioCD
 from .camera import Baseline, difference, frame_quality
-from .hardware import checked_snapshot, qualify_drive, rip_once
+from .hardware import checked_snapshot, qualify_drive, qualify_when_free, rip_once
 from .masterlists import load as load_masterlists
 from .runtime import InsertionGate, durable_json, runtime_dir
 from .tray import LinuxTrayReader
@@ -244,6 +244,38 @@ def deployment_status(config):
             'engram_enabled': bool(getattr(config, 'engram_enabled', False))}
 
 
+def patient_qualify(drive, generic):
+    return qualify_when_free(drive, generic, qualify=qualify_drive)
+
+
+def disc_outcome(sources, evidence):
+    """What a finished cycle produced, and why anything is missing."""
+    states = [row['state'] for row in sources]
+    verified = sum(state in ('complete', 'released') for state in states)
+    failed = len(states) - verified
+    if not states:
+        outcome = 'nothing_extracted'
+        reason = evidence.get('no_extraction_reason') or evidence.get('source_plan', {}).get(
+            'reason', 'no source was selected for extraction')
+    elif failed:
+        outcome = 'extraction_failed'
+        errors = []
+        for row in sources:
+            if row['state'] not in ('complete', 'released'):
+                try:
+                    error = json.loads(row.get('evidence') or '{}').get('error', row['state'])
+                except (ValueError, AttributeError):
+                    error = row['state']
+                errors.append(f"source {row['source_id']}: {error}")
+        reason = ' '.join([f'{failed} of {len(states)} sources failed.', '; '.join(errors)[:400],
+                           *evidence.get('scan_problems', [])])
+    else:
+        outcome = 'extracted'
+        reason = ' '.join(evidence.get('scan_problems', []))
+    return {'outcome': outcome, 'reason': reason[:900], 'verified': verified, 'failed': failed,
+            'published': states.count('released')}
+
+
 def confirm_drive(config):
     """Resolve the pinned mechanism using the configured MakeMKV container."""
     container = config.makemkv_runtime == 'bookworm-container'
@@ -313,9 +345,24 @@ async def run_forever(*, makemkv, makemkv_settings, ollama, models, engram,
     async def sample_camera():
         return await asyncio.to_thread(receive_sample)
 
+    last_disc = state / 'last-disc.json'
+
+    def record_disc(data):
+        durable_json(last_disc, {**data, 'at': time.time()})
+
     async def process(photo):
-        begun = time.time()
+        """Run one cycle and always leave a durable statement of its outcome."""
         insertion_id = uuid.uuid4().hex
+        last_disc.unlink(missing_ok=True)  # Never show a previous disc's result for this one.
+        try:
+            return await run_cycle(photo, insertion_id)
+        except Exception as exc:
+            record_disc({'run_id': insertion_id, 'outcome': 'failed',
+                         'reason': (type(exc).__name__ + ': ' + str(exc))[:900]})
+            raise
+
+    async def run_cycle(photo, insertion_id):
+        begun = time.time()
         active = state / 'cycle-active.json'
         pending_path = state / 'insertions' / (insertion_id + '.json')
         pending = {'run_id': insertion_id, 'at': begun, 'photo': photo.name,
@@ -401,16 +448,21 @@ async def run_forever(*, makemkv, makemkv_settings, ollama, models, engram,
                     category=category, category_future=identified_category,
                     makemkv=makemkv, makemkv_settings=makemkv_settings,
                     ollama=ollama, models=models, recognize=recorded,
-                    auto_association=True, masterlist=references, config=config)
+                    auto_association=True, masterlist=references, config=config,
+                    qualify=patient_qualify)
                 row = store.cycle(cycle)
                 evidence = json.loads(row['evidence'])
                 result = {'run_id': insertion_id, 'cycle': cycle, 'category': row['category'],
                           'sources': store.sources(cycle), 'evidence': evidence}
                 durable_json(production / 'production-runs' / (insertion_id + '.json'), result)
+            outcome = disc_outcome(result['sources'], evidence)
+            record_disc({'run_id': insertion_id, 'cycle': cycle, **outcome})
+            problem = '' if outcome['outcome'] == 'extracted' else outcome['reason']
             return {'run_id': insertion_id, 'cycle': cycle,
                     'classification': [evidence.get(f'policy_source_{s["source_id"]}', {}).get('classification')
                                        for s in result['sources']],
-                    'error': evidence.get('tray_open_error', ''),
+                    'outcome': outcome['outcome'],
+                    'error': ' '.join(filter(None, [problem, evidence.get('tray_open_error', '')])),
                     'operator_action': 'remove ejected disc; close tray empty and reopen for the next disc'}
         finally:
             if not vision_task.done():
@@ -462,7 +514,7 @@ async def run_forever(*, makemkv, makemkv_settings, ollama, models, engram,
                 diagnostic_was_active = False
                 report_status({'state': 'monitoring',
                     'operator_action': 'close tray empty, then open it empty for a fresh disc cycle'})
-            qualify_drive(drive, generic)
+            await asyncio.to_thread(patient_qualify, drive, generic)
             event = await monitor.step()
             if isinstance(event, dict):
                 report_status({'state': 'completed_or_blocked', **event})
@@ -496,8 +548,11 @@ async def run_forever(*, makemkv, makemkv_settings, ollama, models, engram,
                     if config.drive_serial and await asyncio.to_thread(
                             confirm_drive, config) != (drive, generic):
                         raise ValueError('approved optical drive changed before tray closure')
-                    qualify_drive(drive, generic)
-                    action = LinuxTrayReader(drive).command('close')
+                    await asyncio.to_thread(patient_qualify, drive, generic)
+                    report_status({'state': 'tray_closing',
+                        'photo': monitor.gate.photo.name, 'tray_action': 'close',
+                        'operator_action': 'tray closing; waiting for the disc to spin up'})
+                    action = await asyncio.to_thread(LinuxTrayReader(drive).command, 'close')
                     durable_json(state / 'tray-last-action.json', {**action, 'at': time.time(),
                         'photo': monitor.gate.photo.name, 'drive': drive})
                     report_status({'state': 'tray_closing',

@@ -50,6 +50,40 @@ class TrayTests(unittest.TestCase):
         self.assertEqual(error.exception.observed_status, 4)
         self.assertIn('not reach expected', str(error.exception))
 
+    def close_with(self, statuses):
+        """Run a close against a fake clock; statuses(t) is the drive status."""
+        reader = LinuxTrayReader('/dev/fixture')
+        clock, closed = [0.0], []
+        def ioctl(fd, opcode, arg):
+            if opcode == 0x5326:
+                return statuses(clock[0]) if closed else 2
+            closed.append(opcode)
+            return 0
+        def sleep(seconds):
+            clock[0] += seconds
+        with patch('uarm.tray.os.open', return_value=42), patch('uarm.tray.os.close'), \
+             patch('uarm.tray.fcntl.ioctl', side_effect=ioctl), \
+             patch('uarm.tray.time.monotonic', side_effect=lambda: clock[0]), \
+             patch('uarm.tray.time.sleep', side_effect=sleep):
+            try:
+                return reader.command('close'), clock[0], closed
+            except TrayTransitionError as exc:
+                return exc, clock[0], closed
+
+    def test_close_waits_while_the_disc_spins_up(self):
+        result, elapsed, closed = self.close_with(lambda t: 3 if t < 15 else 4)
+        self.assertEqual(result['observed_status'], 4)
+        self.assertGreaterEqual(elapsed, 15)
+        self.assertEqual(closed, [0x5319])
+
+    def test_close_fails_after_bounded_spin_up_or_if_tray_never_moves(self):
+        result, elapsed, _ = self.close_with(lambda t: 3)
+        self.assertEqual(result.observed_status, 3)
+        self.assertAlmostEqual(elapsed, 45, delta=1)
+        result, elapsed, _ = self.close_with(lambda t: 2)
+        self.assertEqual(result.observed_status, 2)
+        self.assertAlmostEqual(elapsed, 4, delta=1)
+
     def test_failed_ioctl_never_claims_open(self):
         reader = LinuxTrayReader('/dev/fixture')
         def ioctl(fd, opcode, arg):

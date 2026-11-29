@@ -414,6 +414,12 @@ class Handler(BaseHTTPRequestHandler):
                 monitor_status = json.loads(monitor.read_text()) if monitor.is_file() and not monitor.is_symlink() else {}
             except (OSError, ValueError):
                 monitor_status = {'state': 'unreadable monitor status'}
+            try:
+                path = runtime / 'last-disc.json'
+                last_disc = (json.loads(path.read_text())
+                             if path.is_file() and not path.is_symlink() else None)
+            except (OSError, ValueError):
+                last_disc = {'outcome': 'unreadable', 'reason': 'last disc record is unreadable'}
             tray_status = {}
             path = runtime / 'tray-last-action.json'
             try:
@@ -486,6 +492,7 @@ class Handler(BaseHTTPRequestHandler):
                         'operator_action': monitor_status.get('operator_action', ''),
                         'camera_stream_available': (not socket_path.is_symlink() and socket_path.is_socket()),
                         'tray': tray_status,
+                        'last_disc': last_disc,
                         'recent': rows, 'simulations_active': int('running' in self.server.active),
                         'physical_active': 'physical' in self.server.active,
                         'physical_error': self.server.hardware_error})

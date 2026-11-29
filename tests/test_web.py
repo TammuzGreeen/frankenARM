@@ -180,6 +180,12 @@ class WebTests(unittest.TestCase):
         with urllib.request.urlopen(self.base + '/app.js') as response:
             self.assertIn(b'Waiting for optical drive', response.read())
 
+    def test_status_reports_the_last_disc_outcome(self):
+        self.assertIsNone(self.get('/api/status')['last_disc'])
+        record = {'outcome': 'nothing_extracted', 'reason': 'Title #1 was skipped', 'at': 1.0}
+        durable_json(Path(self.tmp.name) / 'runtime' / 'last-disc.json', record)
+        self.assertEqual(self.get('/api/status')['last_disc'], record)
+
     def test_dataset_screen_capture_retakes_and_save_never_calls_hardware(self):
         with urllib.request.urlopen(self.base) as response:
             html = response.read()

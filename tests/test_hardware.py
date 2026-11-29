@@ -1,4 +1,5 @@
 import asyncio
+import json
 import stat
 import tempfile
 import unittest
@@ -9,7 +10,8 @@ from unittest.mock import patch
 from uarm.extract import parse_cd_discid
 from uarm.hardware import (DriveLease, QualificationError, capture_snapshot,
                             checked_snapshot, owner_free, qualify_drive, require_space,
-                            require_unmounted, eject_scsi, rip_once)
+                            require_unmounted, eject_scsi, rip_once, qualify_when_free)
+from uarm.benchmark_runner import disc_outcome
 from uarm.scan import Title
 from uarm.store import Store
 from uarm.config import load
@@ -334,6 +336,81 @@ class HardwareTests(unittest.TestCase):
             self.assertEqual(calls, ['qualified', 'scan', 'qualified', ('extract', 7, 7200)])
             self.assertEqual(store.source(cycle, 7)['state'], 'complete')
             self.assertEqual(store.cycle(cycle)['state'], 'review')
+
+    def test_brief_device_owner_is_retried_but_persistent_or_other_failures_are_not(self):
+        clock = [0.0]
+        def sleep(seconds):
+            clock[0] += seconds
+        def run(errors):
+            clock[0], calls = 0.0, []
+            def qualify(*_):
+                calls.append(1)
+                error = errors(len(calls))
+                if error:
+                    raise QualificationError(error)
+                return 'qualified'
+            try:
+                result = qualify_when_free('/dev/sr0', '/dev/sg0', qualify=qualify,
+                                           clock=lambda: clock[0], sleep=sleep)
+            except QualificationError as exc:
+                result = exc
+            return result, len(calls)
+        busy = 'device owner detected or ownership check failed'
+        self.assertEqual(run(lambda n: busy if n < 4 else None), ('qualified', 4))
+        result, calls = run(lambda n: busy)
+        self.assertIsInstance(result, QualificationError)
+        self.assertEqual(calls, 11)
+        result, calls = run(lambda n: 'SCSI generic node does not belong to optical drive')
+        self.assertIsInstance(result, QualificationError)
+        self.assertEqual(calls, 1)
+
+    def test_unreadable_long_titles_leave_a_stated_reason(self):
+        executable = self.root / 'private' / 'bin' / 'makemkvcon'
+        executable.parent.mkdir(parents=True)
+        (executable.parent.parent / 'lib').mkdir()
+        executable.write_text('fixture only')
+        executable.chmod(0o700)
+        messages = [
+            'MSG:2003,0,3,"Error occurred","Error \'%1\'","Scsi error - MEDIUM ERROR:L-EC UNCORRECTABLE ERROR","BD-RE FIXTURE","3633313792"',
+            'MSG:3015,0,2,"Title #1 (2:36:06) was skipped due to navigation error","Title #%1 (%2) was skipped","1","2:36:06"',
+            'MSG:5011,0,0,"Operation successfully completed","Operation successfully completed"']
+        class FakeMaker:
+            enabled = True
+            def __init__(self, *args, **kwargs):
+                pass
+            async def scan(self, disc_index, work):
+                work.mkdir(parents=True)
+                (work / 'scan.txt').write_text('synthetic fixture')
+                return {1: 'DVD disc'}, [Title(0, 12)], messages
+            async def extract(inner, *args, **kwargs):
+                self.fail('a 12 second title must not be extracted')
+        with Store(self.root / 'uarm.db') as store, \
+             patch('uarm.hardware.MakeMKV', FakeMaker), \
+             patch('uarm.hardware.subprocess.run', return_value=SimpleNamespace(returncode=0, stdout='ok')), \
+             patch('uarm.hardware.require_space'), \
+             patch('uarm.hardware.shutil.which', return_value='/test/tool'):
+            cycle, plan = asyncio.run(rip_once(store, self.root, category='movie',
+                drive='/dev/sr0', generic='/dev/sg0', makemkv=str(executable),
+                makemkv_settings=self.video_settings(), config=self.config,
+                qualify=lambda *_: {'drive': '/dev/sr0', 'generic': '/dev/sg0', 'disc_index': 0}))
+            self.assertEqual(plan.selected, ())
+            evidence = json.loads(store.cycle(cycle)['evidence'])
+            reason = evidence['no_extraction_reason']
+            self.assertIn('longest 0:00:12', reason)
+            self.assertIn('Title #1 (2:36:06) was skipped due to navigation error', reason)
+            self.assertIn('Read error at byte 3633313792', reason)
+            self.assertNotIn('BD-RE FIXTURE', reason)
+            outcome = disc_outcome(store.sources(cycle), evidence)
+            self.assertEqual((outcome['outcome'], outcome['reason']), ('nothing_extracted', reason))
+
+    def test_partial_extraction_is_reported_as_failed_with_source_errors(self):
+        rows = [{'source_id': 1, 'state': 'complete', 'evidence': '{}'},
+                {'source_id': 2, 'state': 'failed', 'evidence': '{"error": "read stalled"}'}]
+        outcome = disc_outcome(rows, {})
+        self.assertEqual((outcome['outcome'], outcome['verified'], outcome['failed']),
+                         ('extraction_failed', 1, 1))
+        self.assertIn('source 2: read stalled', outcome['reason'])
+        self.assertEqual(disc_outcome(rows[:1], {})['outcome'], 'extracted')
 
     def test_video_refuses_missing_private_settings_before_drive_or_binary(self):
         with Store(self.root / 'uarm.db') as store, \

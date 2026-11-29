@@ -98,6 +98,7 @@ autofocus by default). The dataset tab suspends disc monitoring while in use.
 | Dashboard / status | Action |
 | --- | --- |
 | Waiting for optical drive | Reconnect the approved drive; read `recovery` in the status. UARM waits until MakeMKV reports the pinned drive serial. |
+| NOTHING WAS EXTRACTED / EXTRACTION FAILED | Read the reason under **Disc monitor → Last disc**; MakeMKV warnings are included. |
 | blocked | Read `error` / `recovery` in the status; `journalctl --user -u uarm-hardware`. |
 | previous active cycle requires recovery | A cycle was interrupted; inspect `state/runtime/cycle-active.json` and that run's records before removing the marker. |
 | SERVICES DIFFER OR UNVERIFIED | Redeploy one tag; check each service is running. |

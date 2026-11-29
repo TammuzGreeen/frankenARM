@@ -64,6 +64,12 @@ class SupervisorIntegrationTests(unittest.TestCase):
             self.assertEqual(preflight.call_args.args[0].drive, '/dev/sr2')
 
     def test_fresh_calibration_capture_close_and_one_production_cycle(self):
+        self.run_one_cycle(fail=False)
+
+    def test_failed_cycle_keeps_its_reason_after_later_status_reports(self):
+        self.run_one_cycle(fail=True)
+
+    def run_one_cycle(self, *, fail):
         with tempfile.TemporaryDirectory(dir=STATE) as temporary:
             root = Path(temporary)
             (root / 'snapshots').mkdir()
@@ -76,7 +82,7 @@ class SupervisorIntegrationTests(unittest.TestCase):
                 'UARM_STATE': str(root), 'UARM_DETENTION_DIR': str(root / 'detained'),
                 'UARM_LIBRARY_DIR': str(root / 'released'), 'UARM_DRIVE': '/dev/sr0',
                 'UARM_GENERIC': '/dev/sg0', 'UARM_CAMERA': '/dev/video0'})
-            events = []
+            events, completed = [], {}
 
             class Reader:
                 def __init__(self, _drive):
@@ -108,6 +114,10 @@ class SupervisorIntegrationTests(unittest.TestCase):
                         return 'disc_photo_captured'
                     if self.steps == 4:
                         return await self.process(photo)
+                    if self.steps == 5:
+                        completed.update(json.loads(
+                            (root / 'runtime' / 'monitor-status.json').read_text()))
+                        return 'post_rip_open'  # Overwrites the cycle status.
                     raise asyncio.CancelledError()
 
             async def vision(*_args, **_kwargs):
@@ -118,8 +128,11 @@ class SupervisorIntegrationTests(unittest.TestCase):
                 events.append('rip')
                 self.assertEqual(kwargs['snapshot'], photo.name)
                 self.assertTrue(kwargs['auto_association'])
-                cycle = store.create('/dev/sr0', 'movie', {'simulated': False})
+                cycle = store.create('/dev/sr0', 'movie', {'simulated': False,
+                    'no_extraction_reason': 'No title was extracted. Title #1 was skipped.'})
                 store.state(cycle, 'review')
+                if fail:
+                    raise ValueError('physical video format unresolved; no ripping attempted.')
                 return cycle, None
 
             with (patch('uarm.benchmark_runner.LinuxTrayReader', Reader),
@@ -135,8 +148,20 @@ class SupervisorIntegrationTests(unittest.TestCase):
             self.assertEqual(events.count('close'), 1)
             self.assertEqual(events.count('rip'), 1)
             self.assertFalse((root / 'runtime' / 'cycle-active.json').exists())
-            status = json.loads((root / 'runtime' / 'monitor-status.json').read_text())
+            if fail:
+                last = json.loads((root / 'runtime' / 'last-disc.json').read_text())
+                self.assertEqual(last['outcome'], 'failed')
+                self.assertIn('physical video format unresolved', last['reason'])
+                return
+            later = json.loads((root / 'runtime' / 'monitor-status.json').read_text())
+            self.assertEqual(later['state'], 'awaiting_empty_tray_reset')
+            status = completed
             self.assertEqual(status['mode'], 'production')
             self.assertEqual(status['state'], 'completed_or_blocked')
+            self.assertEqual(status['outcome'], 'nothing_extracted')
+            self.assertIn('Title #1 was skipped', status['error'])
+            last = json.loads((root / 'runtime' / 'last-disc.json').read_text())
+            self.assertEqual((last['outcome'], last['cycle']), ('nothing_extracted', status['cycle']))
+            self.assertEqual(last['reason'], status['error'])
             self.assertFalse(status['engram_enabled'])
             self.assertIn('commit', status['software'])

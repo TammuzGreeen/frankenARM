@@ -31,6 +31,23 @@ def duration_seconds(value):
         return 0
 
 
+def scan_problems(messages, *, limit=8):
+    """Readable MakeMKV warnings that explain missing titles; nothing is inferred."""
+    skipped, unreadable = [], []
+    for line in messages:
+        if not line.startswith(('MSG:3015,', 'MSG:2003,')):
+            continue
+        try:
+            row = next(csv.reader([line[4:]], strict=True))
+            if row[0] == '3015':
+                skipped.append(row[3][:200])
+            else:  # parameters: error, drive description (omitted), byte offset
+                unreadable.append(f'Read error at byte {int(row[7])}: {row[5][:160]}')
+        except (ValueError, IndexError, csv.Error):
+            continue
+    return list(dict.fromkeys(skipped + unreadable))[:limit]
+
+
 def parse_info(text):
     """Return (disc attributes, titles, messages); malformed records remain messages."""
     disc, titles, messages = {}, {}, []

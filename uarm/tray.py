@@ -32,7 +32,7 @@ class LinuxTrayReader:
         finally:
             os.close(fd)
 
-    def command(self, action, *, timeout=4, interval=.25):
+    def command(self, action, *, timeout=4, interval=.25, spin_up=45):
         """One checked ioctl, then confirm movement after closing command fd."""
         if action not in ('close', 'open'):
             raise ValueError('invalid tray action')
@@ -48,7 +48,8 @@ class LinuxTrayReader:
             fcntl.ioctl(fd, 0x5319 if action == 'close' else 0x5309, 0)
         finally:
             os.close(fd)
-        deadline = time.monotonic() + timeout
+        started = time.monotonic()
+        deadline = started + timeout
         observed = None
         while True:
             try:
@@ -59,6 +60,9 @@ class LinuxTrayReader:
                 return {'action': action, 'previous_status': current,
                         'observed_status': observed, 'physically_confirmed': True,
                         'method': 'CDROMEJECT' if action == 'open' else 'CDROMCLOSETRAY'}
+            if action == 'close' and observed == 3:
+                # CDS_DRIVE_NOT_READY: the tray is in and the disc is spinning up.
+                deadline = max(deadline, started + spin_up)
             if time.monotonic() >= deadline:
                 raise TrayTransitionError(action, current, observed)
             time.sleep(min(interval, max(.001, deadline - time.monotonic())))
