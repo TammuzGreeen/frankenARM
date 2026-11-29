@@ -72,7 +72,10 @@ class SupervisorIntegrationTests(unittest.TestCase):
     def test_failed_eject_after_a_failed_cycle_asks_for_a_manual_eject(self):
         self.run_one_cycle(fail=True, eject_error=ValueError('optical medium mounted'))
 
-    def run_one_cycle(self, *, fail, eject_error=None):
+    def test_audio_disc_starts_vision_only_when_the_rip_asks_for_it(self):
+        self.run_one_cycle(fail=False, media=100, extra={'UARM_METADATA_PROVIDER': 'musicbrainz'})
+
+    def run_one_cycle(self, *, fail, eject_error=None, media=101, extra=None):
         with tempfile.TemporaryDirectory(dir=STATE) as temporary:
             root = Path(temporary)
             (root / 'snapshots').mkdir()
@@ -84,7 +87,7 @@ class SupervisorIntegrationTests(unittest.TestCase):
             config = load(root / '.synthetic-env', environ={
                 'UARM_STATE': str(root), 'UARM_DETENTION_DIR': str(root / 'detained'),
                 'UARM_LIBRARY_DIR': str(root / 'released'), 'UARM_DRIVE': '/dev/sr0',
-                'UARM_GENERIC': '/dev/sg0', 'UARM_CAMERA': '/dev/video0'})
+                'UARM_GENERIC': '/dev/sg0', 'UARM_CAMERA': '/dev/video0', **(extra or {})})
             events, completed, ejects = [], {}, []
             def eject(drive, generic, **_kwargs):
                 ejects.append((drive, generic))
@@ -100,7 +103,7 @@ class SupervisorIntegrationTests(unittest.TestCase):
                     return 4
 
                 def disc_type(self):
-                    return 101
+                    return media
 
                 def command(self, action):
                     events.append(action)
@@ -134,6 +137,7 @@ class SupervisorIntegrationTests(unittest.TestCase):
 
             async def rip(store, _root, **kwargs):
                 events.append('rip')
+                await asyncio.sleep(.01)  # An eagerly started recognition runs meanwhile.
                 self.assertEqual(kwargs['snapshot'], photo.name)
                 self.assertTrue(kwargs['auto_association'])
                 cycle = store.create('/dev/sr0', 'movie', {'simulated': False,
@@ -156,6 +160,7 @@ class SupervisorIntegrationTests(unittest.TestCase):
                         engram=None, poll_seconds=0, config=config))
             self.assertEqual(events.count('close'), 1)
             self.assertEqual(events.count('rip'), 1)
+            self.assertEqual('vision' in events, media != 100)
             self.assertFalse((root / 'runtime' / 'cycle-active.json').exists())
             if fail:
                 last = json.loads((root / 'runtime' / 'last-disc.json').read_text())

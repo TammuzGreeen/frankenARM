@@ -396,18 +396,30 @@ async def run_forever(*, makemkv, makemkv_settings, ollama, models, engram,
         if not second.is_file() or second.is_symlink():
             raise ValueError('second stable model input unavailable')
         references = load_masterlists(masterlist_dir or production / 'masterlists')
-        if config and uses_configured_engines(config):
-            vision_task = asyncio.create_task(two_engines(config, [photo, second]))
-        else:
-            vision_task = asyncio.create_task(two_local(ollama, models, [photo, second],
-                timeout=config.model_timeout if config else 90,
-                prompt_file=config.path('prompt_file') if config else None,
-                max_image_bytes=config.image_max_bytes if config else 8 * 1024 * 1024,
-                retries=config.engine_retries if config else 0))
+        vision_task = None
+
+        def vision():
+            """Start recognition once, only when something actually needs it."""
+            nonlocal vision_task
+            if vision_task is None:
+                if config and uses_configured_engines(config):
+                    vision_task = asyncio.create_task(two_engines(config, [photo, second]))
+                else:
+                    vision_task = asyncio.create_task(two_local(ollama, models, [photo, second],
+                        timeout=config.model_timeout if config else 90,
+                        prompt_file=config.path('prompt_file') if config else None,
+                        max_image_bytes=config.image_max_bytes if config else 8 * 1024 * 1024,
+                        retries=config.engine_retries if config else 0))
+            return vision_task
+
+        async def stop_vision():
+            if vision_task is not None and not vision_task.done():
+                vision_task.cancel()
+                await asyncio.gather(vision_task, return_exceptions=True)
+
         reader = LinuxTrayReader(drive)
         if active.exists() or active.is_symlink():
-            vision_task.cancel()
-            await asyncio.gather(vision_task, return_exceptions=True)
+            await stop_vision()
             raise ValueError('previous active cycle requires recovery before another insertion')
         try:
             ready = reader() == 4
@@ -419,12 +431,10 @@ async def run_forever(*, makemkv, makemkv_settings, ollama, models, engram,
                     if media in (100, 101, 102, 103, 104, 105):
                         break
         except BaseException:
-            vision_task.cancel()
-            await asyncio.gather(vision_task, return_exceptions=True)
+            await stop_vision()
             raise
         if not ready:
-            vision_task.cancel()
-            await asyncio.gather(vision_task, return_exceptions=True)
+            await stop_vision()
             raise ValueError('disc no longer ready after closure')
         if media == 100:
             category = 'music'
@@ -432,17 +442,19 @@ async def run_forever(*, makemkv, makemkv_settings, ollama, models, engram,
             category = 'movie'
         else:
             try:
-                observations = await vision_task
+                observations = await vision()
             except Exception as exc:
                 observations = [{'error': type(exc).__name__}]
             durable_json(pending_path, {**pending, 'state': 'detained_without_ripping',
                 'reason': 'optical media type unresolved after nondestructive retries',
                 'photo': photo.name, 'observations': observations})
             raise ValueError('optical media type unavailable; refusing scan')
+        if media != 100 or not config or config.metadata_provider != 'musicbrainz':
+            vision()  # Recognition overlaps the scan and extraction.
         durable_json(active, {'run_id': insertion_id, 'at': begun})
 
         async def identified_category():
-            observations = await vision_task
+            observations = await vision()
             claims = [o.get('fields', {}).get('category') for o in observations
                       if isinstance(o, dict) and not o.get('error') and
                       isinstance(o.get('fields'), dict)]
@@ -451,7 +463,7 @@ async def run_forever(*, makemkv, makemkv_settings, ollama, models, engram,
             return 'tv' if claims and all(c == 'tv' for c in claims) else 'movie'
 
         async def recorded(_cycle):
-            observations = await vision_task
+            observations = await vision()
             from .vision import reconcile
             decision = reconcile(observations, references=references)
             durable_json(state / 'insertions' / (insertion_id + '-vision.json'),
@@ -487,9 +499,7 @@ async def run_forever(*, makemkv, makemkv_settings, ollama, models, engram,
                     'error': ' '.join(filter(None, [problem, evidence.get('tray_open_error', '')])),
                     'operator_action': 'remove ejected disc; close tray empty and reopen for the next disc'}
         finally:
-            if not vision_task.done():
-                vision_task.cancel()
-                await asyncio.gather(vision_task, return_exceptions=True)
+            await stop_vision()
             active.unlink(missing_ok=True)
 
     def new_monitor():

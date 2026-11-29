@@ -29,6 +29,14 @@ def engines(evidence):
     return result
 
 
+def catalogue(evidence):
+    audio = evidence.get('audio_metadata')
+    if not isinstance(audio, dict) or audio.get('authoritative') is not True:
+        return None
+    facts = audio.get('facts', {})
+    return {key: facts[key] for key in ('category', 'album', 'artist', 'year', 'disc') if key in facts}
+
+
 def summary(store, row, state_root):
     """One history entry: photograph, engine readings, corrections and outcome."""
     from .hardware import retained_snapshot, QualificationError
@@ -47,6 +55,7 @@ def summary(store, row, state_root):
             'engines': engines(evidence),
             'recognition_error': str(evidence.get('recognition_error') or '')[:200],
             'corrected': evidence.get('operator_findings'), 'sources': sources,
+            'catalogue': catalogue(evidence),
             'problem': str(evidence.get('no_extraction_reason') or '')[:900]}
 
 

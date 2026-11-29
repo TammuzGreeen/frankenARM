@@ -872,6 +872,24 @@ class Handler(BaseHTTPRequestHandler):
                 loop.call_soon_threadsafe(task.cancel)
             self._send({'cancellation_requested': True}, 202)
             return
+        if self.path == '/api/manual/publish-all':
+            from .manual import publish_all
+            try:
+                if set(body) != {'cycle', 'category', 'facts'}:
+                    raise ValueError('cycle, category and facts required')
+                with self._store() as store:
+                    row = store.cycle(body['cycle'])
+                    if row is None or json.loads(row['evidence']).get('simulated') is not False:
+                        raise ValueError('real detained cycle required')
+                    result = publish_all(self.server.state_root, store, body['cycle'],
+                        body['category'], body['facts'],
+                        actor=self.server.config.web_auth_user if self.server.password else 'local-operator')
+                self._send(result, 202)
+            except sqlite3.Error:
+                self._send({'error': 'state storage unavailable; check each track before retrying'}, 409)
+            except (KeyError, OSError, ValueError, TypeError) as exc:
+                self._send({'error': str(exc)[:180]}, 409)
+            return
         if self.path == '/api/findings':
             try:
                 if set(body) != {'cycle', 'category', 'facts'}:

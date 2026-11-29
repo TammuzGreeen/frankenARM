@@ -399,6 +399,17 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
             audio_toc = await extractor.toc(scan)
             inventory = audio_inventory(audio_toc)
             disc_format = 'cd'
+        catalogue, disc_id, catalogue_error, settled = None, None, None, None
+        if audio_toc is not None:
+            from .audio_metadata import lookup, reconcile as reconcile_audio
+            if config.metadata_provider == 'musicbrainz':
+                try:
+                    catalogue, disc_id = await asyncio.to_thread(lookup, audio_toc)
+                    early = reconcile_audio(audio_toc, [], catalogue, disc_id)
+                    if early.get('authoritative'):
+                        settled = early['facts']
+                except (OSError, ValueError, KeyError, TimeoutError) as exc:
+                    catalogue_error = type(exc).__name__ + ': catalogue unavailable; vision engines used'
         # Recheck ownership after scanning; no other process may have taken the
         # drive in between. A cooperating UARM runner remains under the lease.
         qualify(drive, generic)
@@ -424,6 +435,11 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
             action = eject_scsi(drive, generic, qualify=qualify)
             store.record(cycle_id, 'tray_open', {**action, 'at': time.time(),
                          'drive': str(drive), 'after': 'all selected optical reads stopped'})
+        if settled:
+            # The catalogue settles identity: vision would only cost time.
+            category, category_future = settled['category'], None
+            async def recognize(_cycle):
+                return []
         cycle, plan = await run_real(store, state_root, category, inventory, extractor,
                               recognize or (local_identity if photo else no_identity),
                               drive=str(drive), disc_index=qualified['disc_index'],
@@ -454,19 +470,13 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
         category = store.cycle(cycle)['category']
         store.record(cycle, 'seconds_scan_and_preflight', round(time.monotonic() - scan_started, 3))
         if audio_toc is not None:
-            from .audio_metadata import lookup, reconcile
-            metadata, disc_id = None, None
-            error = None
-            if config.metadata_provider == 'musicbrainz':
-                try:
-                    metadata, disc_id = await asyncio.to_thread(lookup, audio_toc)
-                except (OSError, ValueError, KeyError, TimeoutError) as exc:
-                    error = type(exc).__name__ + ': catalogue unavailable; manual review required'
             observations = json.loads(store.cycle(cycle)['evidence']).get('recognition', [])
-            audio_report = reconcile(audio_toc, observations, metadata, disc_id)
-            if error:
-                audio_report['catalogue_error'] = error
+            audio_report = reconcile_audio(audio_toc, observations, catalogue, disc_id)
+            if catalogue_error:
+                audio_report['catalogue_error'] = catalogue_error
             store.record(cycle, 'audio_metadata', audio_report)
+            if settled:
+                store.record(cycle, 'vision_skipped', 'MusicBrainz identifies this disc')
         if category in ('movie', 'tv'):
             from .subtitles import analyze_subtitles
             store.record(cycle, 'subtitle_evidence',

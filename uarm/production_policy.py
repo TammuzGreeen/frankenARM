@@ -66,6 +66,20 @@ def completeness(store, cycle, category, presentation_report=None):
     return problems
 
 
+def catalogue_identity(scope, category):
+    """A decision settled by the catalogue alone; the vision engines are not consulted."""
+    audio = scope.get('audio_metadata')
+    if (category not in ('music', 'audiobook') or not isinstance(audio, dict) or
+            audio.get('authoritative') is not True or
+            audio.get('facts', {}).get('category') != category):
+        return None
+    fields = {**audio['facts'], 'disc_format': scope.get('disc_format')}
+    return {'confidence': 'HIGH', 'fields': fields, 'observations': [], 'conflicts': {},
+            'unresolved': [], 'masterlist': 'not needed',
+            'missing': [] if scope.get('disc_format') == 'cd' else ['physical CD format'],
+            'basis': 'physically corroborated MusicBrainz disc ID'}
+
+
 def release_facts(category, fields, source, selected, *, explicit=None, engram=None, presentation=None):
     facts = {'source_id': source}
     if category == 'movie':
@@ -90,10 +104,19 @@ def release_facts(category, fields, source, selected, *, explicit=None, engram=N
         facts['episode'] = episode
     elif category in ('music', 'audiobook'):
         facts['track'] = source
+        title = fields.get('track_titles', {}).get(str(source))
+        if title:
+            facts.update(track_title=title, track_total=len(selected))
+        for key in ('year', 'disc_total') + (('disc',) if category == 'music' else ()):
+            if fields.get(key):
+                facts[key] = fields[key]
         if category == 'music':
             facts.update(artist=fields['artist'], album=fields['album'])
         else:
-            facts.update(book=fields['book'], author=fields['author'])
+            facts['book'] = fields['book']
+            for key in ('author', 'artist'):  # The catalogue supplies performers, not authors.
+                if fields.get(key):
+                    facts[key] = fields[key]
             if fields.get('disc'):
                 facts['part'] = fields['disc']
     if presentation:
@@ -147,7 +170,8 @@ async def assess(store, cycle, *, publish_root, masterlist=None, engram=None,
         if row_source['state'] != 'complete' or source_evidence.get('verified') is not True:
             source_problems.append('source failed technical verification')
         result = None
-        decision = reconcile(observations, category=category,
+        authoritative = catalogue_identity(scope, category)
+        decision = authoritative or reconcile(observations, category=category,
             disc_format=scope.get('disc_format'), masterlists=masterlist or (),
             source_id=sid)
         if category in ('movie', 'tv') and engram is not None and (
@@ -169,7 +193,7 @@ async def assess(store, cycle, *, publish_root, masterlist=None, engram=None,
             support.get('kind') in ('subtitle-match','audio-fingerprint') and
             isinstance(support.get('confidence'), (float,int)) and
             support['confidence'] >= .9)
-        requires_third = bool(previous or decision['unresolved'] or decision['missing'] or
+        requires_third = not authoritative and bool(previous or decision['unresolved'] or decision['missing'] or
                               (decision['confidence'] != 'HIGH' and not engram_sufficient))
         adjudication = None
         if requires_third:
@@ -201,7 +225,7 @@ async def assess(store, cycle, *, publish_root, masterlist=None, engram=None,
             covered = {p['episode'] for p in presentation_report['sources'].values()}
             if covered != set(decision['fields']['episodes']):
                 blockers.append('presentation manifest does not cover the identified episode set')
-        if category in ('music', 'audiobook'):
+        if category in ('music', 'audiobook') and not authoritative:
             metadata = scope.get('audio_metadata', {}).get('facts', {})
             for key in ('artist', 'album') if category == 'music' else ('author', 'book', 'disc'):
                 if key in metadata and key in decision['fields'] and metadata[key] != decision['fields'][key]:

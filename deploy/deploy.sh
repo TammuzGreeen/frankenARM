@@ -34,5 +34,5 @@ trap - ERR
 install -m 0644 "$checkout"/deploy/uarm-*.service "$units/"
 systemctl --user daemon-reload
 systemctl --user restart uarm-camera-preview.service uarm-hardware.service
-"${compose[@]}" up -d --no-deps --no-build web
+"${compose[@]}" --profile ollama-bridge up -d --no-deps --no-build web ollama-bridge
 echo "deployed $tag ($commit); confirm 'all services on one commit' on the dashboard"

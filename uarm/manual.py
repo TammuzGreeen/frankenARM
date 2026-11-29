@@ -7,7 +7,9 @@ from pathlib import Path
 
 from .runtime import durable_json
 from .store import Store
-from .workflow import release
+from .audio_tags import planned_tags
+from .findings import correct
+from .workflow import destination, release
 
 
 def request(root, store, cycle, source, action, category=None, facts=None, *, actor='local-operator'):
@@ -37,6 +39,40 @@ def request(root, store, cycle, source, action, category=None, facts=None, *, ac
     folder = Path(root) / 'manual-requests'
     durable_json(folder / (identifier + '.json'), {'id':identifier, **payload})
     return {'state':'requested', 'id': identifier}
+
+
+def publish_all(root, store, cycle, category, facts, *, actor='local-operator'):
+    """Queue every finished track of an audio disc as a verified, tagged release.
+
+    Everything is checked before anything is queued; the host still verifies and
+    publishes each track on its own.
+    """
+    if category not in ('music', 'audiobook'):
+        raise ValueError('publishing all tracks is for audio discs')
+    record = correct(store, cycle, category, facts, actor=actor)
+    sources = store.sources(cycle)
+    tracks = [row['source_id'] for row in sources if row['state'] == 'complete']
+    if not tracks:
+        raise ValueError('no finished track is waiting for publication')
+    audio = json.loads(store.cycle(cycle)['evidence']).get('audio_metadata', {})
+    titles = audio.get('facts', {}).get('track_titles', {})
+    items = {}
+    for track in tracks:
+        item = {**{k: v for k, v in record['facts'].items() if k != 'episodes'},
+                'source_id': track, 'track': track, 'track_total': len(sources)}
+        if titles.get(str(track)):
+            item['track_title'] = titles[str(track)]
+        destination(category, item, track)
+        planned_tags(category, item)
+        items[track] = item
+    queued, refused = [], []
+    for track, item in items.items():
+        try:
+            queued.append(request(root, store, cycle, track, 'correct', category, item,
+                                  actor=actor)['id'])
+        except (ValueError, KeyError) as exc:
+            refused.append({'source_id': track, 'reason': str(exc)[:160]})
+    return {'queued': queued, 'refused': refused, 'not_ready': len(sources) - len(tracks)}
 
 
 def apply(root, store, entry, publish_root):

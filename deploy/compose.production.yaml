@@ -1,5 +1,7 @@
-# Applied on top of ../compose.yaml by deploy/deploy.sh. Only the web service is changed.
+# Applied on top of ../compose.yaml by deploy/deploy.sh: web and the model relay.
 services:
+  ollama-bridge:
+    image: uarm-web:${UARM_BUILD_COMMIT:?use deploy/deploy.sh}
   web:
     image: uarm-web:${UARM_BUILD_COMMIT:?use deploy/deploy.sh}
     environment:

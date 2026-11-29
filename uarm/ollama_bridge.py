@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 class Bridge(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, address, upstream, timeout=600):
+    def __init__(self, address, upstream, timeout=1200):
         parsed = urlsplit(upstream)
         if (parsed.scheme != 'http' or not parsed.hostname or not parsed.port or
                 parsed.username or parsed.password or parsed.path not in ('', '/') or
@@ -67,8 +67,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Content-Length', str(len(body)))
             self.end_headers()
             self.wfile.write(body)
-        except (OSError, ValueError):
-            self.send_error(502, 'local Ollama unavailable')
+        except (OSError, ValueError) as exc:
+            if isinstance(exc, TimeoutError) or isinstance(getattr(exc, 'reason', None), TimeoutError):
+                self.send_error(504, 'local Ollama did not answer in time')
+            else:
+                self.send_error(502, 'local Ollama unavailable')
 
     def log_message(self, *_):
         pass  # Never log images, prompts, URLs, model responses or credentials.
@@ -81,7 +84,8 @@ def main():
     upstream = os.environ.get('UARM_OLLAMA_UPSTREAM', '')
     if not upstream:
         parser.error('UARM_OLLAMA_UPSTREAM is required')
-    with Bridge(('0.0.0.0', args.port), upstream) as server:
+    timeout = int(os.environ.get('UARM_OLLAMA_BRIDGE_TIMEOUT') or 1200)
+    with Bridge(('0.0.0.0', args.port), upstream, timeout=timeout) as server:
         server.serve_forever()
 
 

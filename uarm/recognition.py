@@ -139,7 +139,8 @@ def may_still_be_running(exc):
     Timeouts, broken connections and anything else leave that unknown.
     """
     if isinstance(exc, urllib.error.HTTPError):
-        return False
+        # A relay's gateway errors say nothing about the model behind it.
+        return exc.code in (502, 503, 504)
     return isinstance(exc, (OSError, subprocess.TimeoutExpired, http.client.HTTPException))
 
 

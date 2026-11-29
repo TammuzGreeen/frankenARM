@@ -75,6 +75,7 @@ FIELDS = {
     'UARM_OLLAMA_UPSTREAM': ('url', ''),
     'UARM_OLLAMA_DOCKER_NETWORK': ('text', ''),
     'UARM_OLLAMA_BRIDGE_PORT': ('port', '18738'),
+    'UARM_OLLAMA_BRIDGE_TIMEOUT': ('positive', '1200'),
     'UARM_VISION_MODEL_1': ('text', ''),
     'UARM_VISION_MODEL_2': ('text', ''),
     'UARM_RECOGNITION_PROFILE': ('choice:custom,current-nuc,gpu-performance,gpu-qwen-alternative', 'custom'),
@@ -266,6 +267,8 @@ class Config:
             raise ConfigurationError('Engram requires endpoint, isolated staging and privacy checks')
         if v['UARM_ENGRAM_ENABLED'] and urlsplit(v['UARM_ENGRAM_URL']).hostname not in ('127.0.0.1', '::1'):
             raise ConfigurationError('Engram must be loopback-only')
+        if v['UARM_OLLAMA_UPSTREAM'] and v['UARM_OLLAMA_BRIDGE_TIMEOUT'] <= v['UARM_MODEL_TIMEOUT']:
+            raise ConfigurationError('UARM_OLLAMA_BRIDGE_TIMEOUT must exceed the model timeout')
         if v['UARM_OLLAMA_URL'] and (not v['UARM_VISION_MODEL_1'] or not v['UARM_VISION_MODEL_2'] or
                                     v['UARM_VISION_MODEL_1'] == v['UARM_VISION_MODEL_2']):
             raise ConfigurationError('Ollama requires two distinct configured models')

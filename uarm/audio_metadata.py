@@ -2,6 +2,8 @@
 
 Adapted from recognition_helper.audio_metadata: a catalogue candidate is
 evidence only when disc ID, TOC order and individual durations corroborate.
+When every candidate for this disc is corroborated and they agree, the catalogue
+is authoritative for audio identity and outranks the vision engines.
 """
 import base64
 import hashlib
@@ -26,7 +28,7 @@ def musicbrainz_disc_id(toc):
 def lookup(toc, *, opener=None):
     """Explicitly opted-in catalogue lookup; no photographs or files transmitted."""
     identifier = musicbrainz_disc_id(toc)
-    url = 'https://musicbrainz.org/ws/2/discid/' + identifier + '?inc=recordings+artists&fmt=json'
+    url = 'https://musicbrainz.org/ws/2/discid/' + identifier + '?inc=recordings+artist-credits+release-groups&fmt=json'
     request = urllib.request.Request(url, headers={'User-Agent': 'UARM/1.0 (local optical identification)'})
     opener = opener or urllib.request.urlopen
     with opener(request, timeout=12) as response:
@@ -39,6 +41,72 @@ def lookup(toc, *, opener=None):
 def _norm(value):
     return ' '.join(''.join(c for c in unicodedata.normalize('NFKD', str(value)).casefold()
                             if not unicodedata.combining(c)).split())
+
+
+SPOKEN = re.compile(r'\b(horspiel|hoerspiel|audio drama|audio play|audiobooks?|spoken ?word)\b')
+QUALIFIER = r'\b(volume|vol|part|book|band|teil|folge|chapter|disc|cd|cut|fassung|episode)\b'
+EDITION = (r'\b(edition|ausgabe|anniversary|collector|collectors|deluxe|remaster(?:ed)?|live|'
+           r'unabridged|uncut|ungek[uü]rzt|complete readings)\b')
+
+
+def common_work_title(values):
+    """A supplied title shared by all candidates; only edition subtitles may differ."""
+    if not values or any(not isinstance(v, str) or not v.strip() for v in values):
+        return None
+    shortest = min(values, key=lambda v: (len(_norm(v).split()), len(v)))
+    if all(_norm(v) == _norm(shortest) for v in values):
+        return shortest
+    suffixes = [v.split(':', 1)[1] for v in values if ':' in v]
+    if not suffixes or any(re.search(QUALIFIER, s, re.IGNORECASE) or
+                           not re.search(EDITION, s, re.IGNORECASE) for s in suffixes):
+        return None
+    bases = [v.split(':', 1)[0].strip() for v in values]
+    return bases[0] if all(_norm(v) == _norm(bases[0]) for v in bases) else None
+
+
+def artist_credit(release):
+    """Performer credit exactly as listed; it is not proof of authorship."""
+    credits = release.get('artist-credit')
+    if not isinstance(credits, list):
+        return release.get('artist-credit-phrase')
+    parts = []
+    for credit in credits:
+        if isinstance(credit, str):
+            parts.append(credit)
+        elif isinstance(credit, dict):
+            name = credit.get('name') or (credit.get('artist') or {}).get('name') or ''
+            parts.append(str(name) + str(credit.get('joinphrase') or ''))
+    return ''.join(parts).strip() or None
+
+
+def _agreed(candidates, field):
+    values = [c.get(field) for c in candidates]
+    if all(v not in (None, '') for v in values) and len({_norm(v) for v in values}) == 1:
+        return values[0]
+    return None
+
+
+def authority(candidates, unverified, sources):
+    """Identity fields the catalogue settles alone, or None."""
+    if not candidates or unverified:
+        return None
+    album = common_work_title([c['album'] for c in candidates])
+    artist = _agreed(candidates, 'artist')
+    if not album or not artist:
+        return None
+    titles = {}
+    for number in sources:
+        values = [c['track_titles'].get(str(number)) for c in candidates]
+        if len({_norm(v) for v in values if v}) > 1:
+            return None  # Candidates disagree on what a physical track is.
+        if all(values):
+            titles[str(number)] = values[0]
+    facts = {'album': album, 'artist': artist, 'track_titles': titles}
+    for field in ('year', 'disc', 'disc_total'):
+        value = _agreed(candidates, field)
+        if value is not None:
+            facts[field] = value
+    return facts
 
 
 def reconcile(toc, observations, catalogue=None, disc_id=None):
@@ -67,7 +135,7 @@ def reconcile(toc, observations, catalogue=None, disc_id=None):
               'physical_track_numbers': sorted(sources)}
     if not isinstance(catalogue, dict) or disc_id is None:
         return report
-    candidates = []
+    candidates, unverified = [], 0
     for release in catalogue.get('releases', []):
         if not isinstance(release, dict):
             continue
@@ -76,24 +144,50 @@ def reconcile(toc, observations, catalogue=None, disc_id=None):
                 continue
             if not any(isinstance(d, dict) and d.get('id') == disc_id for d in medium.get('discs', [])):
                 continue
+            offsets = [d.get('offsets') for d in medium['discs']
+                       if isinstance(d, dict) and d.get('id') == disc_id and d.get('offsets')]
+            if any(value != toc['offsets_frames'] for value in offsets):
+                continue
             tracks = medium.get('tracks', [])
             try:
                 numbers = [int(t['number']) for t in tracks]
                 if sorted(numbers) != sorted(sources) or len(set(numbers)) != len(numbers):
                     continue
-                for t in tracks:
-                    millis = t.get('length', t.get('recording', {}).get('length'))
-                    if millis is None or abs(float(millis) / 1000 -
-                            sources[int(t['number'])]['duration_frames'] / 75) > 2:
-                        raise ValueError('duration mismatch')
-            except (KeyError, ValueError, TypeError):
-                continue
-            candidates.append({'release_id': release.get('id'), 'album': release.get('title'),
-                               'artist': release.get('artist-credit-phrase'),
-                               'track_titles': {str(t['number']): t.get('recording', {}).get('title') or t.get('title')
-                                                for t in tracks}})
+                lengths = [t.get('length') or t.get('recording', {}).get('length') for t in tracks]
+                if any(millis is not None and abs(float(millis) / 1000 -
+                        sources[number]['duration_frames'] / 75) > 2
+                       for number, millis in zip(numbers, lengths)):
+                    continue  # Contradicts the physical disc.
+                if any(millis is None for millis in lengths):
+                    unverified += 1  # Plausible, so no other candidate may win by default.
+                    continue
+                year = str(release.get('date') or '')[:4]
+                candidates.append({'release_id': release.get('id'), 'album': release.get('title'),
+                    'artist': artist_credit(release),
+                    'year': int(year) if year.isdecimal() else None,
+                    'disc': medium.get('position'), 'disc_total': len(release.get('media', [])) or None,
+                    'spoken': bool(SPOKEN.search(_norm(' '.join([str(release.get('title') or ''),
+                        *map(str, (release.get('release-group') or {}).get('secondary-types') or [])])))),
+                    'track_titles': {str(t['number']): t.get('recording', {}).get('title') or t.get('title')
+                                     for t in tracks}})
+            except (KeyError, ValueError, TypeError, AttributeError):
+                unverified += 1
     report['catalogue'] = {'status': 'corroborated' if candidates else 'unmatched',
                            'disc_id': disc_id, 'candidates': candidates}
+    settled = authority(candidates, unverified, sources)
+    if settled:
+        spoken = any(c['spoken'] for c in candidates) or facts.get('category') == 'audiobook' and bool(SPOKEN.search(text))
+        for field in [*settled, 'category', 'book']:
+            conflicts.pop(field, None)
+        facts.update(settled, category='audiobook' if spoken else 'music')
+        for field in (*settled, 'category'):
+            provenance[field] = 'physically corroborated MusicBrainz disc ID'
+        if spoken:
+            facts['book'] = facts['album']
+            provenance['book'] = provenance['album']
+        report['conflicts'] = conflicts = {}
+        report['authoritative'] = True
+        return report
     if candidates:
         for field in ('album', 'artist'):
             values = [c[field] for c in candidates]

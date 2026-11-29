@@ -70,8 +70,9 @@ function cardSummary(row, node) {
   const counts = Object.entries(row.sources || {}).map(([state, count]) => `${count} ${state}`).join(', ');
   element('strong', `${row.created_at.slice(0, 16)} · ${row.corrected?.category || row.category} · ${row.state} · ${counts || 'no files'}`, text);
   if (row.corrected) element('p', `Your correction: ${Object.entries(row.corrected.facts).map(([key, value]) => `${findingNames[key] || key} ${shown(value)}`).join(' · ') || row.corrected.category}`, text).className = 'good';
+  if (row.catalogue) element('p', `MusicBrainz (authoritative): ${[row.catalogue.artist, row.catalogue.album, row.catalogue.year].filter(Boolean).join(' · ')}`, text).className = 'good';
   for (const engine of row.engines || []) element('p', engineLine(engine), text);
-  if (!(row.engines || []).length) element('p', row.simulated ? 'Synthetic cycle' : row.recognition_error || 'No engine findings recorded.', text).className = 'muted';
+  if (!(row.engines || []).length && !row.catalogue) element('p', row.simulated ? 'Synthetic cycle' : row.recognition_error || 'No engine findings recorded.', text).className = 'muted';
   if (row.problem) element('p', row.problem, text).className = 'bad';
 }
 function cycleList(rows, node, append = false) {
@@ -275,7 +276,9 @@ function findings(job, parent) {
   const corrected = facts.operator_findings;
   const section = element('div', '', parent); section.className = 'findings';
   element('h3', 'Engine findings', section);
-  if (!engines.length) element('p', facts.recognition_error || 'No engine findings recorded.', section);
+  const catalogue = facts.audio_metadata?.authoritative ? facts.audio_metadata.facts : null;
+  if (catalogue) element('p', `MusicBrainz identifies this disc: ${[catalogue.artist, catalogue.album, catalogue.year].filter(Boolean).join(' · ')}. It outranks the vision engines.`, section).className = 'good';
+  if (!engines.length) element('p', catalogue ? 'Vision engines were not needed.' : facts.recognition_error || 'No engine findings recorded.', section);
   for (const engine of engines) if (engine.error) element('p', `${engine.model}: ${engine.error}`, section).className = 'bad';
   if (engines.some(engine => Object.values(engine.fields || {}).some(informative))) {
     const table = element('table', '', section); table.textContent = '';
@@ -295,7 +298,7 @@ function findings(job, parent) {
   const select = document.createElement('select'); select.setAttribute('aria-label', 'Corrected category');
   for (const category of Object.keys(editableFields)) element('option', category, select).value = category;
   const first = engines.map(engine => engine.fields?.category).find(Boolean);
-  select.value = corrected?.category || (editableFields[first] ? first : editableFields[job.category] ? job.category : 'movie');
+  select.value = corrected?.category || catalogue?.category || (editableFields[first] ? first : editableFields[job.category] ? job.category : 'movie');
   form.appendChild(select);
   const fields = element('div', '', form);
   const draft = {};
@@ -305,7 +308,7 @@ function findings(job, parent) {
       const label = element('label', findingNames[name], fields);
       const input = document.createElement('input'); input.name = 'finding-' + name; input.autocomplete = 'off';
       const read = engines.map(engine => engine.fields?.[name]).find(informative);
-      const value = draft[name] ?? (corrected ? corrected.facts[name] : read);
+      const value = draft[name] ?? (corrected ? corrected.facts[name] : catalogue?.[name] ?? read);
       input.value = value === undefined ? '' : shown(value);
       if (name === 'episodes') input.placeholder = 'for example 1-4 or 1, 2, 5';
       if (['season','disc','year','part'].includes(name)) { input.type = 'number'; input.min = '0'; }
@@ -315,11 +318,13 @@ function findings(job, parent) {
   }
   select.addEventListener('change', () => { editing = true; render(); }); render();
   element('button', 'Save correction', form).type = 'submit';
+  const waiting = job.sources.filter(source => source.state === 'complete').length;
+  const all = element('button', `Publish all ${waiting} tracks`, form); all.type = 'button';
+  const showAll = () => { all.hidden = !waiting || facts.simulated || !['music','audiobook'].includes(select.value); };
+  select.addEventListener('change', showAll); showAll();
   const message = element('p', corrected ? `Saved ${new Date(corrected.at).toLocaleString()}.` : 'Prefilled from the engines; check against the photograph. Saving does not publish anything.', form);
   message.setAttribute('role', 'status');
-  form.addEventListener('submit', async event => {
-    event.preventDefault();
-    try {
+  function collect() {
       const values = {};
       for (const input of fields.querySelectorAll('input')) {
         const name = input.name.slice('finding-'.length), value = input.value.trim();
@@ -327,6 +332,25 @@ function findings(job, parent) {
         if (name === 'episodes') values[name] = episodeList(value);
         else values[name] = ['season','disc','year','part'].includes(name) ? Number(value) : value;
       }
+      return values;
+  }
+  all.addEventListener('click', async () => {
+    try {
+      const values = collect();
+      if (!window.confirm(`Publish all ${waiting} tracks as ${[values.artist || values.author, values.album || values.book].filter(Boolean).join(' · ')}? Each file is verified and tagged by the host.`)) return;
+      all.disabled = true;
+      const result = await api('/api/manual/publish-all', {method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({cycle:job.id, category:select.value, facts:values})});
+      editing = false; await detail(job.id, true); refresh();
+      // The page-level notice survives the entry redrawing as tracks publish.
+      notice(`${result.queued.length} tracks queued for the host to verify and publish.` +
+        result.refused.map(item => ` Track ${item.source_id}: ${item.reason}.`).join(''), result.refused.length > 0);
+    } catch (error) { message.textContent = error.message; all.disabled = false; }
+  });
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    try {
+      const values = collect();
       await api('/api/findings', {method:'POST', headers:{'Content-Type':'application/json'},
         body:JSON.stringify({cycle:job.id, category:select.value, facts:values})});
       editing = false; await detail(job.id, true); refresh();

@@ -40,6 +40,11 @@ from `deploy/production.env.example`. MakeMKV registration lives in
   pair published nothing and published nothing wrongly, at about 10 minutes per
   disc; it was **not** recommended for unattended publication. Expect discs to
   stay detained. Extraction does not wait for recognition.
+- `UARM_METADATA_PROVIDER=musicbrainz` sends an audio CD's disc ID to
+  musicbrainz.org. When every matching release agrees with the disc's track
+  layout and with each other, that identity is authoritative: the vision models
+  are skipped and the disc publishes automatically. Otherwise it is handled as
+  before. Wrong database entries are the remaining risk.
 - Engram and the third engine are disabled.
 - `UARM_MAKEMKV_NETWORK=bridge` lets MakeMKV go online while it scans and
   extracts, which it needs for keys of newly released Blu-rays; it may send disc
@@ -92,7 +97,8 @@ Output:
 
 - `/srv/uarm/detained/` — everything not proven safe to publish.
 - `/srv/uarm/released/{movies,tv,music,audiobooks}/YYYY-MM-DD/` — published only
-  with HIGH two-engine agreement and complete technical evidence.
+  with HIGH evidence (an authoritative audio catalogue match, or two-engine
+  agreement) and complete technical evidence.
 
 Open an entry under **Recent cycles** or **History** to see the disc photograph
 beside the engine findings, save a correction (this publishes nothing), and
