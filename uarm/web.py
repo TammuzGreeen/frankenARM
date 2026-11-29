@@ -22,6 +22,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from .scan import Title
 from .config import load
+from .findings import correct, summary
 from .masterlists import load as load_references
 from .runtime import durable_json, runtime_dir
 from .store import Store
@@ -244,6 +245,10 @@ class Handler(BaseHTTPRequestHandler):
             return None
         return folder
 
+    def _history(self, store, limit, offset):
+        return [summary(store, dict(row), self.server.state_root) for row in store.db.execute(
+            'SELECT * FROM cycles ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?', (limit, offset))]
+
     def _store(self):
         return Store(self.server.state_root / 'uarm.db')
 
@@ -393,9 +398,9 @@ class Handler(BaseHTTPRequestHandler):
             if not re.fullmatch(r'disc-[0-9a-f]{32}\.jpg', name):
                 self._send({'error': 'invalid snapshot'}, 400)
                 return
-            from .hardware import checked_snapshot, QualificationError
+            from .hardware import retained_snapshot, QualificationError
             try:
-                path = checked_snapshot(self.server.state_root, name)
+                path = retained_snapshot(self.server.state_root, name)
             except (ValueError, OSError, QualificationError):
                 self._send({'error': 'snapshot unavailable'}, 404)
                 return
@@ -471,8 +476,7 @@ class Handler(BaseHTTPRequestHandler):
                     time.time() - monitor_status['at'] > 30):
                 blockers.append('host hardware supervisor is not reporting a current heartbeat')
             with self._store() as store:
-                rows = [dict(r) for r in store.db.execute(
-                    "SELECT id,category,state,created_at FROM cycles ORDER BY created_at DESC,id DESC LIMIT 5")]
+                rows = self._history(store, 5, 0)
             armed = self.server.hardware_enabled and bool(self.server.hardware_drive and self.server.hardware_generic)
             socket_path = self.server.state_root / 'camera-preview.sock'
             self._send({'deployment': self.server.deployment(monitor_status),
@@ -506,9 +510,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._send({'error': 'invalid pagination'}, 400)
                 return
             with self._store() as store:
-                rows = [dict(r) for r in store.db.execute(
-                    'SELECT id,category,state,created_at FROM cycles ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?',
-                    (limit, offset))]
+                rows = self._history(store, limit, offset)
             self._send({'items': rows, 'limit': limit, 'offset': offset})
             return
         if route.path.startswith('/api/manual/requests/'):
@@ -869,6 +871,19 @@ class Handler(BaseHTTPRequestHandler):
             if task and loop and loop.is_running():
                 loop.call_soon_threadsafe(task.cancel)
             self._send({'cancellation_requested': True}, 202)
+            return
+        if self.path == '/api/findings':
+            try:
+                if set(body) != {'cycle', 'category', 'facts'}:
+                    raise ValueError('cycle, category and facts required')
+                with self._store() as store:
+                    record = correct(store, body['cycle'], body['category'], body['facts'],
+                        actor=self.server.config.web_auth_user if self.server.password else 'local-operator')
+                self._send(record)
+            except sqlite3.Error:
+                self._send({'error': 'state storage unavailable; correction not saved'}, 409)
+            except (KeyError, ValueError, TypeError) as exc:
+                self._send({'error': str(exc)[:180]}, 409)
             return
         if self.path == '/api/manual/action':
             from .manual import request

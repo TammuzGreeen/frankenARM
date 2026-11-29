@@ -1,6 +1,7 @@
 'use strict';
 const $ = id => document.getElementById(id);
 let activeCycle = null, offset = 0, activeTab = 'dashboard', editing = false;
+let detailPanel = null, detailShown = '';
 let pendingSnapshot = null;
 let cameraSince = 0;
 let cameraPauseUntil = 0;
@@ -42,14 +43,81 @@ function element(tag, text, parent) {
   parent.appendChild(node);
   return node;
 }
+const findingNames = {category:'Category', title:'Title', series:'Series', season:'Season', disc:'Disc',
+  episodes:'Episodes', year:'Year', edition:'Edition', artist:'Artist', album:'Album', author:'Author',
+  book:'Book', narrator:'Narrator', performer:'Performer', part:'Part', ambiguous:'Marked ambiguous'};
+const editableFields = {movie:['title','year','edition'], tv:['series','season','disc','episodes','edition'],
+  music:['artist','album','disc','year'], audiobook:['author','book','narrator','performer','part','disc']};
+const shown = value => Array.isArray(value) ? value.join(', ') : String(value);
+// Models fill unread fields with placeholders; those are not findings.
+const informative = value => value !== undefined && value !== false &&
+  !(typeof value === 'string' && ['', 'n/a', 'unknown', 'null'].includes(value.trim().toLowerCase()));
+function engineLine(engine) {
+  const name = engine.model.split(':')[0];
+  if (engine.error) return `${name}: no result (${engine.error})`;
+  const values = Object.entries(engine.fields).filter(([, value]) => informative(value))
+    .map(([key, value]) => `${findingNames[key] || key} ${shown(value)}`);
+  return `${name}: ${values.join(' · ') || 'nothing identified'}`;
+}
+function cardSummary(row, node) {
+  node.replaceChildren();
+  if (row.photo) {
+    const image = document.createElement('img'); image.className = 'thumb'; image.loading = 'lazy';
+    image.src = `/api/snapshots/${encodeURIComponent(row.photo)}`; image.alt = 'Retained disc photograph';
+    node.appendChild(image);
+  } else element('span', 'no photograph', node).className = 'thumb muted';
+  const text = element('div', '', node);
+  const counts = Object.entries(row.sources || {}).map(([state, count]) => `${count} ${state}`).join(', ');
+  element('strong', `${row.created_at.slice(0, 16)} · ${row.corrected?.category || row.category} · ${row.state} · ${counts || 'no files'}`, text);
+  if (row.corrected) element('p', `Your correction: ${Object.entries(row.corrected.facts).map(([key, value]) => `${findingNames[key] || key} ${shown(value)}`).join(' · ') || row.corrected.category}`, text).className = 'good';
+  for (const engine of row.engines || []) element('p', engineLine(engine), text);
+  if (!(row.engines || []).length) element('p', row.simulated ? 'Synthetic cycle' : row.recognition_error || 'No engine findings recorded.', text).className = 'muted';
+  if (row.problem) element('p', row.problem, text).className = 'bad';
+}
 function cycleList(rows, node, append = false) {
-  if (!append) node.replaceChildren();
+  // Reuse cards so a refresh never closes an open entry or discards edits.
+  const cards = new Map([...node.querySelectorAll(':scope > details')].map(card => [card.dataset.id, card]));
+  if (!append) for (const child of [...node.children]) {
+    if (child.tagName !== 'DETAILS' || !rows.some(row => row.id === child.dataset.id)) child.remove();
+  }
+  node.querySelector(':scope > p')?.remove();
+  for (const child of [...node.childNodes]) if (child.nodeType === Node.TEXT_NODE) child.remove();
   if (!rows.length && !append) element('p', 'No cycles yet.', node);
-  for (const row of rows) {
-    const button = element('button', `${row.created_at} · ${row.category} · ${row.state} · ${row.id.slice(0, 8)}`, node);
-    button.type = 'button';
-    button.addEventListener('click', () => detail(row.id));
-    node.appendChild(document.createTextNode(' '));
+  rows.forEach((row, index) => {
+    let card = cards.get(row.id);
+    if (!card) {
+      card = document.createElement('details'); card.className = 'cycle-card'; card.dataset.id = row.id;
+      const head = element('summary', '', card); head.textContent = '';
+      element('div', '', head).className = 'card-summary';
+      element('div', '', card).className = 'card-body';
+      head.firstChild.textContent = '';
+      card.addEventListener('toggle', () => {
+        const body = card.querySelector('.card-body');
+        if (!card.open) {
+          if (detailPanel === body) { activeCycle = null; detailPanel = null; editing = false; }
+          body.replaceChildren(); return;
+        }
+        for (const other of document.querySelectorAll('.cycle-card[open]')) if (other !== card) other.open = false;
+        $('detail').replaceChildren(); detailPanel = body; detail(row.id);
+      });
+      if (append) node.appendChild(card);
+    }
+    const signature = JSON.stringify(row);
+    if (card.dataset.signature !== signature) {
+      cardSummary(row, card.querySelector('.card-summary')); card.dataset.signature = signature;
+    }
+    if (!append && node.children[index] !== card) node.insertBefore(card, node.children[index] || null);
+  });
+}
+function syncCards(job) {
+  // History is not polled: bring its entry up to date with the job just read.
+  for (const card of document.querySelectorAll('.cycle-card')) {
+    if (card.dataset.id !== job.id || !card.dataset.signature) continue;
+    const sources = {};
+    for (const source of job.sources) sources[source.state] = (sources[source.state] || 0) + 1;
+    const row = {...JSON.parse(card.dataset.signature), state: job.state, category: job.category,
+      sources, corrected: job.evidence?.operator_findings || null};
+    cardSummary(row, card.querySelector('.card-summary')); card.dataset.signature = JSON.stringify(row);
   }
 }
 function releaseSummary(deployment) {
@@ -116,8 +184,14 @@ async function detail(id, quiet = false) {
     if (!quiet) editing = false;
     const job = await api(`/api/cycles/${encodeURIComponent(id)}`);
     if (quiet && (editing || activeCycle !== id)) return;
+    const panel = detailPanel?.isConnected ? detailPanel : $('detail');
+    // An unchanged job is left alone, so opened disclosures stay open.
+    const signature = JSON.stringify(job);
+    if (quiet && signature === detailShown && panel.childElementCount) return;
+    detailShown = signature;
     activeCycle = id;
-    const panel = $('detail'); panel.replaceChildren();
+    syncCards(job);
+    panel.replaceChildren();
     element('h2', `Cycle ${id.slice(0, 12)} · ${job.category} · ${job.state}`, panel);
     const facts = job.evidence || {};
     const layout = element('div', '', panel); layout.className = 'detained-editor';
@@ -135,6 +209,7 @@ async function detail(id, quiet = false) {
       element('p', 'Open photograph for independent full-resolution zoom.', photograph);
     } else element('p', 'No retained photograph is available.', photograph);
     element('p', `Drive: ${job.drive} · physical format: ${facts.disc_format || 'unknown'} (not editable)`, photograph);
+    findings(job, reviewPanel);
     const evidence = element('details', '', photograph);
     element('summary', 'Raw recognition, OCR, drive identifiers and audit evidence', evidence);
     element('pre', JSON.stringify(facts, null, 2), evidence);
@@ -147,7 +222,11 @@ async function detail(id, quiet = false) {
       element('p', 'Audio TOC and candidate metadata (review before release):', panel);
       element('pre', JSON.stringify(facts.audio_metadata, null, 2), panel);
     }
-    if (facts.manual_history) element('pre', `Manual history: ${JSON.stringify(facts.manual_history, null, 2)}`, panel);
+    if (facts.manual_history) {
+      const past = element('details', '', panel);
+      element('summary', `Manual history (${facts.manual_history.length})`, past);
+      element('pre', JSON.stringify(facts.manual_history, null, 2), past);
+    }
     const pendingId = facts.manual_history?.at(-1)?.facts?.request_id;
     if (pendingId) {
       try {
@@ -187,8 +266,83 @@ async function detail(id, quiet = false) {
       const button = element('button', 'Review / assign this source', wrap);
       button.type = 'button'; button.addEventListener('click', () => review(job, row, wrap));
     }
-    if (!quiet) panel.scrollIntoView({behavior:'smooth'});
+    if (!quiet) (panel.closest('.cycle-card') || panel).scrollIntoView({behavior:'smooth', block:'start'});
   } catch (err) { notice(err.message, true); }
+}
+function findings(job, parent) {
+  const facts = job.evidence || {};
+  const engines = (facts.recognition || []).filter(row => row && typeof row === 'object');
+  const corrected = facts.operator_findings;
+  const section = element('div', '', parent); section.className = 'findings';
+  element('h3', 'Engine findings', section);
+  if (!engines.length) element('p', facts.recognition_error || 'No engine findings recorded.', section);
+  for (const engine of engines) if (engine.error) element('p', `${engine.model}: ${engine.error}`, section).className = 'bad';
+  if (engines.some(engine => Object.values(engine.fields || {}).some(informative))) {
+    const table = element('table', '', section); table.textContent = '';
+    const head = element('tr', '', table); head.textContent = '';
+    element('th', 'Field', head);
+    for (const engine of engines) element('th', String(engine.model || 'engine').split(':')[0], head);
+    for (const key of Object.keys(findingNames)) {
+      if (!engines.some(engine => informative(engine.fields?.[key]))) continue;
+      const line = element('tr', '', table); line.textContent = '';
+      element('th', findingNames[key], line);
+      for (const engine of engines) element('td', informative(engine.fields?.[key]) ? shown(engine.fields[key]) : '—', line);
+    }
+  }
+  if (['captured','scanning','extracting','recognizing'].includes(job.state)) return;
+  element('h3', 'Your correction', section);
+  const form = element('form', '', section); form.textContent = '';
+  const select = document.createElement('select'); select.setAttribute('aria-label', 'Corrected category');
+  for (const category of Object.keys(editableFields)) element('option', category, select).value = category;
+  const first = engines.map(engine => engine.fields?.category).find(Boolean);
+  select.value = corrected?.category || (editableFields[first] ? first : editableFields[job.category] ? job.category : 'movie');
+  form.appendChild(select);
+  const fields = element('div', '', form);
+  const draft = {};
+  function render() {
+    fields.replaceChildren();
+    for (const name of editableFields[select.value]) {
+      const label = element('label', findingNames[name], fields);
+      const input = document.createElement('input'); input.name = 'finding-' + name; input.autocomplete = 'off';
+      const read = engines.map(engine => engine.fields?.[name]).find(informative);
+      const value = draft[name] ?? (corrected ? corrected.facts[name] : read);
+      input.value = value === undefined ? '' : shown(value);
+      if (name === 'episodes') input.placeholder = 'for example 1-4 or 1, 2, 5';
+      if (['season','disc','year','part'].includes(name)) { input.type = 'number'; input.min = '0'; }
+      input.addEventListener('input', () => { editing = true; draft[name] = input.value; });
+      label.appendChild(input);
+    }
+  }
+  select.addEventListener('change', () => { editing = true; render(); }); render();
+  element('button', 'Save correction', form).type = 'submit';
+  const message = element('p', corrected ? `Saved ${new Date(corrected.at).toLocaleString()}.` : 'Prefilled from the engines; check against the photograph. Saving does not publish anything.', form);
+  message.setAttribute('role', 'status');
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    try {
+      const values = {};
+      for (const input of fields.querySelectorAll('input')) {
+        const name = input.name.slice('finding-'.length), value = input.value.trim();
+        if (!value) continue;
+        if (name === 'episodes') values[name] = episodeList(value);
+        else values[name] = ['season','disc','year','part'].includes(name) ? Number(value) : value;
+      }
+      await api('/api/findings', {method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({cycle:job.id, category:select.value, facts:values})});
+      editing = false; await detail(job.id, true); refresh();
+      notice('Correction saved. Publish each title from its review form.');
+    } catch (error) { message.textContent = error.message; }
+  });
+}
+function episodeList(text) {
+  const result = [];
+  for (const part of text.split(',')) {
+    const match = part.trim().match(/^(\d{1,4})(?:\s*-\s*(\d{1,4}))?$/);
+    const start = Number(match?.[1]), end = Number(match?.[2] ?? match?.[1]);
+    if (!match || end < start || end - start > 199) throw Error('Episodes: use numbers or ranges such as 1-4.');
+    for (let value = start; value <= end; value++) result.push(value);
+  }
+  return result;
 }
 function review(job, row, wrap) {
   editing = true;
@@ -199,7 +353,8 @@ function review(job, row, wrap) {
   for (const category of ['movie','tv','music','audiobook']) {
     const option = element('option', category, select); option.value = category;
   }
-  select.value = job.category === 'unknown' ? 'movie' : job.category;
+  const corrected = job.evidence?.operator_findings;
+  select.value = corrected?.category || (job.category === 'unknown' ? 'movie' : job.category);
   form.appendChild(select);
   const fields = document.createElement('div'); form.appendChild(fields);
   const draft = {};
@@ -208,7 +363,10 @@ function review(job, row, wrap) {
     ...Object.assign({}, ...(job.evidence?.recognition || []).slice().reverse().map(o => o.fields || {})),
     ...(decision.fields || {})};
   const history = (job.evidence?.manual_history || []).filter(h => h.source_id === row.source_id);
-  Object.assign(suggested, history.at(-1)?.facts?.facts || {});
+  // The newer statement wins: this title's last action or the disc correction.
+  const last = history.at(-1);
+  const newer = corrected && (!last || corrected.at > last.at);
+  Object.assign(suggested, newer ? {} : corrected?.facts, last?.facts?.facts, newer ? corrected.facts : {});
   const message = element('p', '', form);
   const preview = element('button', 'Preview filename', form); preview.type = 'button';
   const submit = element('button', 'Queue verified host release', form); submit.type = 'submit';
@@ -311,6 +469,8 @@ for (const button of document.querySelectorAll('[data-tab]')) button.addEventLis
       body:JSON.stringify({enabled: button.dataset.tab === 'dataset'})});}
     catch (error) {notice(error.message, true); return;}
   }
+  for (const card of document.querySelectorAll('.cycle-card[open]')) card.open = false;
+  activeCycle = null; detailPanel = null; editing = false; $('detail').replaceChildren();
   activeTab = button.dataset.tab;
   for (const id of ['dashboard','history','dataset','settings']) $(id).hidden = id !== activeTab;
   if (activeTab === 'history') {offset = 0; history();}

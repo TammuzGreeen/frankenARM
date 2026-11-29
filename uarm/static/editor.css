@@ -5,7 +5,18 @@
 .detained-editor form button{margin:.3rem;min-height:44px}
 .detained-editor input,.detained-editor select{min-height:44px}
 .detained-editor details{margin:.8rem 0}
+.cycle-card{border:1px solid #456079;border-radius:8px;margin:.6rem 0;padding:.5rem}
+.cycle-card>summary{cursor:pointer}
+.card-body{min-width:0;overflow-wrap:anywhere}
+.card-summary{display:inline-grid;grid-template-columns:140px minmax(0,1fr);gap:1rem;vertical-align:top;width:calc(100% - 1.5rem)}
+.card-summary .thumb{width:140px;height:105px;object-fit:cover;border-radius:6px}
+.card-summary p{margin:.25rem 0;overflow-wrap:anywhere}
+.findings table{border-collapse:collapse;width:100%;table-layout:fixed}
+.findings th,.findings td{border:1px solid #456079;padding:.35rem;text-align:left;vertical-align:top;overflow-wrap:anywhere}
+.findings form button{margin:.3rem 0;min-height:44px}
 @media(max-width:600px){
+  .card-summary{grid-template-columns:90px minmax(0,1fr)}
+  .card-summary .thumb{width:90px;height:68px}
   .detained-editor{grid-template-columns:minmax(0,1fr)}
   .detained-editor aside{position:static}
   .detained-editor .photo{max-height:42vh}

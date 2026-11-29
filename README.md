@@ -89,8 +89,9 @@ Output:
 - `/srv/uarm/released/{movies,tv,music,audiobooks}/YYYY-MM-DD/` — published only
   with HIGH two-engine agreement and complete technical evidence.
 
-Detained items are corrected, published or deleted from the Web job detail; the
-supervisor performs the request. Camera focus is under **Settings** (continuous
+Open an entry under **Recent cycles** or **History** to see the disc photograph
+beside the engine findings, save a correction (this publishes nothing), and
+publish or delete each detained title; the supervisor performs the request. Camera focus is under **Settings** (continuous
 autofocus by default). The dataset tab suspends disc monitoring while in use.
 
 ## Troubleshooting

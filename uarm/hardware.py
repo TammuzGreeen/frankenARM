@@ -228,21 +228,29 @@ async def capture_snapshot(state_root, camera, *, fuser=subprocess.run,
     return ((saved, gray, frame, original) if with_original else (saved, gray, frame)) if with_frame else (saved, gray) if with_metrics else saved
 
 
-def checked_snapshot(root, filename):
+def retained_snapshot(root, filename):
+    """A retained disc photograph of any age that is safe to read."""
     if not isinstance(filename, str) or not re.fullmatch(r'disc-[0-9a-f]{32}\.jpg', filename):
         raise QualificationError('invalid retained photo ID')
     folder = Path(root).resolve() / 'snapshots'
     snapshot = folder / filename
     if (folder.is_symlink() or not folder.is_dir() or snapshot.is_symlink() or not snapshot.is_file() or
-            not 500 <= snapshot.stat().st_size <= 8 * 1024 * 1024 or
-            not 0 <= time.time() - snapshot.stat().st_mtime <= 900):
-        raise QualificationError('recent retained photo unavailable')
+            not 500 <= snapshot.stat().st_size <= 8 * 1024 * 1024):
+        raise QualificationError('retained photo unavailable')
     with snapshot.open('rb') as image:
         if image.read(2) != b'\xff\xd8':
             raise QualificationError('invalid retained JPEG')
         image.seek(-2, 2)
         if image.read(2) != b'\xff\xd9':
             raise QualificationError('invalid retained JPEG')
+    return snapshot
+
+
+def checked_snapshot(root, filename):
+    """A photograph fresh enough to authorize hardware work on its disc."""
+    snapshot = retained_snapshot(root, filename)
+    if not 0 <= time.time() - snapshot.stat().st_mtime <= 900:
+        raise QualificationError('recent retained photo unavailable')
     return snapshot
 
 
