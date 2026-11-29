@@ -41,6 +41,11 @@ from `deploy/production.env.example`. MakeMKV registration lives in
   disc; it was **not** recommended for unattended publication. Expect discs to
   stay detained. Extraction does not wait for recognition.
 - Engram and the third engine are disabled.
+- `UARM_MAKEMKV_NETWORK=bridge` lets MakeMKV go online while it scans and
+  extracts, which it needs for keys of newly released Blu-rays; it may send disc
+  data (including the drive serial) to its developer. The container then reaches
+  the internet and the LAN, but not the host's loopback services. It sees only
+  the run's work folder and the MakeMKV home. `none` keeps it offline.
 - Supervisor status, tray and insertion records live in `state/runtime/`,
   retained photos in `state/snapshots/` and references in `state/masterlists/`.
 - There is no benchmark mode. Earlier data under `state/benchmark*/` is only

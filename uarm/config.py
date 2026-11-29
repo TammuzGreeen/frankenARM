@@ -53,6 +53,7 @@ FIELDS = {
     'UARM_MAKEMKV_PATH': ('path', ''),
     'UARM_MAKEMKV_RUNTIME': ('choice:host,bookworm-container', 'host'),
     'UARM_MAKEMKV_IMAGE': ('text', 'uarm-rip-test:bookworm'),
+    'UARM_MAKEMKV_NETWORK': ('choice:none,bridge', 'none'),
     'UARM_MAKEMKV_INSTALL': ('path', ''),
     'UARM_MAKEMKV_SETTINGS': ('path', ''),
     'UARM_MAKEMKV_HOME': ('path', ''),

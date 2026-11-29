@@ -49,6 +49,33 @@ class ContainerMakeMKVTests(unittest.TestCase):
                 maker.command([str(binary), '--robot', str(base / 'outside')],
                               work, root / 'private' / 'home')
 
+    def test_network_is_offline_unless_bridge_and_never_the_host(self):
+        with tempfile.TemporaryDirectory(dir=STATE) as temp:
+            base = Path(temp).resolve()
+            work = base / 'state' / 'scans' / ('a' * 32)
+            work.mkdir(parents=True)
+            binary = base / 'tools' / 'bin' / 'makemkvcon'
+            binary.parent.mkdir(parents=True)
+            binary.touch()
+            drive = base / 'fake-drive'
+            drive.touch()
+            def command(**network):
+                maker = MakeMKV(str(binary), container={'production_root': str(base / 'state'),
+                    'detention_root': str(base / 'detained'), 'install': str(base / 'tools'),
+                    'drive': str(drive), 'generic': str(base / 'sg'), 'image': 'fixture',
+                    'run_id': 'a' * 32, **network})
+                return maker.command([str(binary), 'info'], work, work / '.makemkv-home')[0]
+            offline = command()
+            self.assertEqual(offline[offline.index('--network') + 1], 'none')
+            self.assertNotIn('--dns-search=.', offline)
+            online = command(network='bridge')
+            self.assertEqual(online[online.index('--network') + 1], 'bridge')
+            self.assertIn('--dns-search=.', online)
+            self.assertIn('--read-only', online)
+            self.assertEqual(len([part for part in online if part.startswith('type=bind,')]), 2)
+            with self.assertRaises(ExtractionError):
+                command(network='host')
+
     def test_forced_stop_requires_matching_run_label(self):
         with tempfile.TemporaryDirectory(dir=STATE) as temp:
             root = Path(temp)
@@ -88,7 +115,11 @@ class ContainerMakeMKVTests(unittest.TestCase):
                 'generic': str(base / 'fake-generic'), 'image': 'fixture',
                 'run_id': 'c' * 32})
             command, _ = maker.command([str(binary), 'mkv', str(folder)], folder, home)
-            self.assertIn('type=bind,src=' + str(detention) + ',dst=/detention', command)
+            self.assertIn(f'type=bind,src={folder},dst=/detention/' + 'b' * 32 + '/source-4', command)
+            self.assertIn(f'type=bind,src={home},dst=/production/private/makemkv-home', command)
+            mounted = [part.split(',')[1].removeprefix('src=') for part in command
+                       if part.startswith('type=bind,')]
+            self.assertEqual(sorted(mounted), sorted(map(str, (folder, home, binary.parent.parent))))
             self.assertEqual(command[-1], '/detention/' + 'b' * 32 + '/source-4')
             self.assertNotIn(str(release), ' '.join(command))
             self.assertNotIn('/released', ' '.join(command))

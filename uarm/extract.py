@@ -204,13 +204,25 @@ class MakeMKV:
         drive, generic = self.container['drive'], self.container['generic']
         image = self.container['image']
         cid_label = self.container['run_id']
-        command = ['sudo', '-n', 'docker', 'run', '--rm', '--network', 'none',
+        network = self.container.get('network', 'none')
+        if network not in ('none', 'bridge'):
+            raise ExtractionError('unsupported MakeMKV container network')
+        # Never the host network: UARM's loopback services stay unreachable.
+        # Without search domains, outside names cannot resolve to local hosts.
+        online = ['--dns-search=.'] if network == 'bridge' else []
+        # Mount only this run's work folder and the MakeMKV home, never the
+        # state tree, its database and secrets, or other detained media.
+        shared = [work]
+        if home and not Path(home).resolve().is_relative_to(work):
+            shared.append(Path(home).resolve())
+        mounts = [part for path in shared for part in
+                  ('--mount', f'type=bind,src={path},dst={translate(path)}')]
+        command = ['sudo', '-n', 'docker', 'run', '--rm', '--network', network, *online,
             '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
             '--group-add', str(Path(drive).stat().st_gid),
             '--device', drive, '--device', generic,
             '--tmpfs', '/tmp:size=64m,nosuid,nodev',
-            '--mount', f'type=bind,src={scope},dst=/production',
-            '--mount', f'type=bind,src={detention},dst=/detention',
+            *mounts,
             '--mount', f'type=bind,src={install},dst=/uarm-tools,readonly',
             '--cidfile', str(cid), '--label', f'org.uarm.rip.run={cid_label}',
             '-e', f'HOME={translate(home)}', '-e', 'LD_LIBRARY_PATH=/uarm-tools/lib',

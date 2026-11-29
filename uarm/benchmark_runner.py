@@ -15,7 +15,8 @@ from .drive_identity import DriveIdentityError, resolve as resolve_drive
 from .engram import EngramClient
 from .extract import AudioCD
 from .camera import Baseline, difference, frame_quality
-from .hardware import checked_snapshot, qualify_drive, qualify_when_free, rip_once
+from .hardware import (DriveLease, checked_snapshot, eject_scsi, qualify_drive, qualify_when_free,
+                       rip_once)
 from .masterlists import load as load_masterlists
 from .runtime import InsertionGate, durable_json, runtime_dir
 from .tray import LinuxTrayReader
@@ -244,6 +245,10 @@ def deployment_status(config):
             'engram_enabled': bool(getattr(config, 'engram_enabled', False))}
 
 
+class CycleFailed(RuntimeError):
+    """A disc cycle's failure, worded for the operator."""
+
+
 def patient_qualify(drive, generic):
     return qualify_when_free(drive, generic, qualify=qualify_drive)
 
@@ -350,6 +355,21 @@ async def run_forever(*, makemkv, makemkv_settings, ollama, models, engram,
     def record_disc(data):
         durable_json(last_disc, {**data, 'at': time.time()})
 
+    def release_failed_disc():
+        """Eject a disc whose cycle failed, under the same checks as after a rip."""
+        if not config.tray_auto:
+            return ''
+        try:
+            if LinuxTrayReader(drive)() != 4:
+                return ''  # Already open or empty, or not safely identifiable.
+            with DriveLease(production):
+                action = eject_scsi(drive, generic, qualify=patient_qualify)
+            durable_json(state / 'tray-last-action.json', {**action, 'at': time.time(),
+                         'drive': drive, 'after': 'failed disc cycle'})
+        except (OSError, ValueError, RuntimeError) as exc:
+            return f'The disc could not be ejected automatically ({str(exc)[:120]}); eject it by hand.'
+        return 'The disc was ejected.'
+
     async def process(photo):
         """Run one cycle and always leave a durable statement of its outcome."""
         insertion_id = uuid.uuid4().hex
@@ -357,9 +377,11 @@ async def run_forever(*, makemkv, makemkv_settings, ollama, models, engram,
         try:
             return await run_cycle(photo, insertion_id)
         except Exception as exc:
+            reason = (type(exc).__name__ + ': ' + str(exc))[:800]
+            released = await asyncio.to_thread(release_failed_disc)
             record_disc({'run_id': insertion_id, 'outcome': 'failed',
-                         'reason': (type(exc).__name__ + ': ' + str(exc))[:900]})
-            raise
+                         'reason': ' '.join(filter(None, [reason, released]))})
+            raise CycleFailed(' '.join(filter(None, [reason, released]))) from exc
 
     async def run_cycle(photo, insertion_id):
         begun = time.time()
@@ -569,6 +591,8 @@ async def run_forever(*, makemkv, makemkv_settings, ollama, models, engram,
                            'error': 'Waiting for optical drive',
                            'recovery': [str(exc)]})
             return
+        except CycleFailed as exc:
+            report_status({'state': 'blocked', 'error': str(exc)[:900]})
         except Exception as exc:
             report_status({'state': 'blocked',
                                     'error': type(exc).__name__ + ': ' + str(exc)[:160]})

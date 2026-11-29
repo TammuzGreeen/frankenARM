@@ -343,6 +343,7 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
                     raise QualificationError('Bookworm container runtime unavailable')
                 container = {'install': str(install), 'drive': str(drive),
                              'generic': str(generic), 'image': config.makemkv_image,
+                             'network': config.makemkv_network,
                              'run_id': os.urandom(16).hex(),
                              'production_root': str(state_root),
                              'detention_root': str(config.path('detention_dir'))}
@@ -388,7 +389,8 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
                     'drive': str(drive), 'attempts': attempts,
                     'status': 'detained_without_ripping', 'reason': 'physical video format unresolved'})
                 raise QualificationError(' '.join(
-                    ['physical video format unresolved; no ripping attempted.', *problems]))
+                    [f'MakeMKV could not read this disc: {"; ".join(problems)}.' if problems else '',
+                     'physical video format unresolved; no ripping attempted.']).strip())
         else:
             extractor = AudioCD(str(drive), enabled=True, discid=config.cd_disc_id,
                                 reader=config.cd_paranoia, encoder=config.flac)

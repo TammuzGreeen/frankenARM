@@ -403,6 +403,13 @@ class HardwareTests(unittest.TestCase):
             outcome = disc_outcome(store.sources(cycle), evidence)
             self.assertEqual((outcome['outcome'], outcome['reason']), ('nothing_extracted', reason))
 
+    def test_unknown_disc_key_is_stated(self):
+        problems = scan_problems([
+            'MSG:3303,16777216,0,"The volume key is unknown for this disc - video can\'t be decrypted","x"',
+            'MSG:5010,0,0,"Failed to open disc","Failed to open disc"'])
+        self.assertEqual(problems, ["The volume key is unknown for this disc - video can't be decrypted",
+                                    'Failed to open disc'])
+
     def test_copy_protection_probe_is_hidden_only_when_direct_access_follows(self):
         probe = ('MSG:2003,0,3,"x","x","Scsi error - ILLEGAL REQUEST:READ OF SCRAMBLED SECTOR '
                  'WITHOUT AUTHENTICATION","DRIVE","1048576"')

@@ -69,7 +69,10 @@ class SupervisorIntegrationTests(unittest.TestCase):
     def test_failed_cycle_keeps_its_reason_after_later_status_reports(self):
         self.run_one_cycle(fail=True)
 
-    def run_one_cycle(self, *, fail):
+    def test_failed_eject_after_a_failed_cycle_asks_for_a_manual_eject(self):
+        self.run_one_cycle(fail=True, eject_error=ValueError('optical medium mounted'))
+
+    def run_one_cycle(self, *, fail, eject_error=None):
         with tempfile.TemporaryDirectory(dir=STATE) as temporary:
             root = Path(temporary)
             (root / 'snapshots').mkdir()
@@ -82,7 +85,12 @@ class SupervisorIntegrationTests(unittest.TestCase):
                 'UARM_STATE': str(root), 'UARM_DETENTION_DIR': str(root / 'detained'),
                 'UARM_LIBRARY_DIR': str(root / 'released'), 'UARM_DRIVE': '/dev/sr0',
                 'UARM_GENERIC': '/dev/sg0', 'UARM_CAMERA': '/dev/video0'})
-            events, completed = [], {}
+            events, completed, ejects = [], {}, []
+            def eject(drive, generic, **_kwargs):
+                ejects.append((drive, generic))
+                if eject_error:
+                    raise eject_error
+                return {'action': 'open', 'observed_status': 2}
 
             class Reader:
                 def __init__(self, _drive):
@@ -140,7 +148,8 @@ class SupervisorIntegrationTests(unittest.TestCase):
                   patch('uarm.benchmark_runner.qualify_drive', lambda *_: None),
                   patch('uarm.benchmark_runner.load_masterlists', lambda *_: {}),
                   patch('uarm.benchmark_runner.two_local', vision),
-                  patch('uarm.benchmark_runner.rip_once', rip)):
+                  patch('uarm.benchmark_runner.rip_once', rip),
+                  patch('uarm.benchmark_runner.eject_scsi', eject)):
                 with self.assertRaises(asyncio.CancelledError):
                     asyncio.run(run_forever(makemkv='unused', makemkv_settings='unused',
                         ollama='http://127.0.0.1:11434', models=('one', 'two'),
@@ -152,6 +161,9 @@ class SupervisorIntegrationTests(unittest.TestCase):
                 last = json.loads((root / 'runtime' / 'last-disc.json').read_text())
                 self.assertEqual(last['outcome'], 'failed')
                 self.assertIn('physical video format unresolved', last['reason'])
+                self.assertEqual(ejects, [('/dev/sr0', '/dev/sg0')])
+                self.assertIn('eject it by hand' if eject_error else 'The disc was ejected.',
+                              last['reason'])
                 return
             later = json.loads((root / 'runtime' / 'monitor-status.json').read_text())
             self.assertEqual(later['state'], 'awaiting_empty_tray_reset')
@@ -165,3 +177,4 @@ class SupervisorIntegrationTests(unittest.TestCase):
             self.assertEqual(last['reason'], status['error'])
             self.assertFalse(status['engram_enabled'])
             self.assertIn('commit', status['software'])
+            self.assertEqual(ejects, [])  # The rip itself owns the normal eject.

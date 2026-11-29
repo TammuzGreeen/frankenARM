@@ -33,7 +33,7 @@ def duration_seconds(value):
 
 def scan_problems(messages, *, limit=8):
     """Readable MakeMKV warnings that explain missing titles; nothing is inferred."""
-    skipped, unreadable = [], []
+    refused, skipped, unreadable = [], [], []
     # MakeMKV probes a protected disc before switching to direct access (1011,
     # 3007); that refused read is expected when the switch follows.
     direct = max((index for index, line in enumerate(messages)
@@ -41,17 +41,21 @@ def scan_problems(messages, *, limit=8):
     for index, line in enumerate(messages):
         if index < direct and 'SCRAMBLED SECTOR WITHOUT AUTHENTICATION' in line:
             continue
-        if not line.startswith(('MSG:3015,', 'MSG:2003,')):
+        # 3303 unknown disc key, 5010 open failed, 5021/5055 program or key expired.
+        if not line.startswith(('MSG:3015,', 'MSG:2003,', 'MSG:3303,', 'MSG:5010,',
+                                'MSG:5021,', 'MSG:5055,')):
             continue
         try:
             row = next(csv.reader([line[4:]], strict=True))
             if row[0] == '3015':
                 skipped.append(row[3][:200])
+            elif row[0] != '2003':
+                refused.append(row[3][:200])
             else:  # parameters: error, drive description (omitted), byte offset
                 unreadable.append(f'Read error at byte {int(row[7])}: {row[5][:160]}')
         except (ValueError, IndexError, csv.Error):
             continue
-    return list(dict.fromkeys(skipped + unreadable))[:limit]
+    return list(dict.fromkeys(refused + skipped + unreadable))[:limit]
 
 
 def extraction_messages(lines, *, limit=6):
