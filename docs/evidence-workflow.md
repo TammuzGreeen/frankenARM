@@ -1,9 +1,9 @@
 # Unattended evidence workflow (2026-11-24)
 
 Production's optical drive, paired generic node and host camera remain subject to
-the pinned-serial, ownership, fresh-insertion and retained-photo gates. A USB bridge
-that hides the pinned serial keeps the supervisor waiting; never replace the serial
-with the bridge's reported placeholder. An unknown media type or MakeMKV `CINFO:1`
+the pinned-serial, ownership, fresh-insertion and retained-photo gates. The serial is
+read from the drive firmware through MakeMKV (see `configuration.md`); never use
+the USB bridge's reported placeholder. An unknown media type or MakeMKV `CINFO:1`
 video format is rechecked a bounded number of times, recorded under
 `state/insertions/` or `state/format-attempts/`, and **not ripped**. A CDDA TOC
 proves audio format; vision cannot select the physical rip mechanism.
