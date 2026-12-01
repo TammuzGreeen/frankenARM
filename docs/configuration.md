@@ -41,6 +41,27 @@ deployment checkpoints do not override those production gates.
    dedicated MakeMKV HOME and keeps its private settings out of scan/work
    directories. The initializer never overwrites an existing file. The path
    must be accessible as the runner UID in the Bookworm runtime.
+   UARM sets MakeMKV's data folder (`app_DataDir`) itself to
+   `<MakeMKV HOME>/.MakeMKV/data`; any `app_DataDir` line in the settings file
+   is replaced. MakeMKV's files there are reset to owner-only after every run.
+
+   **AACS keys (hashed keys).** `makemkvcon` 2.0.0 on Linux does not download
+   MakeMKV's hashed-key (HK) data by itself; the desktop GUI does. A newer
+   AACS disc then fails with *AACS key unknown: MakeMKV has no hashed-key (HK)
+   data for this disc* (MakeMKV `MSG:3303`) and nothing is ripped. To fix it,
+   open the disc once in desktop MakeMKV, copy `_private_data.tar` from the
+   desktop's **data folder** (Windows default: `C:\Users\<user>\Videos`, not
+   `%USERPROFILE%\.MakeMKV`, whose copy holds no keys) and run, while no rip is
+   in progress:
+
+   ```
+   python3 -m uarm.config import-makemkv-keys --env-file state/production.env --file <path>/_private_data.tar
+   ```
+
+   The archive is checked (plain tar, flat file names, at least one
+   `hkd_*.bin`), the current copy is kept as `_private_data.tar.bak-<UTC time>`
+   and the new one is installed with mode `0600`. Keep the archive private;
+   it never belongs in Git, chat or the image.
 5. Only when Engram is enabled, configure its loopback URL and **separate**
    staging path. Verify its persisted fingerprint/DiscDB contribution flags
    are all false; UARM rechecks before import. Default Web Compose mounts no

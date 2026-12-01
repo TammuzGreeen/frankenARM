@@ -445,6 +445,42 @@ class HardwareTests(unittest.TestCase):
                 self.assertEqual(evidence[f'policy_source_{source}']['classification'],
                                  'REMAIN_DETAINED')
 
+    def test_unknown_aacs_key_is_its_own_failure_with_remedy(self):
+        executable = self.root / 'private' / 'bin' / 'makemkvcon'
+        executable.parent.mkdir(parents=True)
+        (executable.parent.parent / 'lib').mkdir()
+        executable.write_text('fixture only')
+        executable.chmod(0o700)
+        messages = ['MSG:1011,0,1,"Using LibreDrive mode","x"',
+            'MSG:3303,0,0,"The volume key is unknown for this disc - video can\'t be decrypted","x"',
+            'MSG:5010,0,0,"Failed to open disc","Failed to open disc"']
+        class FakeMaker:
+            enabled = True
+            def __init__(self, *args, **kwargs):
+                pass
+            async def scan(self, disc_index, work):
+                work.mkdir(parents=True)
+                return {}, [], messages
+        async def no_sleep(_):
+            return None
+        with Store(self.root / 'uarm.db') as store, \
+             patch('uarm.hardware.MakeMKV', FakeMaker), \
+             patch('uarm.hardware.asyncio.sleep', no_sleep), \
+             patch('uarm.hardware.subprocess.run', return_value=SimpleNamespace(returncode=0, stdout='ok')), \
+             patch('uarm.hardware.require_space'), \
+             patch('uarm.hardware.shutil.which', return_value='/test/tool'):
+            with self.assertRaises(QualificationError) as raised:
+                asyncio.run(rip_once(store, self.root, category='movie',
+                    drive='/dev/sr0', generic='/dev/sg0', makemkv=str(executable),
+                    makemkv_settings=self.video_settings(), config=self.config,
+                    qualify=lambda *_: {'drive': '/dev/sr0', 'generic': '/dev/sg0', 'disc_index': 0}))
+        self.assertIn('AACS key unknown', str(raised.exception))
+        self.assertIn('import-makemkv-keys', str(raised.exception))
+        self.assertNotIn('physical video format unresolved', str(raised.exception))
+        attempts = list((self.root / 'format-attempts').glob('*.json'))
+        self.assertEqual(len(attempts), 1)
+        self.assertTrue(json.loads(attempts[0].read_text())['reason'].startswith('AACS key unknown'))
+
     def test_unknown_disc_key_is_stated(self):
         problems = scan_problems([
             'MSG:3303,16777216,0,"The volume key is unknown for this disc - video can\'t be decrypted","x"',

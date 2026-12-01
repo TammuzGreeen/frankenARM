@@ -18,7 +18,7 @@ from pathlib import Path
 from .camera import Webcam
 from .extract import AudioCD, MakeMKV, audio_inventory
 from .real import run_real
-from .scan import scan_problems
+from .scan import scan_problems, unknown_disc_key
 from .store import Store
 from .vision import two_local
 
@@ -172,6 +172,12 @@ def require_space(root, *, minimum_bytes):
         raise QualificationError('unsafe detention root')
     if shutil.disk_usage(root).free < minimum_bytes:
         raise QualificationError('insufficient detention space')
+
+
+AACS_KEY_UNKNOWN = 'AACS key unknown: MakeMKV has no hashed-key (HK) data for this disc'
+AACS_KEY_REMEDY = ('import a current _private_data.tar from a desktop MakeMKV data folder '
+                   'with "python3 -m uarm.config import-makemkv-keys --file <path>"; '
+                   'no ripping attempted.')
 
 
 def video_format(attributes):
@@ -368,12 +374,14 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
             attempts = []
             disc_format = None
             problems = []
+            key_unknown = False
             for index in range(config.format_retries + 1):
                 scan = state_root / 'scans' / os.urandom(16).hex()
                 try:
                     disc_metadata, inventory, scan_messages = await extractor.scan(
                         qualified['disc_index'], scan)
                     problems = scan_problems(scan_messages)
+                    key_unknown = key_unknown or unknown_disc_key(scan_messages)
                     disc_format = video_format(disc_metadata) if inventory else None
                     attempts.append({'scan_reference':str(scan), 'metadata':disc_metadata,
                                      'messages':scan_messages[:100], 'format':disc_format})
@@ -387,9 +395,13 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
             if not disc_format:
                 # Only the scan's explicit CINFO:1 media type is authoritative.
                 from .runtime import durable_json
+                reason = (AACS_KEY_UNKNOWN if key_unknown
+                          else 'physical video format unresolved')
                 durable_json(state_root / 'format-attempts' / (scan.name + '.json'), {
                     'drive': str(drive), 'attempts': attempts,
-                    'status': 'detained_without_ripping', 'reason': 'physical video format unresolved'})
+                    'status': 'detained_without_ripping', 'reason': reason})
+                if key_unknown:
+                    raise QualificationError(AACS_KEY_UNKNOWN + '; ' + AACS_KEY_REMEDY)
                 raise QualificationError(' '.join(
                     [f'MakeMKV could not read this disc: {"; ".join(problems)}.' if problems else '',
                      'physical video format unresolved; no ripping attempted.']).strip())
