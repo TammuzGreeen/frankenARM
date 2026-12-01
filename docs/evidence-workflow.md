@@ -8,14 +8,17 @@ video format is rechecked a bounded number of times, recorded under
 `state/insertions/` or `state/format-attempts/`, and **not ripped**. A CDDA TOC
 proves audio format; vision cannot select the physical rip mechanism.
 
-The two independent configurable local engines run on retained photographs.
+The two independent configurable engines run on retained photographs (local
+Ollama by default). Opt-in per-engine Claude Code/OpenCode subscription backends
+are described in [subscription recognition](subscription-recognition.md).
 Engine 1 supports `multimodal`, `ocr`, `ocr-text`, or `ocr-multimodal`;
 Engine 2 sees only the photographs. `ocr` alone returns text without a claimed
 identity. An unavailable OCR tool or model produces recorded uncertainty, not
 fabricated fields. Both engines retain prompt, raw response, image hashes and
 parse method; retries are bounded. Default engine choice is **not** a claim that
-Benchmark V6 has selected optimal models. Runtime third-engine credentials must
-be in a private, non-Git file. The third engine is disabled by default, answers
+Benchmark V6 has selected optimal models. API third-engine credentials must
+be in a private, non-Git file; subscription credentials stay client-managed.
+The third engine is disabled by default, answers
 blind before prior claims are disclosed, and must provide a separate explanatory
 adjudication; ambiguous and unavailable answers detain.
 

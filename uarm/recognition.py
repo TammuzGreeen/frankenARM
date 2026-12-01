@@ -58,6 +58,10 @@ def text_llm(endpoint, model, records, *, timeout, prompt):
 
 
 def engine_one(config, images):
+    if config.engine_1_provider != 'ollama':
+        from .subscription import observe_subscription
+        return observe_subscription(config, config.engine_1_provider, config.vision_model_1,
+                                    images, timeout=config.model_timeout)
     kind = config.engine_1_pipeline
     if kind == 'glm-ocr-multimodal':
         records = []
@@ -112,7 +116,19 @@ def engine_one(config, images):
 
 def uses_configured_engines(config):
     """A named profile, or an OCR pipeline, applies its own runtime options."""
-    return config.engine_1_pipeline != 'multimodal' or config.recognition_profile != 'custom'
+    return (config.engine_1_pipeline != 'multimodal' or config.recognition_profile != 'custom' or
+            config.engine_1_provider != 'ollama' or config.engine_2_provider != 'ollama')
+
+
+def engine_two(config, images):
+    if config.engine_2_provider != 'ollama':
+        from .subscription import observe_subscription
+        return observe_subscription(config, config.engine_2_provider, config.vision_model_2,
+                                    images, timeout=config.model_timeout)
+    return observe(config.ollama_url, config.vision_model_2, images,
+                   timeout=config.model_timeout, prompt_file=config.path('prompt_file'),
+                   max_image_bytes=config.image_max_bytes, options=model_options(config),
+                   keep_alive=config.model_keep_alive)
 
 
 def model_options(config):
@@ -163,11 +179,7 @@ async def two_engines(config, images):
         return {'engine': name, 'model': model, 'error': error, 'attempts': config.engine_retries + 1,
                 'remote_uncertain': uncertain, **({'raw': raw} if raw else {})}
     first = lambda: attempt('engine_1', config.vision_model_1, lambda: engine_one(config, images))
-    second = lambda: attempt('engine_2', config.vision_model_2, lambda: observe(
-            config.ollama_url, config.vision_model_2, images,
-            timeout=config.model_timeout, prompt_file=config.path('prompt_file'),
-            max_image_bytes=config.image_max_bytes, options=model_options(config),
-            keep_alive=config.model_keep_alive))
+    second = lambda: attempt('engine_2', config.vision_model_2, lambda: engine_two(config, images))
     if config.recognition_sequential:
         result = await first()
         # A transport timeout does not prove that the remote runner stopped.

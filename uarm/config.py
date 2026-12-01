@@ -78,6 +78,14 @@ FIELDS = {
     'UARM_OLLAMA_BRIDGE_TIMEOUT': ('positive', '1200'),
     'UARM_VISION_MODEL_1': ('text', ''),
     'UARM_VISION_MODEL_2': ('text', ''),
+    'UARM_ENGINE_1_PROVIDER': ('choice:ollama,claude-code,opencode', 'ollama'),
+    'UARM_ENGINE_2_PROVIDER': ('choice:ollama,claude-code,opencode', 'ollama'),
+    'UARM_ENGINE_1_MODEL': ('text', ''),
+    'UARM_ENGINE_2_MODEL': ('text', ''),
+    'UARM_ENGINE_3_PROVIDER': ('choice:,none,openai-compatible,ollama,claude-code,opencode', ''),
+    'UARM_ENGINE_3_MODEL': ('text', ''),
+    'UARM_CLAUDE_EXECUTABLE': ('command', 'claude'),
+    'UARM_OPENCODE_EXECUTABLE': ('command', 'opencode'),
     'UARM_RECOGNITION_PROFILE': ('choice:custom,current-nuc,gpu-performance,gpu-qwen-alternative', 'custom'),
     'UARM_ENGINE_1_PIPELINE': ('choice:multimodal,ocr,ocr-text,ocr-multimodal,glm-ocr-multimodal', 'multimodal'),
     'UARM_OCR_MODEL': ('text', 'glm-ocr:q8_0'),
@@ -91,7 +99,7 @@ FIELDS = {
     'UARM_OCR_EXECUTABLE': ('command', 'tesseract'),
     'UARM_OCR_TIMEOUT': ('positive', '30'),
     'UARM_ENGINE_RETRIES': ('nonnegative', '1'),
-    'UARM_THIRD_PROVIDER': ('choice:none,openai-compatible', 'none'),
+    'UARM_THIRD_PROVIDER': ('choice:none,openai-compatible,ollama,claude-code,opencode', 'none'),
     'UARM_THIRD_URL': ('endpoint', ''),
     'UARM_THIRD_MODEL': ('text', ''),
     'UARM_THIRD_API_KEY_FILE': ('path', ''),
@@ -222,10 +230,22 @@ class Config:
             raise ConfigurationError('presentation verification limits exceed bounded CPU/deadline budget')
         if v['UARM_FORMAT_RETRIES'] > 2:
             raise ConfigurationError('format scans must remain bounded')
-        if v['UARM_THIRD_PROVIDER'] != 'none' and (
+        if v['UARM_THIRD_PROVIDER'] == 'openai-compatible' and (
                 not v['UARM_THIRD_MODEL'] or not v['UARM_THIRD_URL'] or
                 not v['UARM_THIRD_API_KEY_FILE']):
             raise ConfigurationError('third engine needs model, HTTPS endpoint and private credential file')
+        if v['UARM_THIRD_PROVIDER'] != 'none' and not v['UARM_THIRD_MODEL']:
+            raise ConfigurationError('third engine needs a model')
+        if v['UARM_THIRD_PROVIDER'] == 'ollama' and not v['UARM_OLLAMA_URL']:
+            raise ConfigurationError('local third engine needs an Ollama URL')
+        if v['UARM_ENGINE_1_PROVIDER'] != 'ollama' and v['UARM_ENGINE_1_PIPELINE'] != 'multimodal':
+            raise ConfigurationError('subscription Engine 1 requires multimodal; OCR pipelines stay local')
+        for i in (1, 2, 3):
+            provider, model = v[f'UARM_ENGINE_{i}_PROVIDER'], v[f'UARM_ENGINE_{i}_MODEL']
+            if provider != 'none' and provider != 'ollama' and not model:
+                raise ConfigurationError(f'Engine {i} needs an explicit model')
+            if provider == 'opencode' and not model.startswith('openai/'):
+                raise ConfigurationError('OpenCode model must use openai/model[#variant]')
         for name in ('temp_dir', 'audio_temp'):
             if self.path(name):
                 raise ConfigurationError('separate ' + name + ' not supported; configure UARM_STATE instead')
@@ -269,9 +289,11 @@ class Config:
             raise ConfigurationError('Engram must be loopback-only')
         if v['UARM_OLLAMA_UPSTREAM'] and v['UARM_OLLAMA_BRIDGE_TIMEOUT'] <= v['UARM_MODEL_TIMEOUT']:
             raise ConfigurationError('UARM_OLLAMA_BRIDGE_TIMEOUT must exceed the model timeout')
-        if v['UARM_OLLAMA_URL'] and (not v['UARM_VISION_MODEL_1'] or not v['UARM_VISION_MODEL_2'] or
-                                    v['UARM_VISION_MODEL_1'] == v['UARM_VISION_MODEL_2']):
-            raise ConfigurationError('Ollama requires two distinct configured models')
+        configured = v['UARM_OLLAMA_URL'] or any(
+            v[f'UARM_ENGINE_{i}_PROVIDER'] != 'ollama' for i in (1, 2))
+        if configured and (not v['UARM_VISION_MODEL_1'] or not v['UARM_VISION_MODEL_2'] or
+                           v['UARM_VISION_MODEL_1'] == v['UARM_VISION_MODEL_2']):
+            raise ConfigurationError('recognition requires two distinct configured models')
         if v['UARM_OLLAMA_URL']:
             host = urlsplit(v['UARM_OLLAMA_URL']).hostname
             try:
@@ -282,8 +304,10 @@ class Config:
             if not local:
                 raise ConfigurationError('Ollama URL must use a verified local address')
         if hardware or v['UARM_HARDWARE_ENABLED']:
-            required = ('UARM_DRIVE', 'UARM_GENERIC', 'UARM_CAMERA', 'UARM_OLLAMA_URL',
+            required = ('UARM_DRIVE', 'UARM_GENERIC', 'UARM_CAMERA',
                         'UARM_VISION_MODEL_1', 'UARM_VISION_MODEL_2')
+            if any(v[f'UARM_ENGINE_{i}_PROVIDER'] == 'ollama' for i in (1, 2, 3)):
+                required += ('UARM_OLLAMA_URL',)
             missing = [key for key in required if not v[key]]
             if not v['UARM_HARDWARE_ENABLED']:
                 missing.insert(0, 'UARM_HARDWARE_ENABLED')
@@ -305,6 +329,14 @@ def load(path=None, *, environ=None, hardware=False, validate=True):
         source = {**profiles[profile], **source}
     values = {key: _convert(key, kind, source.get(key, default))
               for key, (kind, default) in FIELDS.items()}
+    # New names override legacy/profile names only for the selected engine.
+    for engine, legacy in ((1, 'VISION_MODEL_1'), (2, 'VISION_MODEL_2'), (3, 'THIRD_MODEL')):
+        if values[f'UARM_ENGINE_{engine}_MODEL']:
+            values['UARM_' + legacy] = values[f'UARM_ENGINE_{engine}_MODEL']
+        values[f'UARM_ENGINE_{engine}_MODEL'] = values['UARM_' + legacy]
+    if values['UARM_ENGINE_3_PROVIDER']:
+        values['UARM_THIRD_PROVIDER'] = values['UARM_ENGINE_3_PROVIDER']
+    values['UARM_ENGINE_3_PROVIDER'] = values['UARM_THIRD_PROVIDER']
     config = Config(values)
     return config.validate(hardware=hardware) if validate else config
 
@@ -360,20 +392,42 @@ def preflight(config, *, check_hardware=False, check_models=False):
              'place detention and publication on the same filesystem for exclusive hardlink release')
     if check_models:
         url = config.ollama_url
-        try:
-            parsed = urlsplit(url)
-            if parsed.hostname != 'ollama':
-                ip = ipaddress.ip_address(parsed.hostname)
-                if not ip.is_loopback and not ip.is_private:
-                    raise ValueError('not local')
-            with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(
-                    url.rstrip('/') + '/api/tags', timeout=config.request_timeout) as response:
-                import json
-                names = {model['name'] for model in json.load(response)['models']}
-            item('both Ollama models', {config.vision_model_1, config.vision_model_2} <= names,
-                 'pull the two configured models on the local Ollama service')
-        except (OSError, ValueError, TypeError, KeyError):
-            item('both Ollama models', False, 'verify the local Ollama URL and installed models')
+        local_models = {getattr(config, f'engine_{i}_model') for i in (1, 2, 3)
+                        if getattr(config, f'engine_{i}_provider') == 'ollama'}
+        if config.engine_1_pipeline == 'glm-ocr-multimodal':
+            local_models.add(config.ocr_model)
+        for provider in {config.engine_1_provider, config.engine_2_provider, config.third_provider}:
+            if provider == 'opencode':
+                from .opencode_isolation import qualified_request
+                try:
+                    with qualified_request(config, timeout=config.request_timeout):
+                        item('opencode recognition isolation (sign-in not tested)', True, '')
+                except (OSError, ValueError) as exc:
+                    item('opencode recognition isolation (sign-in not tested)', False, str(exc))
+                continue
+            if provider == 'claude-code':
+                from .subscription import executable
+                try:
+                    executable(config, provider)
+                    item(provider + ' executable (sign-in not tested)', True, '')
+                except ValueError:
+                    item(provider + ' executable (sign-in not tested)', False,
+                         'install the CLI for the runner and configure its executable path')
+        if local_models:
+            try:
+                parsed = urlsplit(url)
+                if parsed.hostname != 'ollama':
+                    ip = ipaddress.ip_address(parsed.hostname)
+                    if not ip.is_loopback and not ip.is_private:
+                        raise ValueError('not local')
+                with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(
+                        url.rstrip('/') + '/api/tags', timeout=config.request_timeout) as response:
+                    import json
+                    names = {model['name'] for model in json.load(response)['models']}
+                item('both Ollama models', local_models <= names,
+                     'pull the configured local models on the local Ollama service')
+            except (OSError, ValueError, TypeError, KeyError):
+                item('both Ollama models', False, 'verify the local Ollama URL and installed models')
         if config.engram_enabled:
             staging = config.path('engram_staging')
             item('Engram staging permissions',

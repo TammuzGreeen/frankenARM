@@ -15,6 +15,19 @@ class ThirdEngine:
 
     def _request(self, prompt, photos):
         config = self.config
+        if config.third_provider in ('claude-code', 'opencode'):
+            from .subscription import observe_subscription
+            return observe_subscription(config, config.third_provider, config.third_model,
+                                        photos, timeout=config.third_timeout, prompt=prompt)['raw']
+        if config.third_provider == 'ollama':
+            from tempfile import NamedTemporaryFile
+            from .vision import observe
+            with NamedTemporaryFile(mode='w', dir=config.path('state'), suffix='.txt') as file:
+                file.write(prompt)
+                file.flush()
+                return observe(config.ollama_url, config.third_model, photos,
+                               timeout=config.third_timeout, prompt_file=file.name,
+                               max_image_bytes=config.image_max_bytes)['raw']
         key = config.path('third_api_key_file')
         if key is None or key.is_symlink() or not key.is_file() or key.stat().st_mode & 0o077:
             raise ValueError('third-engine private credential unavailable')
@@ -47,7 +60,7 @@ class ThirdEngine:
             try:
                 raw = self.request(prompt, photos)
                 fields, method = recover(raw)
-                return {'model': self.config.third_model, 'fields': fields,
+                return {'model': self.config.third_model, 'provider': self.config.third_provider, 'fields': fields,
                         'raw': raw, 'parse_method': method, 'attempts': count + 1}
             except (OSError, ValueError, KeyError, IndexError) as exc:
                 error = type(exc).__name__ + ': ' + str(exc)[:120]
