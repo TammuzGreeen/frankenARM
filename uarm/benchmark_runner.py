@@ -291,9 +291,11 @@ def confirm_drive(config):
 
 async def run_forever(*, makemkv, makemkv_settings, ollama, models, engram,
                        samples=3, poll_seconds=2, masterlist_dir=None, config=None):
-    if (not ollama or len(models) != 2 or not all(models) or
+    if ((not ollama and (not config or any(
+            getattr(config, f'engine_{i}_provider') == 'ollama' for i in (1, 2)))) or
+            len(models) != 2 or not all(models) or
              models[0] == models[1]):
-        raise ValueError('hardware supervisor requires two distinct local models')
+        raise ValueError('hardware supervisor requires two distinct recognition models')
     drive, generic, camera = config.drive, config.generic, config.camera
     production = config.path('state')
     state = runtime_dir(production)

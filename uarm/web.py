@@ -115,6 +115,10 @@ class App(ThreadingHTTPServer):
                 os.close(descriptor)
 
     def model_status(self):
+        if any(getattr(self.config, f'engine_{i}_provider') != 'ollama' for i in (1, 2)):
+            return 'configured (CLI sign-in/model access checked on request): ' + ', '.join(
+                f'{getattr(self.config, f"engine_{i}_provider")}:{getattr(self.config, f"engine_{i}_model")}'
+                for i in (1, 2))
         url = self.config.ollama_url.rstrip('/')
         models = (self.config.vision_model_1, self.config.vision_model_2)
         if not url or not all(models) or models[0] == models[1]:

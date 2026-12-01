@@ -315,8 +315,10 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
         if missing:
             raise QualificationError('required runtime tools unavailable: ' + ', '.join(missing))
         photo = checked_snapshot(state_root, snapshot) if snapshot else None
-        if photo and (not ollama or len(models) != 2 or models[0] == models[1]):
-            raise QualificationError('two distinct local vision models required for photo')
+        if photo and ((not ollama and any(
+                getattr(config, f'engine_{i}_provider') == 'ollama' for i in (1, 2))) or
+                len(models) != 2 or not all(models) or models[0] == models[1]):
+            raise QualificationError('two distinct vision models required for photo')
         settings = None
         audio_toc = None
         if category in ('movie', 'tv'):

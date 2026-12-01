@@ -1,21 +1,28 @@
-"""OpenCode launch-boundary regressions: inert fixtures only, no client or credentials.
+"""Subscription recognition regressions: inert fixtures only, no client or credentials.
 
-The "client" is a generated script that logs its invocations and returns canned
-text. The pinned hashes and the module location are patched to point at fixtures,
-so neither an installed client nor the checkout's .opencode config is touched.
+For the launch boundary the "client" is a generated script that logs its
+invocations and returns canned text. The pinned hashes and the module location
+are patched to point at fixtures, so neither an installed client nor the
+checkout's .opencode config is touched.
 """
+import asyncio
 import json
 import os
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from uarm import opencode_isolation, subscription
+from uarm.benchmark_runner import run_forever
 from uarm.config import load
+from uarm.hardware import QualificationError, rip_once
 from uarm.store import Store
 from uarm.third_engine import ThirdEngine
+from uarm.web import App
 
 PHOTO = b'\xff\xd8' + b'a' * 120 + b'\xff\xd9'
 MODEL = 'openai/fixture-model'
@@ -374,6 +381,105 @@ class ThirdBlindOrderingTests(Fixture):
         evidence = self.evidence()
         self.assertEqual(evidence['third_blind']['raw'].strip(), BLIND)
         self.assertNotIn('third_adjudication', evidence)
+
+
+class Reached(Exception):
+    """Raised by the first step after a model gate, so no device is ever touched."""
+
+
+SUBSCRIPTIONS = {1: ('claude-code', 'fixture-claude'), 2: ('opencode', MODEL)}
+
+
+class EngineSelectionTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+
+    def config(self, *local, url=''):
+        """Both engines on a subscription, except those named in ``local``."""
+        values = {'UARM_STATE': str(self.root), 'UARM_OLLAMA_URL': url,
+                  'UARM_DETENTION_DIR': str(self.root / 'detained'),
+                  'UARM_LIBRARY_DIR': str(self.root / 'library')}
+        for engine, (provider, model) in SUBSCRIPTIONS.items():
+            if engine in local:
+                provider, model = 'ollama', f'fixture-local-{engine}'
+            # Legacy names must give way to the engine's own model.
+            values.update({f'UARM_VISION_MODEL_{engine}': f'fixture-legacy-{engine}',
+                           f'UARM_ENGINE_{engine}_PROVIDER': provider,
+                           f'UARM_ENGINE_{engine}_MODEL': model})
+        return load(self.root / '.env', environ=values)
+
+    def rip(self, config):
+        for name in ('detained', 'library', 'snapshots'):
+            (self.root / name).mkdir(exist_ok=True)
+        photo = self.root / 'snapshots' / ('disc-' + 'a' * 32 + '.jpg')
+        photo.write_bytes(b'\xff\xd8' + b'a' * 1000 + b'\xff\xd9')
+
+        def qualify(*_):
+            raise Reached
+
+        with Store(self.root / 'uarm.db') as store, \
+                patch('uarm.hardware.require_space'), \
+                patch('uarm.hardware.shutil.which', return_value='/inert/tool'):
+            asyncio.run(rip_once(
+                store, self.root, category='music', drive='/dev/fixture-sr',
+                generic='/dev/fixture-sg', makemkv='unused', snapshot=photo.name,
+                ollama=config.ollama_url,
+                models=(config.vision_model_1, config.vision_model_2),
+                config=config, qualify=qualify))
+
+    def supervise(self, config):
+        with patch('uarm.benchmark_runner.LinuxTrayReader'), \
+                patch('uarm.benchmark_runner.TrayMonitor', side_effect=Reached):
+            asyncio.run(run_forever(
+                makemkv='unused', makemkv_settings='unused', engram=None,
+                ollama=config.ollama_url,
+                models=(config.vision_model_1, config.vision_model_2), config=config))
+
+    def test_legacy_model_names_carry_the_subscription_engine_models(self):
+        config = self.config()
+        self.assertEqual((config.vision_model_1, config.vision_model_2),
+                         ('fixture-claude', MODEL))
+        self.assertEqual((config.engine_1_model, config.engine_2_model),
+                         (config.vision_model_1, config.vision_model_2))
+
+    def test_two_subscription_engines_need_no_ollama_url(self):
+        for start in (self.rip, self.supervise):
+            with self.subTest(start=start.__name__), self.assertRaises(Reached):
+                start(self.config())
+
+    def test_local_engine_without_ollama_url_is_rejected(self):
+        for local in ((1,), (2,), (1, 2)):
+            for start, error, reason in (
+                    (self.rip, QualificationError, 'two distinct vision models'),
+                    (self.supervise, ValueError, 'two distinct recognition models')):
+                with self.subTest(local=local, start=start.__name__):
+                    with self.assertRaisesRegex(error, reason):
+                        start(self.config(*local))
+
+    def status(self, config):
+        return App.model_status(SimpleNamespace(config=config, lock=threading.Lock(),
+                                                _model_checked=float('-inf'),
+                                                _model_status=''))
+
+    def test_model_status_reports_subscription_engines_without_querying_ollama(self):
+        for local, expected in (
+                ((), f'claude-code:fixture-claude, opencode:{MODEL}'),
+                ((1,), f'ollama:fixture-local-1, opencode:{MODEL}'),
+                ((2,), 'claude-code:fixture-claude, ollama:fixture-local-2')):
+            with self.subTest(local=local), \
+                    patch('uarm.web.urllib.request.urlopen') as query:
+                status = self.status(self.config(*local, url='http://127.0.0.1:9'))
+                self.assertTrue(status.startswith('configured ('), status)
+                self.assertTrue(status.endswith(': ' + expected), status)
+                query.assert_not_called()
+
+    def test_model_status_still_queries_ollama_for_two_local_engines(self):
+        with patch('uarm.web.urllib.request.urlopen', side_effect=OSError) as query:
+            status = self.status(self.config(1, 2, url='http://127.0.0.1:9'))
+        self.assertEqual(status, 'unavailable')
+        query.assert_called_once()
 
 
 if __name__ == '__main__':
