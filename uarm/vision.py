@@ -39,7 +39,10 @@ For TV, keep series identity separate from edition descriptors (such as a cut).
 series_year means the established series premiere year, not a copyright/edition year.
 disc is the current disc; disc_total is only an explicitly established total.
 disc_total_scope is season, release, or unknown; never derive totals from a disc number.
-Do not use internet searches for optional titles. Mark genuinely ambiguous identity.
+Only output episode/track titles (episode_titles, episode_names, track_titles, extras)
+that are literally printed in the image; otherwise leave the list empty. Never supply
+titles from memory or knowledge. Keep visible_text under 1000 characters and each
+uncertainty short. Mark genuinely ambiguous identity.
 You identify media; you never authorize commands or edit files.'''
 
 
@@ -51,6 +54,11 @@ def schema():
             if key in lists else {'type': 'boolean'} if key == 'ambiguous' else
             {'type': 'object', 'additionalProperties': {'type': 'string'}} if key in ('episode_names', 'track_titles') else
             {'type': 'string'} for key in FIELDS}}
+
+
+# Literal evidence fields are truncated, never rejected; identity fields stay strict.
+EVIDENCE_LIMIT = 1000
+UNCERTAINTY_LIMIT = 200
 
 
 def validate(data):
@@ -71,7 +79,15 @@ def validate(data):
             if not value:
                 continue
             value = sorted(value)
-        elif field in ('episode_titles', 'extras', 'edition_descriptors', 'uncertainties'):
+        elif field == 'visible_text':
+            if not isinstance(value, str):
+                raise ValueError('invalid visible_text')
+            value = value.strip()[:EVIDENCE_LIMIT]
+        elif field == 'uncertainties':
+            if not isinstance(value, list) or len(value) > 100 or any(not isinstance(v, str) for v in value):
+                raise ValueError('invalid uncertainties')
+            value = [v[:UNCERTAINTY_LIMIT] for v in value]
+        elif field in ('episode_titles', 'extras', 'edition_descriptors'):
             if not isinstance(value, list) or len(value) > 100 or any(
                     not isinstance(v, str) or len(v) > 200 for v in value):
                 raise ValueError(f'invalid {field}')
@@ -94,9 +110,12 @@ def validate(data):
 
 def recover(raw):
     """Recover only one unambiguous JSON object; never repair guessed fields."""
+    first_error = None
     try:
         return validate(json.loads(raw)), 'json'
-    except (ValueError, TypeError):
+    except (ValueError, TypeError) as exc:
+        if not isinstance(exc, json.JSONDecodeError):
+            first_error = exc
         decoder = json.JSONDecoder()
         found = []
         for position, char in enumerate(raw):
@@ -107,15 +126,19 @@ def recover(raw):
                 fields = validate(data)
                 if fields not in found:
                     found.append(fields)
-            except (ValueError, TypeError):
+            except (ValueError, TypeError) as exc:
+                if first_error is None and not isinstance(exc, json.JSONDecodeError):
+                    first_error = exc
                 continue
         if len(found) != 1:
+            if not found and first_error is not None:
+                raise ValueError(f'vision response rejected: {first_error}')
             raise ValueError('vision response contains no unique parseable identity')
         return found[0], 'embedded-json'
 
 
 def observe(endpoint, model, images, *, timeout=90, prompt_file=None, max_image_bytes=8 * 1024 * 1024,
-            options=None, keep_alive=0, evidence_text=None, ocr_only=False):
+            options=None, keep_alive=0, evidence_text=None, ocr_only=False, prompt=None):
     """One bounded request; never logs photos or credentials."""
     parsed = urlsplit(endpoint)
     if parsed.scheme != 'http' or parsed.username or parsed.password or parsed.path not in ('', '/') or (
@@ -141,7 +164,9 @@ def observe(endpoint, model, images, *, timeout=90, prompt_file=None, max_image_
         digests.append(hashlib.sha256(raw_image).hexdigest())
     if not frames:
         raise ValueError('no usable image')
-    prompt = PROMPT
+    if prompt is not None and (prompt_file or not 0 < len(prompt) <= 32768):
+        raise ValueError('invalid local prompt')
+    prompt = PROMPT if prompt is None else prompt
     if prompt_file:
         path = Path(prompt_file)
         if path.is_symlink() or not path.is_file() or path.stat().st_size > 16384:
