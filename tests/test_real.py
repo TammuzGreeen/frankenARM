@@ -47,6 +47,20 @@ class RealCoordinatorTests(unittest.TestCase):
                                 extractor, lambda _: None, drive='/dev/sr0'))
         self.assertEqual(self.store.db.execute('SELECT count(*) FROM cycles').fetchone()[0], 0)
 
+    def test_cycle_shows_scan_format_and_pending_recognition_until_category_resolves(self):
+        seen = {}
+        async def category():
+            evidence = json.loads(self.store.db.execute('SELECT evidence FROM cycles').fetchone()[0])
+            seen.update(evidence)
+            return 'tv'
+        cycle, _ = asyncio.run(run_real(self.store, self.root, 'movie', [Title(2, 7200)],
+                                        FakeRealExtractor(), lambda _: None, drive='/dev/sr0',
+                                        category_future=category, disc_format='dvd'))
+        self.assertEqual((seen['disc_format'], seen['category_pending']), ('dvd', True))
+        final = json.loads(self.store.cycle(cycle)['evidence'])
+        self.assertIs(final['category_pending'], False)
+        self.assertEqual(self.store.cycle(cycle)['category'], 'tv')
+
     def test_verified_real_stays_detained_for_manual_review(self):
         async def recognize(_):
             await asyncio.sleep(.002)

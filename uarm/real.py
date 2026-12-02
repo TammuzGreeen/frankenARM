@@ -55,7 +55,7 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
                        auto_association=False, detention_root=None,
                         category_future=None, presentation_references=None,
                         presentation_timeout=7200, presentation_threads=2,
-                        fallback_space=None):
+                        fallback_space=None, disc_format=None):
     """Overlap recognition and extraction, but never auto-release real output.
 
     ``extractor`` is a previously qualified MakeMKV or AudioCD instance.
@@ -100,7 +100,10 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
                                             'photo_disc_confirmed': photo_disc_confirmed is True and bool(snapshot_reference),
                                              'photo_scan_associated': auto_association is True and bool(snapshot_reference)
                                                 and bool(scan_reference),
-                                              'detention_root': str(detention)})
+                                              'detention_root': str(detention),
+                                              # Known from the scan before any recognition result.
+                                              **({'disc_format': disc_format} if disc_format else {}),
+                                              'category_pending': category_future is not None})
     recipe = None
     if plan:
         from .presentation_authoring import prepare
@@ -235,6 +238,7 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
                 store.technical_category(cycle, refined)
             except Exception as exc:
                 store.record(cycle, 'category_refinement_error', type(exc).__name__)
+            store.record(cycle, 'category_pending', False)
         if recipe:
             from .presentation_authoring import finalize
             await finalize(store, cycle, recipe, timeout=presentation_timeout, threads=presentation_threads)
@@ -243,7 +247,9 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
         await asyncio.gather(vision_task, return_exceptions=True)
         # Even cancellation never interprets an orphaned file as verified.
         store.state(cycle, 'interrupted')
+        store.record(cycle, 'category_pending', False)
         raise
     # Every real output reaches detention before an independent policy decision.
+    store.record(cycle, 'category_pending', False)
     store.state(cycle, 'review')
     return cycle, plan

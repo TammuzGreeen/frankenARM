@@ -43,14 +43,29 @@ Do not use internet searches for optional titles. Mark genuinely ambiguous ident
 You identify media; you never authorize commands or edit files.'''
 
 
+# Upper bounds shared by the model grammar and validate(). Literal evidence
+# (visible_text, uncertainties) is truncated, never a reason to drop an answer.
+BOUNDS = {'episodes': 60, 'tracks': 99, 'string_list': 30, 'mapping': 99,
+          'identity_text': 200, 'visible_text': 2000}
+
+
 def schema():
     numeric = ('season', 'disc', 'disc_total', 'part', 'year', 'series_year')
     lists = ('episodes', 'tracks', 'episode_titles', 'extras', 'edition_descriptors', 'uncertainties')
-    return {'type': 'object', 'properties': {key: {'type': 'integer'} if key in numeric else
-            {'type': 'array', 'items': {'type': 'integer' if key in ('episodes', 'tracks') else 'string'}}
-            if key in lists else {'type': 'boolean'} if key == 'ambiguous' else
-            {'type': 'object', 'additionalProperties': {'type': 'string'}} if key in ('episode_names', 'track_titles') else
-            {'type': 'string'} for key in FIELDS}}
+    def prop(key):
+        if key in numeric:
+            return {'type': 'integer'}
+        if key in lists:
+            number = key in ('episodes', 'tracks')
+            return {'type': 'array', 'maxItems': BOUNDS[key] if number else BOUNDS['string_list'],
+                    'items': {'type': 'integer'} if number else
+                    {'type': 'string', 'maxLength': BOUNDS['identity_text']}}
+        if key == 'ambiguous':
+            return {'type': 'boolean'}
+        if key in ('episode_names', 'track_titles'):
+            return {'type': 'object', 'additionalProperties': {'type': 'string', 'maxLength': BOUNDS['identity_text']}}
+        return {'type': 'string', 'maxLength': BOUNDS['visible_text' if key == 'visible_text' else 'identity_text']}
+    return {'type': 'object', 'properties': {key: prop(key) for key in FIELDS}}
 
 
 def validate(data):
@@ -71,7 +86,19 @@ def validate(data):
             if not value:
                 continue
             value = sorted(value)
-        elif field in ('episode_titles', 'extras', 'edition_descriptors', 'uncertainties'):
+        elif field == 'uncertainties':
+            if not isinstance(value, list) or any(not isinstance(v, str) for v in value):
+                raise ValueError('invalid uncertainties')
+            value = [v[:BOUNDS['identity_text']] for v in value[:BOUNDS['string_list']]]
+            if not value:
+                continue
+        elif field == 'visible_text':
+            if not isinstance(value, str):
+                raise ValueError('invalid visible_text')
+            value = value.strip()[:BOUNDS['visible_text']]
+            if not value:
+                continue
+        elif field in ('episode_titles', 'extras', 'edition_descriptors'):
             if not isinstance(value, list) or len(value) > 100 or any(
                     not isinstance(v, str) or len(v) > 200 for v in value):
                 raise ValueError(f'invalid {field}')

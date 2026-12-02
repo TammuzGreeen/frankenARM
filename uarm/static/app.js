@@ -68,7 +68,7 @@ function cardSummary(row, node) {
   } else element('span', 'no photograph', node).className = 'thumb muted';
   const text = element('div', '', node);
   const counts = Object.entries(row.sources || {}).map(([state, count]) => `${count} ${state}`).join(', ');
-  element('strong', `${row.created_at.slice(0, 16)} · ${row.corrected?.category || row.category} · ${row.state} · ${counts || 'no files'}`, text);
+  element('strong', `${row.created_at.slice(0, 16)} · ${row.corrected?.category || (row.category_pending ? 'pending recognition' : row.category)} · ${row.state} · ${counts || 'no files'}`, text);
   if (row.corrected) element('p', `Your correction: ${Object.entries(row.corrected.facts).map(([key, value]) => `${findingNames[key] || key} ${shown(value)}`).join(' · ') || row.corrected.category}`, text).className = 'good';
   if (row.catalogue) element('p', `MusicBrainz (authoritative): ${[row.catalogue.artist, row.catalogue.album, row.catalogue.year].filter(Boolean).join(' · ')}`, text).className = 'good';
   for (const engine of row.engines || []) element('p', engineLine(engine), text);
@@ -117,6 +117,7 @@ function syncCards(job) {
     const sources = {};
     for (const source of job.sources) sources[source.state] = (sources[source.state] || 0) + 1;
     const row = {...JSON.parse(card.dataset.signature), state: job.state, category: job.category,
+      category_pending: job.evidence?.category_pending === true,
       sources, corrected: job.evidence?.operator_findings || null};
     cardSummary(row, card.querySelector('.card-summary')); card.dataset.signature = JSON.stringify(row);
   }
@@ -193,7 +194,7 @@ async function detail(id, quiet = false) {
     activeCycle = id;
     syncCards(job);
     panel.replaceChildren();
-    element('h2', `Cycle ${id.slice(0, 12)} · ${job.category} · ${job.state}`, panel);
+    element('h2', `Cycle ${id.slice(0, 12)} · ${job.evidence?.category_pending ? 'pending recognition' : job.category} · ${job.state}`, panel);
     const facts = job.evidence || {};
     const layout = element('div', '', panel); layout.className = 'detained-editor';
     const photograph = element('aside', '', layout);
