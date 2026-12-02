@@ -39,7 +39,10 @@ For TV, keep series identity separate from edition descriptors (such as a cut).
 series_year means the established series premiere year, not a copyright/edition year.
 disc is the current disc; disc_total is only an explicitly established total.
 disc_total_scope is season, release, or unknown; never derive totals from a disc number.
-Do not use internet searches for optional titles. Mark genuinely ambiguous identity.
+Only output episode/track titles (episode_titles, episode_names, track_titles, extras)
+that are literally printed in the image; otherwise leave the list empty. Never supply
+titles from memory or knowledge. Keep visible_text under 2000 characters and each
+uncertainty short. Mark genuinely ambiguous identity.
 You identify media; you never authorize commands or edit files.'''
 
 
@@ -121,9 +124,12 @@ def validate(data):
 
 def recover(raw):
     """Recover only one unambiguous JSON object; never repair guessed fields."""
+    first_error = None
     try:
         return validate(json.loads(raw)), 'json'
-    except (ValueError, TypeError):
+    except (ValueError, TypeError) as exc:
+        if not isinstance(exc, json.JSONDecodeError):
+            first_error = exc
         decoder = json.JSONDecoder()
         found = []
         for position, char in enumerate(raw):
@@ -134,9 +140,13 @@ def recover(raw):
                 fields = validate(data)
                 if fields not in found:
                     found.append(fields)
-            except (ValueError, TypeError):
+            except (ValueError, TypeError) as exc:
+                if first_error is None and not isinstance(exc, json.JSONDecodeError):
+                    first_error = exc
                 continue
         if len(found) != 1:
+            if not found and first_error is not None:
+                raise ValueError(f'vision response rejected: {first_error}')
             raise ValueError('vision response contains no unique parseable identity')
         return found[0], 'embedded-json'
 
