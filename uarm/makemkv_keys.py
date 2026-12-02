@@ -45,9 +45,13 @@ def inspect_archive(source):
     return len(members), len(hashed)
 
 
-def import_archive(source, home, *, busy=None, now=None):
-    """Back up the current archive, then atomically install the new one (0600)."""
-    members, hashed = inspect_archive(source)
+def import_archive(source, home, *, busy=None, now=None, keep=3):
+    """Validate a private copy, back up the current archive, then install it (0600)."""
+    source = Path(source)
+    if source.is_symlink() or not source.is_file():
+        raise KeyImportError('archive must be a regular file')
+    if source.stat().st_size > MAX_BYTES:
+        raise KeyImportError('archive is unexpectedly large')
     if busy is None:
         from .hardware import optical_processes as busy
     busy()  # Never replace key data while MakeMKV may be reading it.
@@ -59,26 +63,33 @@ def import_archive(source, home, *, busy=None, now=None):
             raise KeyImportError('unsafe MakeMKV home')
     data.mkdir(parents=True, exist_ok=True, mode=0o700)
     target = data / ARCHIVE
-    backup = None
     if target.is_symlink():
         raise KeyImportError('unsafe existing archive')
-    if target.exists():
-        stamp = (now or datetime.datetime.now(datetime.timezone.utc)).strftime('%Y%m%dT%H%M%SZ')
-        backup = data / f'{ARCHIVE}.bak-{stamp}'
-        if backup.exists() or backup.is_symlink():
-            raise KeyImportError('backup name already taken; retry')
-        shutil.copy2(target, backup)
-        backup.chmod(0o600)
+    # Copy first and validate the copy, so what is checked is what is installed.
     temporary = data / f'.{ARCHIVE}.import-{os.getpid()}'
+    backup = None
     try:
         descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         with os.fdopen(descriptor, 'wb') as output, open(source, 'rb') as stream:
             shutil.copyfileobj(stream, output)
             output.flush()
             os.fsync(output.fileno())
+        members, hashed = inspect_archive(temporary)
+        if target.exists():
+            stamp = (now or datetime.datetime.now(datetime.timezone.utc)).strftime('%Y%m%dT%H%M%SZ')
+            backup = data / f'{ARCHIVE}.bak-{stamp}'
+            if backup.exists() or backup.is_symlink():
+                raise KeyImportError('backup name already taken; retry')
+            shutil.copy2(target, backup)
+            backup.chmod(0o600)
         os.replace(temporary, target)
     finally:
         if temporary.exists():
             temporary.unlink()
+    # Each backup is a full archive; keep only the newest few.
+    backups = sorted(p for p in data.glob(f'{ARCHIVE}.bak-*')
+                     if p.is_file() and not p.is_symlink())
+    for old in backups[:-keep] if keep else backups:
+        old.unlink()
     return {'target': str(target), 'backup': str(backup) if backup else None,
             'members': members, 'hashed_keys': hashed}

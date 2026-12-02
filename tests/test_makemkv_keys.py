@@ -116,6 +116,25 @@ class KeyImportTests(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in data.iterdir()),
                          ['_private_data.tar', '_private_data.tar.bak-20261201T200000Z'])
 
+    def test_only_newest_backups_are_kept(self):
+        data = self.home / '.MakeMKV' / 'data'
+        data.mkdir(parents=True)
+        (data / '_private_data.tar').write_bytes(b'old')
+        for day in range(1, 6):
+            import_archive(self.good(), self.home, busy=lambda: None, keep=3,
+                           now=self.now.replace(day=day))
+        self.assertEqual(sorted(p.name for p in data.glob('*.bak-*')),
+                         [f'_private_data.tar.bak-2026120{day}T200000Z' for day in (3, 4, 5)])
+
+    def test_invalid_archive_leaves_no_backup_or_temp(self):
+        data = self.home / '.MakeMKV' / 'data'
+        data.mkdir(parents=True)
+        (data / '_private_data.tar').write_bytes(b'old')
+        empty = archive(self.base / 'empty.tar', {'--index-4EF7.bin': b'idx0'})
+        with self.assertRaises(KeyImportError):
+            import_archive(empty, self.home, busy=lambda: None)
+        self.assertEqual([p.name for p in data.iterdir()], ['_private_data.tar'])
+
     def test_import_into_empty_home(self):
         result = import_archive(self.good(), self.home, busy=lambda: None, now=self.now)
         self.assertIsNone(result['backup'])

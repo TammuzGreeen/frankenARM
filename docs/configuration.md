@@ -43,7 +43,9 @@ deployment checkpoints do not override those production gates.
    must be accessible as the runner UID in the Bookworm runtime.
    UARM sets MakeMKV's data folder (`app_DataDir`) itself to
    `<MakeMKV HOME>/.MakeMKV/data`; any `app_DataDir` line in the settings file
-   is replaced. MakeMKV's files there are reset to owner-only after every run.
+   is replaced in UARM's private copy (not when `UARM_MAKEMKV_SETTINGS` is that
+   copy itself, `<HOME>/.MakeMKV/settings.conf`; keep it separate). MakeMKV's
+   files there are reset to owner-only after every run.
 
    **AACS keys (hashed keys).** `makemkvcon` 2.0.0 on Linux does not download
    MakeMKV's hashed-key (HK) data by itself; the desktop GUI does. A newer
@@ -60,7 +62,8 @@ deployment checkpoints do not override those production gates.
 
    The archive is checked (plain tar, flat file names, at least one
    `hkd_*.bin`), the current copy is kept as `_private_data.tar.bak-<UTC time>`
-   and the new one is installed with mode `0600`. Keep the archive private;
+   and the new one is installed with mode `0600`; only the newest three
+   backups are kept. Keep the archive private;
    it never belongs in Git, chat or the image.
 5. Only when Engram is enabled, configure its loopback URL and **separate**
    staging path. Verify its persisted fingerprint/DiscDB contribution flags
