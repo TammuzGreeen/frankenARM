@@ -68,6 +68,16 @@ def schema():
     return {'type': 'object', 'properties': {key: prop(key) for key in FIELDS}}
 
 
+# The grammar forces the model to emit every key, so it fills unknown ones with
+# filler. Filler is absence of evidence, never a recognised value.
+PLACEHOLDERS = frozenset(('null', 'none', 'nil', 'n/a', 'na', 'n.a', 'unknown', 'undefined',
+                          'not available', 'not specified', 'unbekannt', '-', '--', '?', 'tbd'))
+
+
+def placeholder(value):
+    return isinstance(value, str) and value.strip().rstrip('.').casefold() in PLACEHOLDERS
+
+
 def validate(data):
     if not isinstance(data, dict):
         raise ValueError('vision response must be an object')
@@ -79,6 +89,8 @@ def validate(data):
         if field in ('season', 'disc', 'disc_total', 'part', 'year', 'series_year'):
             if type(value) is not int or not 0 <= value <= 9999:
                 raise ValueError(f'invalid {field}')
+            if value == 0:
+                continue  # A zero number is filler, not a disc, season or year.
         elif field in ('episodes', 'tracks'):
             if not isinstance(value, list) or len(value) > 200 or any(
                     type(v) is not int or v < 1 for v in value) or len(set(value)) != len(value):
@@ -111,6 +123,8 @@ def validate(data):
                 raise ValueError('invalid ambiguous')
         elif not isinstance(value, str) or len(value) > 200:
             raise ValueError(f'invalid {field}')
+        elif placeholder(value):
+            continue
         elif field == 'category' and value not in ('movie', 'tv', 'music', 'audiobook'):
             raise ValueError('invalid category')
         else:
