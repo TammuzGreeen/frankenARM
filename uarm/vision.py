@@ -198,8 +198,11 @@ def observe(endpoint, model, images, *, timeout=90, prompt_file=None, max_image_
     if len(raw) > 262144:
         raise ValueError('oversized model response')
     payload = json.loads(raw)
+    content = payload.get('message', {}).get('content')
     if payload.get('done') is not True or payload.get('done_reason') == 'length':
-        raise ValueError('incomplete vision response')
+        exc = ValueError('incomplete vision response')
+        exc.raw = content[:8000] if isinstance(content, str) else None  # Evidence for the cause.
+        raise exc
     content = payload['message']['content']
     try:
         fields, parsing = ({}, 'raw-ocr') if ocr_only else recover(content)
