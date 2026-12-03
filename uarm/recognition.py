@@ -81,13 +81,14 @@ def engine_one(config, images):
         result = observe(config.ollama_url, config.vision_model_1, images,
             timeout=config.model_timeout, prompt_file=config.path('prompt_file'),
             max_image_bytes=config.image_max_bytes, options=model_options(config),
-            keep_alive=config.model_keep_alive, evidence_text=compact_ocr(records))
+            keep_alive=config.model_keep_alive, evidence_text=compact_ocr(records),
+            salvage_partial=config.salvage_partial)
         return {**result, 'ocr': records}
     if kind == 'multimodal':
         return observe(config.ollama_url, config.vision_model_1, images,
                        timeout=config.model_timeout, prompt_file=config.path('prompt_file'),
                        max_image_bytes=config.image_max_bytes, options=model_options(config),
-                       keep_alive=config.model_keep_alive)
+                       keep_alive=config.model_keep_alive, salvage_partial=config.salvage_partial)
     records = ocr(images, executable=config.ocr_executable, timeout=config.ocr_timeout)
     if kind == 'ocr':
         return {'model': 'ocr:' + config.ocr_executable, 'engine': 'engine_1',
@@ -109,7 +110,8 @@ def engine_one(config, images):
             prompt_file.flush()
             result = visual(config.ollama_url, config.vision_model_1, images,
                             timeout=config.model_timeout, prompt_file=prompt_file.name,
-                            max_image_bytes=config.image_max_bytes)
+                            max_image_bytes=config.image_max_bytes,
+                            salvage_partial=config.salvage_partial)
         return {**result, 'ocr': records}
     raise ValueError('invalid Engine 1 pipeline')
 
@@ -128,7 +130,7 @@ def engine_two(config, images):
     return observe(config.ollama_url, config.vision_model_2, images,
                    timeout=config.model_timeout, prompt_file=config.path('prompt_file'),
                    max_image_bytes=config.image_max_bytes, options=model_options(config),
-                   keep_alive=config.model_keep_alive)
+                   keep_alive=config.model_keep_alive, salvage_partial=config.salvage_partial)
 
 
 def model_options(config):
@@ -165,7 +167,7 @@ async def two_engines(config, images):
     images = images[:config.model_images]
     async def attempt(name, model, fn):
         started = time.monotonic()
-        uncertain, raw = False, None
+        uncertain, raw, partial = False, None, None
         for i in range(config.engine_retries + 1):
             try:
                 result = await asyncio.to_thread(fn)
@@ -175,9 +177,11 @@ async def two_engines(config, images):
                     http.client.HTTPException) as exc:
                 error = type(exc).__name__ + ': ' + str(exc)[:160]
                 raw = getattr(exc, 'raw', None) or raw
+                partial = getattr(exc, 'partial', None) or partial
                 uncertain = uncertain or may_still_be_running(exc)
         return {'engine': name, 'model': model, 'error': error, 'attempts': config.engine_retries + 1,
-                'remote_uncertain': uncertain, **({'raw': raw} if raw else {})}
+                'remote_uncertain': uncertain, **({'raw': raw} if raw else {}),
+                **({'partial': partial} if partial else {})}
     first = lambda: attempt('engine_1', config.vision_model_1, lambda: engine_one(config, images))
     second = lambda: attempt('engine_2', config.vision_model_2, lambda: engine_two(config, images))
     if config.recognition_sequential:

@@ -133,6 +133,72 @@ def validate(data):
     return result
 
 
+# A truncated answer may only lend complete identity scalars from before the cut.
+# Lists, free text and audio/book fields are schema filler or the loop itself.
+PARTIAL_FIELDS = ('category', 'title', 'series', 'series_year', 'season', 'disc',
+                  'disc_total', 'disc_total_scope')
+_WHITESPACE = ' \t\r\n'
+
+
+def prefix_pairs(text):
+    """Top-level key/value pairs of a possibly cut-off JSON object.
+
+    A pair counts only when its value is closed and followed by ',' or '}'; the
+    final, possibly cut-off pair is never returned (a bare 2 at the end may be a
+    cut-off 21). Returns a list of (key, value).
+    """
+    decoder = json.JSONDecoder()
+    start = text.find('{')
+    if start < 0:
+        return []
+    i, pairs = start + 1, []
+    while True:
+        while i < len(text) and text[i] in _WHITESPACE + ',':
+            i += 1
+        if i >= len(text) or text[i] == '}':
+            return pairs
+        try:
+            key, i = decoder.raw_decode(text, i)
+            while i < len(text) and text[i] in _WHITESPACE:
+                i += 1
+            if not isinstance(key, str) or i >= len(text) or text[i] != ':':
+                return pairs
+            i += 1
+            while i < len(text) and text[i] in _WHITESPACE:
+                i += 1
+            value, i = decoder.raw_decode(text, i)
+        except ValueError:
+            return pairs
+        end = i
+        while end < len(text) and text[end] in _WHITESPACE:
+            end += 1
+        if end >= len(text) or text[end] not in ',}':
+            return pairs
+        pairs.append((key, value))
+
+
+def salvage(raw):
+    """Fields that may be trusted, with lower trust, from a truncated answer.
+
+    Returns {'fields': {...}, 'dropped': {key: reason}}. Never repairs or guesses.
+    """
+    fields, dropped, seen = {}, {}, set()
+    for key, value in prefix_pairs(raw if isinstance(raw, str) else ''):
+        if key in seen:
+            dropped[key] = 'duplicate'
+            fields.pop(key, None)
+            continue
+        seen.add(key)
+        if key not in PARTIAL_FIELDS:
+            dropped[key] = 'not salvageable'
+            continue
+        try:
+            fields.update(validate({key: value}))
+        except ValueError as exc:
+            dropped[key] = str(exc)
+    return {'fields': fields, 'dropped': dropped}
+
+
 def recover(raw):
     """Recover only one unambiguous JSON object; never repair guessed fields."""
     try:
@@ -156,7 +222,7 @@ def recover(raw):
 
 
 def observe(endpoint, model, images, *, timeout=90, prompt_file=None, max_image_bytes=8 * 1024 * 1024,
-            options=None, keep_alive=0, evidence_text=None, ocr_only=False):
+            options=None, keep_alive=0, evidence_text=None, ocr_only=False, salvage_partial=False):
     """One bounded request; never logs photos or credentials."""
     parsed = urlsplit(endpoint)
     if parsed.scheme != 'http' or parsed.username or parsed.password or parsed.path not in ('', '/') or (
@@ -216,6 +282,9 @@ def observe(endpoint, model, images, *, timeout=90, prompt_file=None, max_image_
     if payload.get('done') is not True or payload.get('done_reason') == 'length':
         exc = ValueError('incomplete vision response')
         exc.raw = content[:8000] if isinstance(content, str) else None  # Evidence for the cause.
+        if salvage_partial and not ocr_only and exc.raw:
+            # Observation stays an error: it can never corroborate or release on its own.
+            exc.partial = {**salvage(content), 'done_reason': payload.get('done_reason')}
         raise exc
     content = payload['message']['content']
     try:

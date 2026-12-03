@@ -1,0 +1,6 @@
+{
+ "photo": "aae4bf",
+ "condition": "bound",
+ "done_reason": "stop",
+ "raw": "{\n  \"category\": \"movie\",\n  \"title\": \"Die Odyssee\",\n  \"series\": \"null\",\n  \"series_year\": 0,\n  \"season\": 0,\n  \"disc\": 1,\n  \"disc_total\": 1,\n  \"disc_total_scope\": \"release\",\n  \"episodes\": [],\n  \"episode_titles\": [],\n  \"episode_names\": {},\n  \"extras\": [],\n  \"artist\": \"null\",\n  \"album\": \"null\",\n  \"author\": \"null\",\n  \"book\": \"null\",\n  \"narrator\": \"null\",\n  \"performer\": \"null\",\n  \"tracks\": [],\n  \"track_titles\": {},\n  \"part\": 1,\n  \"year\": 2010,\n  \"edition\": \"null\",\n  \"edition_descriptors\": [],\n  \"visible_text\": \"Die Odyssee\",\n  \"uncertainties\": [],\n  \"ambiguous\": false\n}"
+}

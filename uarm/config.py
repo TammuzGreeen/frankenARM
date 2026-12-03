@@ -94,6 +94,7 @@ FIELDS = {
     'UARM_MODEL_GPU_LAYERS': ('nonnegative', '0'),
     'UARM_MODEL_CONTEXT': ('positive', '4096'),
     'UARM_MODEL_PREDICT': ('positive', '1536'),
+    'UARM_SALVAGE_PARTIAL': ('bool', '0'),
     'UARM_MODEL_IMAGES': ('positive', '2'),
     'UARM_MODEL_KEEP_ALIVE': ('nonnegative', '0'),
     'UARM_OCR_EXECUTABLE': ('command', 'tesseract'),

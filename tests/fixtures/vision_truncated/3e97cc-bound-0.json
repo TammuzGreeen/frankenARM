@@ -1,0 +1,6 @@
+{
+ "photo": "3e97cc",
+ "condition": "bound",
+ "done_reason": "stop",
+ "raw": "{\n  \"category\": \"tv\",\n  \"title\": \"Star Trek: Voyager\",\n  \"series\": \"Star Trek: Voyager\",\n  \"series_year\": 1995,\n  \"season\": 1,\n  \"disc\": 1,\n  \"disc_total\": 2,\n  \"disc_total_scope\": \"season\",\n  \"episodes\": [1, 2],\n  \"episode_titles\": [\"Caretaker\", \"Cardassian\"],\n  \"episode_names\": {\n    \"1\": \"Caretaker\",\n    \"2\": \"Cardassian\"\n  },\n  \"extras\": [\"audio commentary\", \"making-of\", \"behind-the-scenes\"],\n  \"artist\": \"CBS\",\n  \"album\": \"Star Trek: Voyager\",\n  \"author\": \"Various\",\n  \"book\": \"Star Trek: Voyager\",\n  \"narrator\": \"Various\",\n  \"performer\": \"Various\",\n  \"tracks\": [1, 2],\n  \"track_titles\": {\n    \"1\": \"Caretaker\",\n    \"2\": \"Cardassian\"\n  },\n  \"part\": 1,\n  \"year\": 1995,\n  \"edition\": \"Season 1\",\n  \"edition_descriptors\": [\"DVD\", \"Color\", \"1.107 R1\"],\n  \"visible_text\": \"Star Trek: Voyager, Disc 1: Episodes 1-4, 1995, Color, 1.107 R1, 1995, 65 mins, Approx. 1.35:1, Stereo\",\n  \"uncertainties\": [\"Disc 2 details\", \"Episode 3 details\", \"Episode 4 details\"],\n  \"ambiguous\": false\n}"
+}
