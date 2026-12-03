@@ -7,6 +7,7 @@ import base64
 import hashlib
 import ipaddress
 import json
+import re
 import time
 import urllib.error
 import urllib.request
@@ -177,10 +178,42 @@ def prefix_pairs(text):
         pairs.append((key, value))
 
 
-def salvage(raw):
+_RANGE = re.compile(r'\b(?:episodes?|folgen?|eps?\.?)\s*(\d{1,3})\s*(?:-|\u2013|\u2014|to|bis)\s*(\d{1,3})\b',
+                    re.IGNORECASE)
+
+
+def printed_episode_range(text):
+    """The one 'EPISODES a-b' range printed in the text, else None (none or conflicting)."""
+    ranges = {(int(a), int(b)) for a, b in _RANGE.findall(text or '')}
+    return next(iter(ranges)) if len(ranges) == 1 and next(iter(ranges))[0] < next(iter(ranges))[1] else None
+
+
+def confirm_episodes(episodes, printed):
+    """Check salvaged episodes against the printed range; return the list or raise ValueError.
+
+    Two entries with a gap are ambiguous (range ends or two episodes) and a list
+    contradicting the cover is a guess; both are dropped. A range is expanded
+    only when the printed text confirms it.
+    """
+    window = printed_episode_range(printed)
+    if window is None:
+        raise ValueError('no printed episode range to confirm')
+    first, last = window
+    full = list(range(first, last + 1))
+    if last - first + 1 > BOUNDS['episodes']:
+        raise ValueError('printed episode range too large')
+    if episodes == full or (len(episodes) >= 2 and episodes[0] == first and episodes[-1] == last
+                            and set(episodes) <= set(full)):
+        return full
+    raise ValueError(f'episodes {episodes} contradict printed {first}-{last}')
+
+
+def salvage(raw, printed=''):
     """Fields that may be trusted, with lower trust, from a truncated answer.
 
     Returns {'fields': {...}, 'dropped': {key: reason}}. Never repairs or guesses.
+    `printed` is extra text read from the disc (OCR); the raw answer, including
+    its cut-off tail, is searched as well.
     """
     fields, dropped, seen = {}, {}, set()
     for key, value in prefix_pairs(raw if isinstance(raw, str) else ''):
@@ -189,11 +222,14 @@ def salvage(raw):
             fields.pop(key, None)
             continue
         seen.add(key)
-        if key not in PARTIAL_FIELDS:
+        if key not in PARTIAL_FIELDS and key != 'episodes':
             dropped[key] = 'not salvageable'
             continue
         try:
-            fields.update(validate({key: value}))
+            checked = validate({key: value})
+            if 'episodes' in checked:
+                checked = {'episodes': confirm_episodes(checked['episodes'], (raw or '') + '\n' + (printed or ''))}
+            fields.update(checked)
         except ValueError as exc:
             dropped[key] = str(exc)
     return {'fields': fields, 'dropped': dropped}
@@ -284,7 +320,7 @@ def observe(endpoint, model, images, *, timeout=90, prompt_file=None, max_image_
         exc.raw = content[:8000] if isinstance(content, str) else None  # Evidence for the cause.
         if salvage_partial and not ocr_only and exc.raw:
             # Observation stays an error: it can never corroborate or release on its own.
-            exc.partial = {**salvage(content), 'done_reason': payload.get('done_reason')}
+            exc.partial = {**salvage(content, evidence_text or ''), 'done_reason': payload.get('done_reason')}
         raise exc
     content = payload['message']['content']
     try:

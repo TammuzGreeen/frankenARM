@@ -6,7 +6,7 @@ from pathlib import Path
 from uarm.config import load
 from uarm.evidence import reconcile as evidence_reconcile
 from uarm.recognition import two_engines
-from uarm.vision import observe, prefix_pairs, salvage, validate
+from uarm.vision import observe, prefix_pairs, printed_episode_range, salvage, validate
 
 from vision_serving import STATE, fake_model
 
@@ -86,10 +86,13 @@ class PartialParserTests(unittest.TestCase):
 
     def test_retained_ds9_loop(self):
         result = salvage(fixture('987d15-main-1'))
-        self.assertEqual(result['fields'], {
+        expected = {
             'category': 'tv', 'title': 'Star Trek: Deep Space Nine', 'series': 'Star Trek: Deep Space Nine',
-            'series_year': 1993, 'season': 2, 'disc': 2, 'disc_total': 5, 'disc_total_scope': 'season'})
+            'series_year': 1993, 'season': 2, 'disc': 2, 'disc_total': 5, 'disc_total_scope': 'season', 'episodes': [5, 6, 7, 8]}
+        self.assertEqual(result['fields'], expected)
         self.assertNotIn('tracks', result['fields'])
+        self.assertEqual(result['fields'].get('episodes'), [5, 6, 7, 8])  # confirmed by the printed EPISODES 5-8
+        self.assertNotIn('episode_titles', result['fields'])
 
     def test_retained_voyager_loop(self):
         fields = salvage(fixture('3e97cc-main-1'))['fields']
@@ -103,6 +106,40 @@ class PartialParserTests(unittest.TestCase):
         for name in ('987d15-bound-0', '3e97cc-bound-0', 'aae4bf-bound-0', 'da5744-bound-0'):
             with self.subTest(name=name):
                 json.loads(fixture(name))
+
+
+class EpisodeRangeTests(unittest.TestCase):
+    def test_printed_range_variants(self):
+        for text, expected in (('DISC 2 : EPISODES 5-8 PG', (5, 8)), ('Episodes 5 \u2013 8', (5, 8)),
+                               ('Folgen 1 bis 4', (1, 4)), ('no range', None), ('Episodes 5-8 and Episodes 9-12', None),
+                               ('Episodes 8-5', None)):
+            self.assertEqual(printed_episode_range(text), expected, text)
+
+    def salvaged(self, episodes, tail='"visible_text": "EPISODES 5-8'):
+        return salvage('{"title": "T", "episodes": %s, %s' % (episodes, tail))['fields'].get('episodes')
+
+    def test_range_ends_are_expanded_only_when_printed_text_confirms(self):
+        self.assertEqual(self.salvaged('[5, 8]'), [5, 6, 7, 8])
+        self.assertEqual(self.salvaged('[5, 6, 7, 8]'), [5, 6, 7, 8])
+        self.assertEqual(self.salvaged('[5, 7, 8]'), [5, 6, 7, 8])
+
+    def test_unconfirmed_gap_is_never_expanded(self):
+        self.assertIsNone(self.salvaged('[5, 8]', '"visible_text": "no numbers'))
+        self.assertIsNone(salvage('{"episodes": [5, 8], "x"')['fields'].get('episodes'))
+
+    def test_list_contradicting_the_cover_is_dropped(self):
+        # The bounded DS9 answer listed [5..9] although the cover prints 5-8.
+        self.assertIsNone(self.salvaged('[5, 6, 7, 8, 9]'))
+        self.assertIsNone(self.salvaged('[6, 8]'))
+        self.assertIsNone(self.salvaged('[5]'))
+
+    def test_other_identity_fields_survive_a_dropped_episode_list(self):
+        fields = salvage('{"title": "T", "episodes": [1, 9], "season": 1, "disc": 1, "x"')['fields']
+        self.assertEqual(fields, {'title': 'T', 'season': 1, 'disc': 1})
+
+    def test_ocr_text_can_confirm_the_range(self):
+        fields = salvage('{"title": "T", "episodes": [5, 8], "x"', 'EPISODES 5-8')['fields']
+        self.assertEqual(fields['episodes'], [5, 6, 7, 8])
 
 
 class PartialObservationTests(unittest.TestCase):
