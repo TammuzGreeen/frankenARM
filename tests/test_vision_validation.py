@@ -19,6 +19,26 @@ class VisionValidationTests(unittest.TestCase):
         self.assertLessEqual(len(fields['visible_text']), vision.BOUNDS['visible_text'])
         self.assertTrue(fields['visible_text'].startswith('STAR TREK DEEP SPACE NINE'))
 
+    def test_ds9_invented_titles_are_dropped(self):
+        fields, _ = vision.recover(FIXTURE.read_text(encoding='utf-8'))
+        self.assertNotIn('episode_titles', fields)
+
+    def test_printed_titles_are_kept_unprinted_dropped(self):
+        fields = vision.validate({
+            'visible_text': 'Disc 2: 5. Cardassians  6. MELORA, 7. Rules-of-Acquisition',
+            'episode_titles': ['Cardassians', 'melora', 'Rules of Acquisition', 'The Visitor'],
+            'extras': ['Documentary'],
+            'episode_names': {'5': 'Cardassians', '8': 'Necessary Evil'},
+            'track_titles': {'1': 'Nope'}})
+        self.assertEqual(fields['episode_titles'], ['Cardassians', 'melora', 'Rules of Acquisition'])
+        self.assertEqual(fields['episode_names'], {'5': 'Cardassians'})
+        for gone in ('extras', 'track_titles'):
+            self.assertNotIn(gone, fields)
+
+    def test_titles_dropped_without_visible_text(self):
+        fields = vision.validate({'title': 'X', 'episode_titles': ['A'], 'track_titles': {'1': 'B'}})
+        self.assertEqual(fields, {'title': 'X'})
+
     def test_uncertainty_entries_truncated(self):
         fields = vision.validate({'uncertainties': ['x' * 900]})
         self.assertEqual(len(fields['uncertainties'][0]), vision.BOUNDS['identity_text'])
