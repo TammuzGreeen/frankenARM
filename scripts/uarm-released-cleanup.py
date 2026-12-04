@@ -13,6 +13,7 @@ from contextlib import ExitStack
 RELEASED_ROOT = '/srv/uarm/released'
 CATEGORIES = {'movies', 'tv', 'music', 'audiobooks'}
 DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+PENDING = '.cleanup-pending'
 
 
 def reject_duplicates(pairs):
@@ -82,6 +83,13 @@ def delete(request, root=RELEASED_ROOT):
         root_fd = parent
         # Serialize all endpoint invocations without a client-selected lock path.
         fcntl.flock(root_fd, fcntl.LOCK_EX)
+        # An interrupted claim is never silently treated as already missing.
+        try:
+            os.stat(PENDING, dir_fd=root_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            raise ValueError('pending cleanup requires local recovery')
         chain = []
         for component in parts[:-1]:
             try:
@@ -120,10 +128,51 @@ def delete(request, root=RELEASED_ROOT):
                 raise ValueError('directory changed during verification')
         if identity(os.stat(parts[-1], dir_fd=parent, follow_symlinks=False)) != identity(before):
             raise ValueError('file replaced during verification')
-        # POSIX has no compare-inode-and-unlink syscall. Trusted writers MUST obey
-        # the immutability contract in the guide; checks alone cannot close that gap.
-        os.unlink(parts[-1], dir_fd=parent)
+        # Claim the pathname atomically into a private, helper-owned directory.
+        # A concurrent public-path replacement may be claimed instead: verify
+        # again AFTER the rename and never unlink such an unverified claim.
+        # A later replacement at the public name is completely untouched.
+        os.mkdir(PENDING, mode=0o700, dir_fd=root_fd)
+        claimed = directory(PENDING, root_fd)
+        claim_info = os.fstat(claimed)
+        if claim_info.st_uid != os.geteuid() or stat.S_IMODE(claim_info.st_mode) != 0o700:
+            raise ValueError('unsafe private claim directory')
+        journal = os.open('request.json', os.O_WRONLY | os.O_CREAT |
+                          os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                          0o600, dir_fd=claimed)
+        with os.fdopen(journal, 'w') as handle:
+            json.dump(request, handle)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.fsync(claimed)
+        os.fsync(root_fd)
+        os.rename(parts[-1], 'media', src_dir_fd=parent, dst_dir_fd=claimed)
         os.fsync(parent)
+        os.fsync(claimed)
+        captured = os.open('media', os.O_RDONLY | os.O_NOFOLLOW |
+                           os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=claimed)
+        stack.callback(os.close, captured)
+        after = os.fstat(captured)
+        # Rename updates ctime. All other pinned attributes must still agree.
+        if identity(after)[:-1] != identity(before)[:-1]:
+            raise ValueError('claimed file differs; retained for local recovery')
+        digest = hashlib.sha256()
+        while True:
+            block = os.read(captured, 1024 * 1024)
+            if not block:
+                break
+            digest.update(block)
+        if (digest.hexdigest() != request['sha256'] or
+                identity(os.fstat(captured)) != identity(after)):
+            raise ValueError('claimed file changed; retained for local recovery')
+        # Only the helper accesses this private namespace. Public-path writers
+        # do not participate in this unlink, even if they ignore the root flock.
+        os.unlink('media', dir_fd=claimed)
+        os.fsync(claimed)
+        os.unlink('request.json', dir_fd=claimed)
+        os.fsync(claimed)
+        os.rmdir(PENDING, dir_fd=root_fd)
+        os.fsync(root_fd)
         return 'deleted'
 
 

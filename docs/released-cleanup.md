@@ -26,8 +26,10 @@ Exit 0 returns one JSON object: `{"v":1,"status":"deleted"}` or
 idempotent retry, not proof this endpoint previously deleted it. Missing root,
 unsafe traversal, permission errors, mismatches and other failures exit nonzero
 with `status: error`; never treat those as cleanup success. SSH failures can
-produce no JSON. If unlink succeeds but directory fsync fails or the connection
-breaks, retry the same request; `already_missing` completes recovery.
+produce no JSON. If a call leaves `.cleanup-pending`, all later calls fail closed
+until local recovery, even when the public filename is missing. Do not interpret
+an error/timeout as deletion success. After a fully completed cleanup, retrying
+the same request returns `already_missing` unless a new file occupies the name.
 
 **TrueNAS owns retention:** wait at least **7,200 seconds from verified transfer
 confirmation**, preserve that timestamp across retries, and revalidate the
@@ -48,20 +50,89 @@ appropriate for TrueNAS. Inherited ACLs and real production permissions need
 local verification; the helper fails closed instead of changing them.
 
 All helper calls serialize with an exclusive flock on the released-root inode.
-Descriptor-relative reads and unlink, inode/ctime checks, and directory-chain
-checks reject replacements detected during hashing.
+After the initial verification, the helper durably records the request in a
+new `.cleanup-pending` directory (owner = helper UID, mode `0700`). It atomically
+renames the public entry into that private directory, then checks the captured
+inode/metadata and hashes the captured file again. Only that private entry is
+unlinked. A replacement installed at the public name after the claim survives.
+A replacement captured by the rename instead of the verified inode is **retained
+without deletion or a success response**; it may now be inside the private
+directory rather than at its original name.
 
-**Important limit:** Linux/POSIX does not provide conditional unlink by inode.
-Trusted local writers (root and the UARM publisher UID) must never rewrite,
-rename, replace, hard-link, chmod, or remove an existing released file or its
-ancestors during cleanup. UARM's normal create-only publication of new names
-is compatible, once temporary publication hard links are gone. Any maintenance
-tool which mutates existing releases must take the same exclusive directory
-flock first and must not rename the released root or its ancestors. Otherwise
-stop SSH cleanup before maintenance. This is a deployment prerequisite, not a
-claim that the final stat/unlink race is solved by Python. Ownership checks
-exclude untrusted writers; root/publisher remain trusted. Do not activate if
-this immutability/coordination policy cannot be guaranteed.
+This closes the public-path stat/unlink replacement race without relying on
+public writers honoring flock. It does not claim protection against malicious
+root or a malicious process running as the helper/publisher UID: those accounts
+can access the private directory, change mount points, or mutate an already-open
+inode. The private directory must be exclusively managed by this helper. Never
+allow maintenance tools to touch it or mutate released inodes through open
+descriptors during cleanup. Coordinate maintenance by stopping cleanup; existing
+ancestors/root must not be renamed. UARM's ordinary create-only publication does
+not access `.cleanup-pending`.
+
+### Interrupted-claim recovery (local operator only)
+
+Errors after creating the private directory intentionally leave it intact and
+block **all** cleanup requests. The request journal is written and fsynced
+before the rename; both directories are fsynced after the rename. A crash may
+leave just a journal, or a journal plus `media`; never assume a missing public
+name means the source was deleted. Retain everything for operator inspection.
+With SSH/client cleanup disabled, inspect the journal, public path and retained
+file's identity/hash. Restore retained media only to a verified free name using
+a no-overwrite operation; never overwrite a replacement. Preserve mismatching
+media for investigation. Clear the private directory only after reconciling its
+contents with the original request and transfer ledger. There is deliberately
+no automatic replay, rollback, or remote recovery command.
+
+### What the actual publisher establishes
+
+`uarm/workflow.py:160–208` creates release directories using `mkdir` without an
+explicit mode, links the detained inode to `.pending-<cycle>-<source>`, commits
+the released path in SQLite, and links it to the final name with `os.link`
+(no replacement). It then unlinks the detained name and pending name. Normal
+completion therefore leaves one link, provided no external links exist.
+Crashes can leave extra links: recovery must finish before cleanup accepts
+that file. Repeated publication at an occupied final path fails, not overwrites.
+
+The publisher does **not** chmod/chown released directories or the linked inode.
+Ownership and file mode come from extraction; directory modes depend on umask
+and default ACLs. See `uarm/extract.py:303–350,416–427` for tool-created outputs.
+`deploy/uarm-hardware.service:6–14` is a user service with no explicit `User`,
+`Group` or `UMask`; the checkout cannot prove the live service account, effective
+umask, tool output modes, ACLs, mount semantics or extra hard links. In particular,
+umask `0002` commonly creates group-writable paths that this helper rejects.
+An `UMask=0022` service override may prevent future group-write bits, but does
+not fix existing files or default ACLs and is not installed by this change.
+
+### Read-only deployment preflight
+
+Run locally before installation/activation; do not print environment files,
+private keys or passwords. Choose an existing released-file sample:
+
+```sh
+systemctl --user show uarm-hardware.service -p MainPID -p UMask -p FragmentPath -p DropInPaths
+ps -o pid,euid,egid,comm -p <MainPID>
+grep '^Umask:' /proc/<MainPID>/status
+namei -l /srv/uarm/released/movies/<date>/<title>/<file>.mkv
+stat -c '%u:%g %a links=%h dev=%d inode=%i %n' /srv/uarm/released
+stat -c '%u:%g %a links=%h dev=%d inode=%i %n' /srv/uarm/released/movies/<date>/<title>/<file>.mkv
+getfacl -p /srv/uarm/released /srv/uarm/released/movies/<date>/<title>
+findmnt -T /srv/uarm/released -o TARGET,SOURCE,FSTYPE,OPTIONS
+git -C state/deployed rev-parse HEAD
+```
+
+Replace angle-bracket placeholders; repeat path/ACL/file inspection for each
+category and all ancestors, including `/srv/uarm`. Verify UID matches the
+intended sudo target, no group/other write or writable ACL masks, local Linux
+filesystem with same-filesystem rename, and `links=1` on settled published
+files. Inspect mode/default ACL of the private-directory parent as well.
+Read the deployed `workflow.py` to confirm it matches the create-only,
+pending-link lifecycle above. Check pending publications and extra links without
+altering them. Do not blanket chmod/chown or clear recovery links.
+Use `sshd -T -C user=media-cleaner,host=<host>,addr=<TrueNAS-IP>` and
+`sudo -l -U media-cleaner` locally to inspect effective SSH/sudo restrictions
+after staging configuration. These checks are not a live deletion test.
+Measure large-file hashing in staging to set the client's timeout for two full
+hash passes plus fsync; no production timing or permission checks were run here.
 
 ## Least-privilege SSH installation (manual, after independent review)
 

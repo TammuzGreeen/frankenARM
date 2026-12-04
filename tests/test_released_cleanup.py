@@ -1,4 +1,5 @@
 import hashlib
+import io
 import importlib.util
 import json
 import os
@@ -216,15 +217,69 @@ class ReleasedCleanupTests(unittest.TestCase):
         with patch.object(cleanup.os, 'fsync', side_effect=OSError('fixture fsync failure')):
             with self.assertRaises(OSError):
                 self.delete()
-        self.assertFalse(self.file.exists())
-        self.assertEqual(self.delete(), 'already_missing')
+        self.assertTrue(self.file.exists())
+        with self.assertRaisesRegex(ValueError, 'pending cleanup'):
+            self.delete()
 
     def test_unlink_failure_preserves_file(self):
         with patch.object(cleanup.os, 'unlink', side_effect=PermissionError('fixture')):
             with self.assertRaises(PermissionError):
                 self.delete()
-        self.assertTrue(self.file.exists())
-        self.assertEqual(self.delete(), 'deleted')
+        self.assertFalse(self.file.exists())
+        self.assertEqual((self.root / cleanup.PENDING / 'media').read_bytes(),
+                         b'disposable media fixture\n')
+        with self.assertRaisesRegex(ValueError, 'pending cleanup'):
+            self.delete()
+
+    def test_public_replacement_at_final_unlink_survives(self):
+        original_unlink = os.unlink
+        replacement = b'never verified replacement'
+
+        def replace_then_unlink(name, *, dir_fd=None):
+            if name == 'media':
+                self.file.write_bytes(replacement)
+                self.file.chmod(0o600)
+            return original_unlink(name, dir_fd=dir_fd)
+
+        with patch.object(cleanup.os, 'unlink', side_effect=replace_then_unlink):
+            self.assertEqual(self.delete(), 'deleted')
+        self.assertEqual(self.file.read_bytes(), replacement)
+        self.assertFalse((self.root / cleanup.PENDING).exists())
+        # A retry cannot claim success for the new, unverified public file.
+        with self.assertRaises(ValueError):
+            self.delete()
+        self.assertEqual(self.file.read_bytes(), replacement)
+
+    def test_replacement_at_claim_retained_and_cli_reports_error(self):
+        original_rename = os.rename
+        replacement = self.file.with_name('replacement')
+        replacement.write_bytes(b'unverified replacement must survive')
+        replacement.chmod(0o600)
+        original_delete = cleanup.delete
+
+        def replace_then_claim(src, dst, **kwargs):
+            os.replace(replacement, self.file)
+            return original_rename(src, dst, **kwargs)
+
+        from types import SimpleNamespace
+        output = io.StringIO()
+        with patch.object(cleanup.os, 'rename', side_effect=replace_then_claim), \
+                patch.object(cleanup, 'delete',
+                             side_effect=lambda r: original_delete(r, str(self.root))), \
+                patch.object(cleanup.sys, 'stdin', SimpleNamespace(
+                    buffer=io.BytesIO(json.dumps(self.request).encode()))), \
+                patch.object(cleanup.sys, 'stdout', output), \
+                patch.object(cleanup.sys, 'argv', [str(SCRIPT)]), \
+                patch.dict(os.environ, SSH_ORIGINAL_COMMAND='delete-v1'):
+            self.assertEqual(cleanup.main(), 1)
+        self.assertEqual(json.loads(output.getvalue())['status'], 'error')
+        self.assertEqual((self.root / cleanup.PENDING / 'media').read_bytes(),
+                         b'unverified replacement must survive')
+        self.assertTrue((self.root / cleanup.PENDING / 'request.json').is_file())
+        # A missing public name with retained media must never be reported as
+        # already_missing by a retry.
+        with self.assertRaisesRegex(ValueError, 'pending cleanup'):
+            self.delete()
 
     def test_helper_serialization_lock(self):
         with patch.object(cleanup.fcntl, 'flock', wraps=cleanup.fcntl.flock) as lock:
