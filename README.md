@@ -78,6 +78,15 @@ cat state/runtime/monitor-status.json       # software, recognition_profile, eng
 The dashboard's **Release** line must say *all services on one commit*.
 To roll back, deploy the previous tag.
 
+### Published-file puller (1.1.3 integration candidate)
+
+`truenas/compose.yaml` supplies the separate TrueNAS puller and delayed cleanup
+worker. It reads only UARM releases, preserves library paths, records verified
+copies, and requests restricted source cleanup after two hours. Both workers
+default to dry-run. See `truenas/README.md` and `docs/released-cleanup.md` for
+setup, safety checks, recovery, and the outstanding live Odyssey acceptance
+case. The host deploy script does not install or activate this NAS project.
+
 ## Operate
 
 Open `http://192.168.9.119:18736` (`UARM_WEB_HOST`) on the trusted LAN. User
