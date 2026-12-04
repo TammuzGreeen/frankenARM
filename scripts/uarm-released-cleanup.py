@@ -1,5 +1,9 @@
 #!/usr/bin/python3
-"""Restricted, Linux-only SSH endpoint. Install root-owned; see deployment guide."""
+"""Fail-closed SSH endpoint; legacy claim primitive retained for recovery tests.
+
+delete-v1 contains no enforceable destination-protection proof. The public CLI
+therefore refuses deletion, even if an old client sends a valid request.
+"""
 import fcntl
 import hashlib
 import json
@@ -65,7 +69,12 @@ def identity(info):
 
 
 def delete(request, root=RELEASED_ROOT):
-    """Only call with validated requests. root override exists for isolated tests."""
+    """Legacy SOURCE-namespace primitive, NOT a safe end-to-end cleanup API.
+
+    The CLI deliberately cannot invoke this: it cannot establish NAS retention.
+    Keep the primitive and tests for pending-state reconciliation of older runs.
+    root override exists for isolated tests only.
+    """
     parts = request['relative_path'].split('/')
     with ExitStack() as stack:
         def directory(name, parent=None):
@@ -180,9 +189,15 @@ def main():
     try:
         if len(sys.argv) != 1 or os.environ.get('SSH_ORIGINAL_COMMAND') != 'delete-v1':
             raise ValueError('only delete-v1 is permitted')
-        request = request_from(sys.stdin.buffer.read(16385))
-        result = {'v': 1, 'status': delete(request)}
-        code = 0
+        request_from(sys.stdin.buffer.read(16385))
+        # A digest-only v1 request cannot prove the NAS copy will remain intact
+        # during or after unlink. Fail before opening/claiming any media. This
+        # also blocks old clients against an updated endpoint.
+        result = {
+            'v': 1, 'status': 'skipped', 'reason': 'destination_not_protected',
+            'message': 'source retained; delete-v1 has no enforced NAS retention proof',
+        }
+        code = 1
     except (ValueError, OSError, UnicodeError) as error:
         result = {'v': 1, 'status': 'error', 'error': str(error.__class__.__name__)}
         code = 1

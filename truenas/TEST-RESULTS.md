@@ -1,4 +1,40 @@
-# AILA-281 disposable integration test result (2026-12-04)
+# AILA-281 copy/audit safety revision (2026-12-04)
+
+**Hold 1.1.3 activation. Automatic cleanup is NOT implemented safely for the
+available mutable NAS library, so this revision never deletes a source.**
+It implements the requested fail-closed fallback, not an immutable NAS backend.
+
+## Review finding and disposition
+
+Independent review of `79b48f2` reproduced destination corruption between the
+client hash and helper unlink, leaving no intact copy. A second hash cannot
+close that window. The previous report's source-only fixture did not demonstrate
+protection against concurrent destination writes.
+
+The client now logs an explicit protection-unavailable skip after two-hour
+eligibility, sends no SSH request, writes no cleanup-completion record, and
+retains the source. `CLEANUP_DRY_RUN=0` cannot bypass this. The public host CLI
+also rejects valid `delete-v1` with nonzero `status:skipped`,
+`reason:destination_not_protected`, without invoking its retained legacy
+source-namespace primitive. Compose cleanup has neither credentials nor network.
+
+No unverified boolean, chmod, advisory lock, read-only bind, or extra hash is
+accepted as enforced retention. A future backend must provide a durable,
+independently verified immutable retained copy, bind its identity to commit,
+protect it against mutation/replacement/destruction throughout deletion, and
+retain it across interrupted or ambiguous completion. None is claimed here.
+
+### Previous ctime flake
+
+The previous tests passed on this runtime, but independent review reported
+`test_ctime_detects_restored_size_and_mtime` failing 5/6 runs on ZFS due to
+indistinguishable ctime ticks. That invalidates any cross-filesystem reliability
+claim for the old test. It was not a loss of retained pending bytes.
+
+The revised test explicitly injects a changed observed ctime. A separate test
+forces indistinguishable ctime and verifies the post-claim rehash rejects the
+changed bytes, preserving media/journal in pending and rejecting retries. Neither
+test relies on sleeping or the filesystem clock advancing.
 
 ## Recovered implementation and changes
 
@@ -9,8 +45,9 @@ Archive SHA-256:
 
 The earlier user follow-up explicitly changed cleanup from three days to
 **two hours**, superseding the original script's delay. This candidate keeps
-that 7,200-second delay and the helper byte-identical to reviewed `4f2ad9a`
-(SHA-256 `cac923cc49c4ec7dbea7b64976ef1f42db769e6b2dd6d6ce5d0b882735614e99`).
+that 7,200-second delay. The source-namespace primitive is retained for legacy
+recovery tests, but the public helper CLI is **intentionally changed** from
+`4f2ad9a` to reject digest-only deletion.
 
 Deployment fixes: cleanup now mounts all four destination libraries read-only
 at the same paths used by the puller. Without these mounts the recovered
@@ -21,19 +58,19 @@ schema, so an empty-state startup race cannot crash it before the puller starts.
 Commands run from the bundle root:
 
 ```text
-python3 -m unittest discover -s tests -p 'test*cleanup*.py' -v
+python3 -m unittest discover -s tests -p 'test_released_cleanup*.py' -v
 python3 -m unittest discover -s tests -p 'test_truenas*.py' -v
-python3 -m unittest discover -s tests -p 'test_evidence_workflow.py' -v
-docker compose --env-file truenas/.env.example -f truenas/compose.yaml config --format json
-git diff 4f2ad9a --exit-code -- scripts/uarm-released-cleanup.py
+python3 -m unittest discover -s tests -p 'test_evidence_workflow.py' -q
 ```
 
-Results: first command **33 passed**, second **16 passed** (8 overlap:
-**41 distinct helper/client/puller/Compose tests**). Evidence-workflow regressions:
-**18 passed**, with one existing unclosed-SQLite ResourceWarning. Rendered Compose
-configuration validation and helper byte-identity check also succeeded.
-The bundled `scripts/uarm-released-cleanup.py` is byte-identical to helper
-revision `4f2ad9a`; the recovery guide includes correction `e0711d4`.
+Results: **28 helper/recovery tests**, **19 client/puller/rendered-Compose tests**,
+and **18 evidence-workflow regressions passed**: **65 distinct tests**.
+The Compose regression invokes `docker compose config --format json` using only
+the committed example settings; it does not start containers.
+
+Additional foreground stability run: the changed-ctime, indistinguishable-ctime,
+and interrupted-claim recovery tests each ran 20 times: **60/60 passed**.
+No clock sleeps, production paths, or credentials were used.
 
 The end-to-end case (`test_real_puller_restart_and_cleanup_share_empty_ledger`)
 starts with a newly created empty SQLite file and disposable directories. It runs
@@ -42,17 +79,15 @@ published bytes, restarts the puller and confirms the stored `confirmed_at` is
 unchanged. A second call is instrumented to fail if the copy pipeline is entered:
 it succeeds without copying. Exactly one media target remains, its inode/mtime
 and SHA-256 are unchanged, and no temporary copy remains.
-It then invokes the production cleanup client through an isolated
-local transport into the real helper with a disposable released-root override:
-at 7,199 seconds no request occurs and the source remains; at 7,200 seconds the
-client sends `delete-v1` with `v`, `relative_path`, `size`, `mtime_ns`, and the
-verified lowercase SHA-256 digest. The helper removes only the source, the
-TrueNAS destination remains intact, and the client records completion in that
-same database.
+It then invokes the real cleanup client at 7,199 and 7,200 seconds: no request
+occurs before eligibility; at eligibility it emits the explicit protection skip.
+The source and destination remain byte-intact, confirmation is unchanged, and
+there is no completion row. This deliberately replaces the unsafe old fixture
+that deleted the source after a single destination validation.
 
 Other client tests cover the timer boundary and retry preservation,
-missing/changed destinations, dry-run, rollback-journal multi-row ledger writes,
-timeout continuation/retry, and repeated pending-recovery error visibility. The
+missing/changed destinations, dry-run, multiple eligible rows, direct-call
+fail-closed enforcement, and repeated protection-skip visibility. The
 helper tests cover path, identity, permissions, concurrency, no-clobber
 recovery, retry, and failure cases. All client fixtures are created under the
 repository's ignored `state/` and disposed after each test; no production NFS,
@@ -64,9 +99,27 @@ transfer, neither becomes cleanup-eligible, and source bytes survive. Missing
 targets, same-size destination corruption, and conflicting existing targets also
 prevent deletion. A retry after failed verification accepts the intact existing
 target without duplicating it. All four categories repeat without copying or
-resetting their confirmation. The rendered Compose regression checks matching
+resetting their confirmation.
+
+New adversarial regressions:
+
+- Rewrite the destination with same-sized different bytes **after successful
+  validation**: no SSH, no completion, intact original source retained.
+- Atomically replace the destination **after successful validation**: same
+  fail-closed result; the original source survives.
+- Interrupt the transfer ledger commit after destination publication: both
+  source and target survive; retry records the existing intact target without
+  duplicating it or replacing its inode.
+- Interrupt the legacy helper immediately after its atomic claim: source bytes
+  survive in `.cleanup-pending/media` with the request journal. Retry is blocked.
+  Recovery to an occupied newer public name fails without clobbering; a hard
+  link to a free recovery name preserves the verified inode and digest.
+- A valid old wire request to the revised public CLI returns nonzero skipped
+  without calling the deletion primitive or creating pending state.
+
+The rendered Compose regression checks matching
 destination paths, read-only cleanup binds, shared ledger, default dry-run,
-supplementary group, and disabled puller networking.
+supplementary group, disabled networking on both workers, and no SSH mount.
 
 ## Still required before activation
 
@@ -76,13 +129,16 @@ supplementary group, and disabled puller networking.
   for checking the final server copy. Locate the intended publication and NAS
   deployment before the live acceptance case; fixture results do not prove
   Odyssey was transferred, retained, or cleaned up.
+- First implement and independently qualify an enforceable NAS protected-copy
+  commit/recovery backend. **No amount of staging the current digest-only
+  protocol enables source deletion.** Current behavior is copy + audit only.
 - Read-only host preflight from `docs/released-cleanup.md`: actual publisher UID,
   umask, ownership, ACLs, ancestor modes, settled file link count, and local
   filesystem semantics.
-- Staging verification of the deployed helper, forced SSH command, sudo
-  restrictions, crash recovery, and retry behavior.
-- Run helper tests and a two-hour staging cycle on the target filesystem;
-  investigate filesystem-specific timestamp/ctime behavior and time two hashes
-  of a representative large file against the client's SSH timeout.
-- Verify the actual TrueNAS NFS export and destination ACLs. Cleanup remains
-  dry-run until all checks pass and activation is explicitly configured.
+- Stop/revoke older cleanup endpoints before deployment of any replacement.
+  Follow the explicit operator-only pending recovery procedure; never clear a
+  journal or pending file automatically, or equate absence with successful copy.
+- Run target-filesystem tests and a two-hour staging cycle. No live NAS, SSH,
+  permissions changes, original media, release tagging, or deployment occurred.
+- Verify the actual TrueNAS NFS export and destination ACLs. Automatic cleanup
+  and 1.1.3 activation remain on hold.

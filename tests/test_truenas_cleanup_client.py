@@ -1,10 +1,8 @@
 import importlib.util
 import hashlib
 import io
-import json
 import os
 import sqlite3
-import subprocess
 import tempfile
 import time
 import unittest
@@ -21,11 +19,6 @@ PULL_SPEC = importlib.util.spec_from_file_location(
     "puller", os.path.join(os.path.dirname(__file__), "../truenas/uarm_pull_client.py"))
 puller = importlib.util.module_from_spec(PULL_SPEC)
 PULL_SPEC.loader.exec_module(puller)
-HELPER_SPEC = importlib.util.spec_from_file_location(
-    "released_helper", os.path.join(os.path.dirname(__file__),
-                                    "../scripts/uarm-released-cleanup.py"))
-released_helper = importlib.util.module_from_spec(HELPER_SPEC)
-HELPER_SPEC.loader.exec_module(released_helper)
 
 
 class ClientTests(unittest.TestCase):
@@ -81,7 +74,7 @@ class ClientTests(unittest.TestCase):
         request = client.validate_transfer(self.row, 1767225600 + 7200)
         self.assertIsNone(client.request_delete(request, "host", 22, "key", "known", True))
 
-    def test_multiple_successes_commit_without_reader_lock(self):
+    def test_multiple_eligible_rows_skip_without_marking_any_cleaned(self):
         with sqlite3.connect(self.db) as db:
             db.execute("PRAGMA journal_mode=DELETE")
             for n in range(2):
@@ -91,51 +84,32 @@ class ClientTests(unittest.TestCase):
                             "2026-01-01T00:00:00+00:00"))
         args = SimpleNamespace(db=self.db, host="host", port=22, key="key",
                                known_hosts="known", dry_run=False)
-        success = SimpleNamespace(returncode=0, stdout=b'{"v":1,"status":"deleted"}')
-        with mock.patch.object(client.subprocess, "run", return_value=success):
+        log = io.StringIO()
+        with mock.patch("subprocess.run") as ssh, redirect_stderr(log):
             client.run(args, now=1767225600 + 7200)
+        ssh.assert_not_called()
+        self.assertEqual(log.getvalue().count("cleanup skipped:"), 3)
         with sqlite3.connect(self.db) as db:
             self.assertEqual(db.execute(
-                "SELECT COUNT(*) FROM uarm_cleanup_client_history").fetchone()[0], 3)
+                "SELECT COUNT(*) FROM uarm_cleanup_client_history").fetchone()[0], 0)
 
-    def test_ssh_timeout_leaves_row_retryable_and_continues(self):
-        with sqlite3.connect(self.db) as db:
-            db.execute("INSERT INTO transferred VALUES (?,?,?,?,?,?,?)",
-                       ("music", "music/Album/Track.flac", len(b"fixture-media"),
-                        123456789, self.destination, self.digest,
-                        "2026-01-01T00:00:00+00:00"))
+    def test_non_dry_run_legacy_entry_point_cannot_bypass_protection(self):
+        request = client.validate_transfer(self.row, 1767225600 + 7200)
+        with mock.patch("subprocess.run") as ssh:
+            with self.assertRaisesRegex(client.DestinationNotProtected, "source retained"):
+                client.request_delete(request, "host", 22, "key", "known", False)
+        ssh.assert_not_called()
+
+    def test_repeated_unprotected_skips_are_operator_visible_and_retryable(self):
         args = SimpleNamespace(db=self.db, host="host", port=22, key="key",
                                known_hosts="known", dry_run=False)
-        success = SimpleNamespace(returncode=0, stdout=b'{"v":1,"status":"deleted"}')
-        with mock.patch.object(client.subprocess, "run",
-                               side_effect=[subprocess.TimeoutExpired("ssh", 1800), success]):
-            client.run(args, now=1767225600 + 7200)
-        with sqlite3.connect(self.db) as db:
-            statuses = db.execute(
-                "SELECT relative_path FROM uarm_cleanup_client_history").fetchall()
-        self.assertEqual(statuses, [("music/Album/Track.flac",)])
-        with mock.patch.object(client.subprocess, "run", return_value=success):
-            client.run(args, now=1767225600 + 7201)
-        with sqlite3.connect(self.db) as db:
-            statuses = db.execute(
-                "SELECT relative_path FROM uarm_cleanup_client_history").fetchall()
-        self.assertCountEqual(statuses, [("movies/2026-01-01/Film.mkv",),
-                                         ("music/Album/Track.flac",)])
-
-    def test_repeated_pending_recovery_errors_are_operator_visible(self):
-        args = SimpleNamespace(db=self.db, host="host", port=22, key="key",
-                               known_hosts="known", dry_run=False)
-        pending = SimpleNamespace(
-            returncode=1,
-            stdout=b'{"v":1,"status":"error","error":"ValueError"}',
-            stderr=b"")
         log = io.StringIO()
-        with mock.patch.object(client.subprocess, "run", return_value=pending), \
-                redirect_stderr(log):
+        with mock.patch("subprocess.run") as ssh, redirect_stderr(log):
             client.run(args, now=1767225600 + 7200)
             client.run(args, now=1767225600 + 7201)
-        self.assertEqual(log.getvalue().count(".cleanup-pending"), 2)
-        self.assertIn("request remains retryable", log.getvalue())
+        ssh.assert_not_called()
+        self.assertEqual(log.getvalue().count("cleanup skipped:"), 2)
+        self.assertIn("immutable snapshot/retention backend", log.getvalue())
         with sqlite3.connect(self.db) as db:
             self.assertEqual(db.execute(
                 "SELECT COUNT(*) FROM uarm_cleanup_client_history").fetchone()[0], 0)
@@ -171,7 +145,6 @@ class ClientTests(unittest.TestCase):
             original_confirmed = db.execute(
                 "SELECT confirmed_at FROM transferred WHERE relative_path=?",
                 (relative,)).fetchone()[0]
-        original_mtime_ns = os.stat(source_file).st_mtime_ns
 
         # Restart scan: the metadata/size fast path must not copy again or
         # reset the confirmation. Cleanup independently re-hashes at eligibility.
@@ -196,59 +169,26 @@ class ClientTests(unittest.TestCase):
         cleanup_args = SimpleNamespace(
             db=db_path, host="media-cleaner@test", port=22, key="key",
             known_hosts="known_hosts", dry_run=False)
-        calls = []
-        wire_requests = []
-
-        def local_ssh(argv, input, **_kwargs):
-            self.assertEqual(argv[-1], "delete-v1")
-            calls.append(argv)
-            wire_requests.append(json.loads(input))
-            # Isolated local transport: execute the shipped helper's actual
-            # request parser and deletion function against this fixture root.
-            request = released_helper.request_from(input)
-            status = released_helper.delete(request, root=source_root)
-            return SimpleNamespace(
-                returncode=0,
-                stdout=json.dumps({"v": 1, "status": status}).encode(),
-                stderr=b"")
-
-        fixture_ancestors = {
-            (path.stat().st_dev, path.stat().st_ino)
-            for path in Path(source_root).parents
-        }
-        original_trusted = released_helper.trusted
-
-        def fixture_trusted(info, directory=False):
-            if directory and (info.st_dev, info.st_ino) in fixture_ancestors:
-                return
-            return original_trusted(info, directory)
-
-        with mock.patch.object(released_helper, "trusted", side_effect=fixture_trusted), \
-                mock.patch.object(client.subprocess, "run", side_effect=local_ssh):
+        log = io.StringIO()
+        with mock.patch("subprocess.run") as ssh, redirect_stderr(log):
             client.run(cleanup_args, now=confirmed_epoch + 7199)
-            self.assertEqual(calls, [])
+            self.assertEqual(log.getvalue(), "")
             self.assertTrue(os.path.exists(source_file),
-                            "source must survive until two-hour eligibility")
+                             "source must survive until two-hour eligibility")
             client.run(cleanup_args, now=confirmed_epoch + 7200)
-
-        self.assertEqual(len(calls), 1)
-        self.assertFalse(os.path.exists(source_file),
-                         "the real helper should remove the eligible UARM source")
+        ssh.assert_not_called()
+        self.assertIn("cleanup skipped:", log.getvalue())
+        self.assertEqual(Path(source_file).read_bytes(), payload,
+                         "mutable NAS has no guarantee: keep the UARM source")
         self.assertTrue(os.path.exists(target), "the verified TrueNAS copy must remain")
         with open(target, "rb") as stream:
             self.assertEqual(stream.read(), payload)
-        self.assertEqual(wire_requests, [{
-            "v": 1,
-            "relative_path": relative,
-            "size": len(payload),
-            "mtime_ns": original_mtime_ns,
-            "sha256": hashlib.sha256(payload).hexdigest(),
-        }])
         with sqlite3.connect(db_path) as db:
-            status = db.execute(
-                "SELECT status FROM uarm_cleanup_client_history WHERE relative_path=?",
-                (relative,)).fetchone()[0]
-        self.assertEqual(status, "deleted")
+            self.assertEqual(db.execute(
+                "SELECT COUNT(*) FROM uarm_cleanup_client_history").fetchone()[0], 0)
+            self.assertEqual(db.execute(
+                "SELECT confirmed_at FROM transferred WHERE relative_path=?",
+                (relative,)).fetchone()[0], original_confirmed)
 
 
 if __name__ == "__main__":

@@ -54,7 +54,7 @@ class PullerTests(unittest.TestCase):
                                 min_age_seconds=120, now=self.now)
 
     def assert_no_cleanup(self):
-        with mock.patch.object(cleanup.subprocess, "run") as ssh, \
+        with mock.patch("subprocess.run") as ssh, \
                 redirect_stderr(io.StringIO()):
             cleanup.run(self.args, now=self.now + 7200)
         ssh.assert_not_called()
@@ -94,6 +94,50 @@ class PullerTests(unittest.TestCase):
     def test_same_size_corruption_after_transfer_blocks_cleanup(self):
         self.assertEqual(self.scan(), [self.relative.as_posix()])
         self.target.write_bytes(b"x" * len(self.payload))
+        self.assert_no_cleanup()
+
+    def test_destination_mutation_after_hash_keeps_intact_source(self):
+        self.scan()
+        original_validate = cleanup.validate_transfer
+
+        def mutate_after_validation(row, now):
+            request = original_validate(row, now)
+            self.target.write_bytes(b"x" * len(self.payload))
+            return request
+
+        with mock.patch.object(cleanup, "validate_transfer",
+                               side_effect=mutate_after_validation):
+            self.assert_no_cleanup()
+        self.assertEqual(self.target.read_bytes(), b"x" * len(self.payload))
+
+    def test_destination_replacement_after_hash_keeps_intact_source(self):
+        self.scan()
+        original_validate = cleanup.validate_transfer
+        replacement = self.target.with_name("replacement.mkv")
+        replacement.write_bytes(b"unverified replacement")
+
+        def replace_after_validation(row, now):
+            request = original_validate(row, now)
+            os.replace(replacement, self.target)
+            return request
+
+        with mock.patch.object(cleanup, "validate_transfer",
+                               side_effect=replace_after_validation):
+            self.assert_no_cleanup()
+        self.assertEqual(self.target.read_bytes(), b"unverified replacement")
+
+    def test_interrupted_transfer_ledger_commit_preserves_both_copies_and_retries(self):
+        with mock.patch.object(puller, "record_transfer",
+                               side_effect=sqlite3.OperationalError("interrupted commit")), \
+                redirect_stderr(io.StringIO()):
+            self.assertEqual(self.scan(), [])
+        self.assertEqual(self.original.read_bytes(), self.payload)
+        self.assertEqual(self.target.read_bytes(), self.payload)
+        self.assert_no_cleanup()
+        target_inode = self.target.stat().st_ino
+        self.assertEqual(self.scan(), [self.relative.as_posix()])
+        self.assertEqual(self.target.stat().st_ino, target_inode)
+        self.assertEqual(list(self.dest.rglob("*.mkv")), [self.target])
         self.assert_no_cleanup()
 
     def test_missing_target_after_transfer_blocks_cleanup(self):

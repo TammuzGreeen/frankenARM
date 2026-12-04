@@ -1,11 +1,26 @@
-# Verified released-file cleanup (not installed by default)
+# Released-file cleanup safety hold and legacy pending-state recovery
 
-This Linux/Python 3 standard-library SSH endpoint removes **only the UARM
-released copy** after TrueNAS verifies its own copy. It does not touch UARM's
-database, detention, original media, Engram, or legacy ARM. It never removes
-directories. Production publication history may outlive the released file.
+**Automatic deletion is unavailable in this revision. Hold 1.1.3 activation.**
+The configured TrueNAS destination is mutable; no enforceable immutable
+snapshot/retention backend is configured or implemented. Re-hashing immediately
+before deletion, chmod, advisory locks, read-only client mounts, or a two-phase
+handshake alone do not prevent another NAS writer replacing or mutating the
+verified copy during source deletion.
 
-## Wire contract
+The client retains the source and reports `cleanup skipped` after the unchanged
+7,200-second eligibility delay. `CLEANUP_DRY_RUN=0` is **not an override**.
+The host CLI also refuses valid legacy requests before opening/claiming media.
+The legacy source-namespace primitive remains in code only for tests/recovery
+analysis; it is not called by either production entry point.
+
+No protection backend has been invented from a user-set boolean. Before any
+future automatic cleanup, implement and independently review enforceable NAS
+protection with a durably verified retained snapshot/copy, request-bound identity,
+protection against mutation/replacement/destruction throughout commit, and
+interrupted/ambiguous-completion recovery. Protection must not be released just
+because a client timed out. Until then, keep every UARM source.
+
+## Rejected legacy wire contract
 
 SSH command must be exactly `delete-v1` (no arguments or whitespace).
 Send one UTF-8 JSON object on stdin and close stdin, at most 16 KiB:
@@ -18,28 +33,34 @@ Paths are category-prefixed, slash-separated, relative to `/srv/uarm/released`.
 Categories: `movies`, `tv`, `music`, `audiobooks`. No hidden components,
 traversal, empty components, backslashes, controls, symlinks or special files.
 Unknown/duplicate fields, booleans as integers, and non-lowercase hashes fail.
-Single-link regular files must match exact byte size, nanosecond mtime and
-SHA-256. Publication's temporary hard links must already have been removed.
+The retained internal primitive additionally requires single-link regular files
+matching exact byte size, nanosecond mtime and SHA-256, with publication's
+temporary hard links already removed. These are source checks, not NAS proof.
 
-Exit 0 returns one JSON object: `{"v":1,"status":"deleted"}` or
-`{"v":1,"status":"already_missing"}`. A missing descendant is a successful,
-idempotent retry, not proof this endpoint previously deleted it. Missing root,
-unsafe traversal, permission errors, mismatches and other failures exit nonzero
-with `status: error`; never treat those as cleanup success. SSH failures can
-produce no JSON. If a call leaves `.cleanup-pending`, all later calls fail closed
-until local recovery, even when the public filename is missing. Do not interpret
-an error/timeout as deletion success. After a fully completed cleanup, retrying
-the same request returns `already_missing` unless a new file occupies the name.
+This digest-only contract cannot prove NAS protection. A valid request now exits
+**nonzero** with:
 
-**TrueNAS owns retention:** wait at least **7,200 seconds from verified transfer
-confirmation**, preserve that timestamp across retries, and revalidate the
-destination's identity, size and SHA-256 immediately before every real request.
-The host cannot establish destination health or the timer from this protocol.
-A compromised cleanup key can request deletion of any matching released file;
-it cannot be made proof-of-transfer by hashing alone. Dry-run means the client
-does not call this endpoint; there is deliberately no pretend-delete response.
+```json
+{"v":1,"status":"skipped","reason":"destination_not_protected","message":"source retained; delete-v1 has no enforced NAS retention proof"}
+```
 
-## Required ownership and concurrency contract
+Malformed/unsupported requests still return nonzero `status:error`.
+There is **no** `deleted`/`already_missing` success from the current public CLI.
+An older client must treat skipped as failure, not record cleanup completion.
+The audit client writes no completion rows on skip and preserves confirmation.
+
+Older deployments may have returned `deleted`/`already_missing` and left
+`.cleanup-pending` after an error. Reconcile such state locally as below. The
+current entry points neither create nor clear pending state.
+
+**Retention is unchanged:** eligibility begins at least **7,200 seconds from
+verified transfer confirmation**. Retries preserve that timestamp. Even an
+eligible, hash-matching destination cannot authorize deletion without protection.
+
+## Legacy source-namespace ownership and concurrency contract
+
+The following describes the retained internal primitive and older pending state,
+not an activation procedure or end-to-end NAS safety guarantee.
 
 The helper walks from `/` with directory descriptors and `O_NOFOLLOW`, checking
 every ancestor. Every directory must be owned by root or the helper's effective
@@ -155,15 +176,13 @@ and operators should be alerted to repeated pending-recovery failures.
 
 #### What a retry means after recovery
 
-Once pending has been safely cleared, a missing public path can yield
-`already_missing`; that means absence, not proof this helper deleted it.
-A matching, single-link public original can be verified and deleted on retry.
-A replacement with different metadata/digest must error and survive. Retained
-recovery hard links can make an otherwise matching file fail the link-count
-check; resolve their disposition deliberately rather than relaxing that check.
-Do not manually mark a transfer cleaned just because a recovery command
-returned zero. Keep cleanup disabled until the reconciliation and a controlled
-retry have been reviewed.
+After reconciliation the **current CLI still skips** all legacy requests;
+clearing pending never enables automatic deletion. In the old internal primitive
+a missing public path could yield `already_missing`, which means absence, not
+proof that the helper deleted it. Do not run that primitive or reinstall an older
+helper as a workaround. Keep preserved recovery links and journals until their
+disposition is explicitly resolved; never mark a transfer cleaned because a
+recovery command returned zero.
 
 ### What the actual publisher establishes
 
@@ -216,9 +235,15 @@ after staging configuration. These checks are not a live deletion test.
 Measure large-file hashing in staging to set the client's timeout for two full
 hash passes plus fsync; no production timing or permission checks were run here.
 
-## Least-privilege SSH installation (manual, after independent review)
+## Legacy SSH installation reference — DO NOT ACTIVATE
 
-No commands below have been run on production. Do not enable client cleanup yet.
+No commands below have been run on production. This is historical confinement
+reference only, **not permission to activate digest-only deletion**. Stop old
+cleanup clients, revoke their dedicated deletion keys/sudo rules, and wait for
+in-flight helpers before upgrading/reconciling. Deploying a new client does not
+terminate an old server process. If installing this revised host script to
+disable an old endpoint, keep it root-owned and verify a valid disposable v1
+request returns nonzero `skipped` without invoking the deletion primitive.
 
 1. Verify the actual UARM publisher Unix UID and release-tree ownership/modes.
    The examples use `uarm`; substitute the **verified** publisher account.
@@ -261,14 +286,10 @@ No commands below have been run on production. Do not enable client cleanup yet.
 6. Provision the private client key only on TrueNAS; pin the UARM SSH host key
    through an independently verified channel (`StrictHostKeyChecking=yes`).
    Never paste credentials into issues or the repository.
-7. First run isolated unit tests. On a staging host/tree, verify SSH rejection of
-   shell/other commands, forwarding and PTY; verify successful disposable-file
-   deletion and retry, wrong hashes, and permissions. This implementation uses a
-   fixed production root: staging installation requires a reviewed staging copy,
-   not a client-provided root argument. Do not test by deleting production media.
-8. Integrate the reviewed TrueNAS client, first copying with cleanup disabled,
-   then client-side cleanup dry-run. Confirm the full two-hour delay and
-   destination revalidation before explicitly enabling deletion.
+7. Test current CLI command rejection and valid-request `skipped` behavior on
+   disposable data. No staging result enables the legacy digest-only protocol.
+8. Use the TrueNAS client for copying and eligibility audit only. A future
+   protected-commit protocol requires separate implementation and re-review.
 
 Disable by revoking this key/removing the sudo rule and disabling client
 cleanup. No helper daemon, database migration or live installation is needed.

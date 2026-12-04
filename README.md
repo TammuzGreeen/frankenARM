@@ -82,7 +82,9 @@ To roll back, deploy the previous tag.
 
 `truenas/compose.yaml` supplies the separate TrueNAS puller and delayed cleanup
 worker. It reads only UARM releases, preserves library paths, records verified
-copies, and requests restricted source cleanup after two hours. Both workers
+copies, and audits cleanup eligibility after two hours. **Source deletion is
+unavailable without enforced NAS copy protection; this candidate retains sources
+and holds 1.1.3 activation.** Both workers
 default to dry-run. See `truenas/README.md` and `docs/released-cleanup.md` for
 setup, safety checks, recovery, and the outstanding live Odyssey acceptance
 case. The host deploy script does not install or activate this NAS project.

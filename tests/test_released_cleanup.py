@@ -199,14 +199,53 @@ class ReleasedCleanupTests(unittest.TestCase):
         self.assertTrue(self.file.exists())
 
     def test_ctime_detects_restored_size_and_mtime(self):
+        # Inject a ctime change rather than depending on a filesystem clock tick.
+        # Real bytes are still rewritten; only the observed ctime is controlled.
+        from types import SimpleNamespace
         before = self.file.stat()
+        original_fstat = os.fstat
+        mutated = False
 
         def mutate():
+            nonlocal mutated
             self.file.write_bytes(b'x' * before.st_size)
             os.utime(self.file, ns=(before.st_atime_ns, before.st_mtime_ns))
+            mutated = True
 
-        self.mutate_during_read(mutate)
+        def deterministic_fstat(fd):
+            info = original_fstat(fd)
+            if (info.st_dev, info.st_ino) != (before.st_dev, before.st_ino):
+                return info
+            attrs = {key: getattr(info, key) for key in (
+                'st_dev', 'st_ino', 'st_mode', 'st_uid', 'st_gid', 'st_nlink',
+                'st_size', 'st_mtime_ns', 'st_ctime_ns')}
+            attrs['st_ctime_ns'] = before.st_ctime_ns + int(mutated)
+            return SimpleNamespace(**attrs)
+
+        with patch.object(cleanup.os, 'fstat', side_effect=deterministic_fstat):
+            self.mutate_during_read(mutate)
         self.assertTrue(self.file.exists())
+        self.assertFalse((self.root / cleanup.PENDING).exists())
+
+    def test_indistinguishable_ctime_retains_changed_bytes_for_recovery(self):
+        before = self.file.stat()
+        changed = b'x' * before.st_size
+        original_identity = cleanup.identity
+
+        def mutate():
+            self.file.write_bytes(changed)
+            os.utime(self.file, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+        # Model a coarse filesystem that cannot distinguish either ctime.
+        with patch.object(cleanup, 'identity',
+                          side_effect=lambda info: original_identity(info)[:-1] + (0,)):
+            self.mutate_during_read(mutate)
+        self.assertFalse(self.file.exists())
+        pending = self.root / cleanup.PENDING
+        self.assertEqual((pending / 'media').read_bytes(), changed)
+        self.assertEqual(json.loads((pending / 'request.json').read_text()), self.request)
+        with self.assertRaisesRegex(ValueError, 'pending cleanup'):
+            self.delete()
 
     def test_rename_directory_during_hash(self):
         renamed = self.file.parent.with_name('Renamed')
@@ -231,6 +270,34 @@ class ReleasedCleanupTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'pending cleanup'):
             self.delete()
 
+    def test_interruption_after_legacy_claim_keeps_recoverable_copy(self):
+        original_rename = os.rename
+        payload = self.file.read_bytes()
+
+        def claim_then_interrupt(*args, **kwargs):
+            original_rename(*args, **kwargs)
+            raise OSError('interrupted after atomic claim')
+
+        with patch.object(cleanup.os, 'rename', side_effect=claim_then_interrupt):
+            with self.assertRaisesRegex(OSError, 'interrupted'):
+                self.delete()
+        pending = self.root / cleanup.PENDING
+        self.assertFalse(self.file.exists())
+        self.assertEqual((pending / 'media').read_bytes(), payload)
+        self.assertEqual(json.loads((pending / 'request.json').read_text()), self.request)
+        # A newer public name cannot be overwritten by no-clobber recovery.
+        self.file.write_bytes(b'new public entry')
+        with self.assertRaises(FileExistsError):
+            os.link(pending / 'media', self.file)
+        saved = self.root / '.recovery-fixture.mkv'
+        os.link(pending / 'media', saved)
+        self.assertEqual(saved.stat().st_ino, (pending / 'media').stat().st_ino)
+        self.assertEqual(hashlib.sha256(saved.read_bytes()).hexdigest(),
+                         self.request['sha256'])
+        self.assertEqual(self.file.read_bytes(), b'new public entry')
+        with self.assertRaisesRegex(ValueError, 'pending cleanup'):
+            self.delete()
+
     def test_public_replacement_at_final_unlink_survives(self):
         original_unlink = os.unlink
         replacement = b'never verified replacement'
@@ -250,29 +317,19 @@ class ReleasedCleanupTests(unittest.TestCase):
             self.delete()
         self.assertEqual(self.file.read_bytes(), replacement)
 
-    def test_replacement_at_claim_retained_and_cli_reports_error(self):
+    def test_replacement_at_claim_retained_and_retry_reports_error(self):
         original_rename = os.rename
         replacement = self.file.with_name('replacement')
         replacement.write_bytes(b'unverified replacement must survive')
         replacement.chmod(0o600)
-        original_delete = cleanup.delete
 
         def replace_then_claim(src, dst, **kwargs):
             os.replace(replacement, self.file)
             return original_rename(src, dst, **kwargs)
 
-        from types import SimpleNamespace
-        output = io.StringIO()
-        with patch.object(cleanup.os, 'rename', side_effect=replace_then_claim), \
-                patch.object(cleanup, 'delete',
-                             side_effect=lambda r: original_delete(r, str(self.root))), \
-                patch.object(cleanup.sys, 'stdin', SimpleNamespace(
-                    buffer=io.BytesIO(json.dumps(self.request).encode()))), \
-                patch.object(cleanup.sys, 'stdout', output), \
-                patch.object(cleanup.sys, 'argv', [str(SCRIPT)]), \
-                patch.dict(os.environ, SSH_ORIGINAL_COMMAND='delete-v1'):
-            self.assertEqual(cleanup.main(), 1)
-        self.assertEqual(json.loads(output.getvalue())['status'], 'error')
+        with patch.object(cleanup.os, 'rename', side_effect=replace_then_claim):
+            with self.assertRaisesRegex(ValueError, 'claimed file differs'):
+                self.delete()
         self.assertEqual((self.root / cleanup.PENDING / 'media').read_bytes(),
                          b'unverified replacement must survive')
         self.assertTrue((self.root / cleanup.PENDING / 'request.json').is_file())
@@ -280,6 +337,23 @@ class ReleasedCleanupTests(unittest.TestCase):
         # already_missing by a retry.
         with self.assertRaisesRegex(ValueError, 'pending cleanup'):
             self.delete()
+
+    def test_valid_legacy_cli_request_skips_without_opening_or_claiming_source(self):
+        from types import SimpleNamespace
+        output = io.StringIO()
+        with patch.object(cleanup, 'delete') as delete, \
+                patch.object(cleanup.sys, 'stdin', SimpleNamespace(
+                    buffer=io.BytesIO(json.dumps(self.request).encode()))), \
+                patch.object(cleanup.sys, 'stdout', output), \
+                patch.object(cleanup.sys, 'argv', [str(SCRIPT)]), \
+                patch.dict(os.environ, SSH_ORIGINAL_COMMAND='delete-v1'):
+            self.assertEqual(cleanup.main(), 1)
+        delete.assert_not_called()
+        response = json.loads(output.getvalue())
+        self.assertEqual(response['status'], 'skipped')
+        self.assertEqual(response['reason'], 'destination_not_protected')
+        self.assertTrue(self.file.exists())
+        self.assertFalse((self.root / cleanup.PENDING).exists())
 
     def test_helper_serialization_lock(self):
         with patch.object(cleanup.fcntl, 'flock', wraps=cleanup.fcntl.flock) as lock:

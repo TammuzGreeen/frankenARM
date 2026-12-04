@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""TrueNAS-side delayed cleanup client for UARM's released-file SSH helper."""
+"""Audit two-hour cleanup eligibility; retain sources without NAS protection.
+
+A mutable library plus a checksum is not a protected destination. No enforced
+snapshot/retention backend is available in this deployment. Consequently this
+client NEVER sends a source-deletion request, even with CLEANUP_DRY_RUN=0.
+"""
 import argparse
 import hashlib
-import json
 import os
 import sqlite3
 import stat
-import subprocess
 import sys
 import time
 
@@ -85,34 +88,23 @@ def validate_transfer(row, now):
 
 
 def request_delete(request, host, port, key, known_hosts, dry_run):
+    """Compatibility entry point, fail-closed until protected commit exists.
+
+    Do not add a boolean override, chmod, flock, read-only bind, or another hash
+    as a substitute for enforced NAS-side protection. Those do not stop other
+    writers replacing/modifying the last verified destination.
+    """
     if dry_run:
-        print("DRY-RUN eligible:", request["relative_path"])
+        print("DRY-RUN eligible; source retained (no enforced NAS protection):",
+              request["relative_path"])
         return None
-    completed = subprocess.run(
-        ["ssh", "-p", str(port), "-i", key, "-o", "BatchMode=yes",
-         "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=" + known_hosts,
-         host, "delete-v1"],
-        input=json.dumps(request, separators=(",", ":")).encode(),
-        # Released movie files can be large; bound hangs without cutting off
-        # normal source-side hashing on slower storage.
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False, timeout=1800,
-    )
-    try:
-        response = json.loads(completed.stdout)
-    except (json.JSONDecodeError, UnicodeDecodeError):
-        response = None
-    if completed.returncode:
-        error_kind = (response.get("error", "unknown")
-                      if isinstance(response, dict) else "no structured response")
-        raise RuntimeError(
-            f"UARM delete-v1 rejected ({error_kind}); inspect UARM cleanup "
-            "recovery state (for example .cleanup-pending); request remains retryable")
-    if not isinstance(response, dict):
-        raise RuntimeError("UARM delete-v1 returned no valid JSON; request remains retryable")
-    if response != {"v": 1, "status": "deleted"} and response != {
-            "v": 1, "status": "already_missing"}:
-        raise RuntimeError("unexpected cleanup response")
-    return response["status"]
+    raise DestinationNotProtected(
+        "NAS destination has no enforced immutable snapshot/retention backend; "
+        "source retained; no delete-v1 sent")
+
+
+class DestinationNotProtected(RuntimeError):
+    """The available NAS configuration cannot guarantee a surviving copy."""
 
 
 def run(args, now=None):
@@ -138,25 +130,27 @@ def run(args, now=None):
                 continue
             result = request_delete(request, args.host, args.port, args.key,
                                     args.known_hosts, args.dry_run)
+            # No completion record: an audit/skip is never evidence of deletion.
             if result is not None:
-                with sqlite3.connect(args.db) as db:
-                    db.execute("INSERT OR REPLACE INTO uarm_cleanup_client_history VALUES (?,?,?,?)",
-                               (row["category"], row["relative_path"], result,
-                                time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())))
-        except (OSError, ValueError, RuntimeError, sqlite3.Error,
-                subprocess.TimeoutExpired) as error:
+                raise RuntimeError("unexpected deletion result from audit-only client")
+        except DestinationNotProtected as error:
+            print("cleanup skipped:", row["relative_path"], str(error), file=sys.stderr)
+        except (OSError, ValueError, RuntimeError, sqlite3.Error) as error:
             print("cleanup deferred:", row["relative_path"], str(error), file=sys.stderr)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--db", required=True, help="persistent puller SQLite ledger")
+    # Accept legacy launch arguments without using them or reading credentials.
     parser.add_argument("--host", default=os.environ.get(
-        "CLEANUP_HOST", "media-cleaner@192.168.9.119"))
-    parser.add_argument("--port", type=int, default=int(os.environ.get("CLEANUP_PORT", "22")))
-    parser.add_argument("--key", default=os.environ.get("CLEANUP_KEY", "/ssh/id_ed25519"))
+        "CLEANUP_HOST", "media-cleaner@192.168.9.119"), help="legacy; unused")
+    parser.add_argument("--port", type=int, default=int(os.environ.get("CLEANUP_PORT", "22")),
+                        help="legacy; unused")
+    parser.add_argument("--key", default=os.environ.get("CLEANUP_KEY", "/ssh/id_ed25519"),
+                        help="legacy; unused (never opened)")
     parser.add_argument("--known-hosts", default=os.environ.get(
-        "CLEANUP_KNOWN_HOSTS", "/ssh/known_hosts"))
+        "CLEANUP_KNOWN_HOSTS", "/ssh/known_hosts"), help="legacy; unused (never opened)")
     parser.add_argument("--dry-run", action="store_true",
                         default=os.environ.get("CLEANUP_DRY_RUN", "1") != "0")
     parser.add_argument("--interval", type=int, default=int(

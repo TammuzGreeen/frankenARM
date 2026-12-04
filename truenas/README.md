@@ -1,5 +1,12 @@
 # TrueNAS UARM release puller and cleanup client
 
+**1.1.3 activation is on hold. This revision is copy + audit only.**
+The configured NAS destination is an ordinary mutable library: a verified hash,
+a read-only container bind, chmod, and advisory flock cannot protect it from
+other NAS writers. No enforceable snapshot/retention backend is available here.
+Therefore **sources are retained**, even with `CLEANUP_DRY_RUN=0`. There is no
+override flag. The updated host CLI also rejects digest-only `delete-v1`.
+
 This is a fresh-install replacement bundle: it contains the release puller, its
 SQLite ledger bootstrap, the two-hour cleanup client, Compose configuration,
 and isolated end-to-end tests. An empty `puller_state` volume is supported.
@@ -13,37 +20,33 @@ publishes without overwriting an existing name, and re-hashes the published
 destination. **Only after verification** does it commit a UTC `confirmed_at`
 value in `/state/transfers.sqlite`. On restart, its metadata/size fast path skips
 already recorded copies without transferring data or resetting confirmation.
-This shortcut does not continuously re-hash destinations; cleanup re-hashes
-before every deletion request. A conflicting
+This shortcut does not continuously re-hash destinations; the cleanup audit
+re-hashes eligible destinations. A conflicting
 destination is not overwritten.
 
 The cleanup client reads that same persistent database. It waits 7,200 seconds
 from the confirmed timestamp, then hashes and validates the TrueNAS destination
-again before every SSH request. Missing, replaced, mutated, or mismatching
-destination files defer cleanup. It sends exactly the UARM helper's `delete-v1`
-request and accepts only `deleted` or `already_missing`. SSH errors and
-timeouts leave the record retryable. The cleanup helper and its restricted SSH
-installation/ownership contract are included at `../scripts/` and
-`../docs/released-cleanup.md`.
+again for audit. Missing or corrupt destinations are deferred. Even an intact
+destination yields `cleanup skipped: ... NAS destination has no enforced
+immutable snapshot/retention backend; source retained; no delete-v1 sent`.
+Skipped rows are not marked cleaned and `confirmed_at` is never reset. The
+two-hour eligibility delay is unchanged, not bypassed.
 
-Remote nonzero responses are logged with the helper's error class and a clear
-`.cleanup-pending` recovery warning. Repeated failures go to stderr and are
-visible through `docker compose logs uarm-cleanup`; alert on recurring recovery
-messages and reconcile the UARM pending journal before retrying. Do not treat a
-successful local command exit alone as proof that pending media was recovered.
+Logs are visible through `docker compose logs uarm-cleanup`. Prior versions may
+have left `.cleanup-pending` on UARM: follow the explicit local recovery guide
+in `../docs/released-cleanup.md`, never clear it automatically. No new claims
+or remote deletions are initiated by this revision.
 
 ## Configure and run
 
 1. Copy `.env.example` to `.env`. Set the actual UARM NFS address/export, the
-   four existing TrueNAS dataset paths, and an SSH configuration directory.
+   four existing TrueNAS dataset paths.
     Verify NFS read permissions and dataset write permissions locally. Set
     `RUN_UID`, `RUN_GID`, and `EXTRA_GID` to the verified dataset ACL identities.
     Do not
    point the source at detention, repository state, or an Engram library.
-2. The SSH directory must contain `id_ed25519` (readable only by the configured
-   container UID) and a pinned `known_hosts`; obtain the host key independently.
-   The client enforces `StrictHostKeyChecking=yes`.
-3. Build and start with both modes in dry-run:
+2. No SSH keys, SSH directory, or cleanup network are needed. Build and start
+   with both modes in dry-run from the extracted bundle's `truenas/` directory:
 
    ```sh
    docker compose build
@@ -52,9 +55,9 @@ successful local command exit alone as proof that pending media was recovered.
    ```
 
    With `PULLER_DRY_RUN=1`, puller logs list candidate paths but do not copy.
-   With `CLEANUP_DRY_RUN=1`, cleanup never invokes SSH. This is safe with an
+    Neither cleanup mode invokes SSH. This is safe with an
     empty state volume; either worker can create the ledger tables first.
-4. After confirming mounts and paths, set `PULLER_DRY_RUN=0` and recreate the
+3. After confirming mounts and paths, set `PULLER_DRY_RUN=0` and recreate the
    puller to begin copying:
 
    ```sh
@@ -62,33 +65,27 @@ successful local command exit alone as proof that pending media was recovered.
    ```
 
    Verify each transfer in the TrueNAS destination and `transferred` table.
-   Keep cleanup in dry-run while the UARM helper and forced SSH account are
-   installed and staging-tested per `../docs/released-cleanup.md`.
-5. To activate remote deletion only after staging verifies the full delay and
-   request contract, set `CLEANUP_DRY_RUN=0` and recreate `uarm-cleanup`:
-
-   ```sh
-   docker compose up -d --force-recreate uarm-cleanup
-   ```
-
-   Disable cleanup by restoring `CLEANUP_DRY_RUN=1` or stopping the service;
-   revoke its dedicated UARM SSH key/sudo rule to disable the server side.
-   Never remove the persistent state volume as part of routine updates.
+    Cleanup remains audit-only. Do not install/activate an older helper or client
+    to bypass the hold. Stop the old cleanup container and revoke its deletion
+    key/sudo rule before any upgrade; replacing only this client's config does
+    not stop an already running old client. No production services were changed
+    by development of this revision.
+    Never remove the persistent state volume as part of routine updates.
 
 The Compose file uses named persistent state, a read-only NFS source, and
 explicit bind mounts with `create_host_path: false` so missing destination paths
-fail rather than silently creating host directories. Puller networking is
-disabled; only the SSH cleanup worker has bridge networking.
+fail rather than silently creating host directories. Both workers have networking
+disabled and cleanup has no credentials mounted.
 Both workers see identical destination paths: writable in the puller and
-read-only in cleanup. Cleanup has no NFS source mount; only the restricted UARM
-helper can remove a released source file.
+read-only in cleanup. Cleanup has no NFS source mount.
 
 ## UARM 1.1.3 integration candidate
 
 The recovered source is the versioned attachment on AILA-278,
 `uarm-truenas-complete-bundle-v2-4f2ad9a.tar.gz` (attachment
 `01a24088-0e3d-768e-9397-8091d4e7d165`). This integration retains its **7,200-second**
-delay and the reviewed helper byte-for-byte. It fixes missing read-only
+delay. This revision **supersedes the unsafe automatic-deletion candidate
+`79b48f2`**; its host CLI now refuses `delete-v1`. It fixes missing read-only
 destination mounts in cleanup, restores supplementary group configuration, and
 allows cleanup to start first with empty state.
 
@@ -100,18 +97,23 @@ upgrading. Do not reuse the old ARM NFS volume or ledger for UARM.
 This is not evidence that Odyssey has reached the actual NAS. Before activating
 cleanup or declaring the 1.1.3 prerequisite passed:
 
-1. Complete `docs/released-cleanup.md` preflight and staged forced-SSH/sudo,
-   target-filesystem, large-file timing, and interruption/recovery checks.
+1. Implement and independently qualify an enforceable NAS protection backend.
+   It must create and durably retain an independently verified immutable
+   snapshot/copy, bind its identity to the request, prevent destruction or
+   modification through commit and interrupted/ambiguous completion, and support
+   explicit no-clobber recovery. An unvalidated `protected=true` flag or another
+   hash is not a backend. Without this, automatic cleanup remains unavailable.
 2. With cleanup dry-run, pull the existing Odyssey publication to the configured
    final library. Record the exact source/target paths, sizes, SHA-256 digests,
    and ledger confirmation. Confirm exactly one target copy exists.
 3. Pull again and record no new copy/data transfer, unchanged target inode,
-   digest, and confirmation. Cleanup must still re-hash before deletion.
+   digest, and confirmation.
 4. Demonstrate failed transfer/verification preserves the source with disposable
    data on those mounts. Never damage Odyssey to exercise a failure.
-5. After two real hours from confirmation, enable qualified cleanup and record
-   helper success, local source absence, and the unchanged verified NAS copy.
-   Do not backdate the production ledger to bypass the retention period.
+5. Only after a future protected commit implementation passes re-review, perform
+   the full two-hour staging and live acceptance cycle. Do not backdate the
+   production ledger to bypass retention. This revision cannot pass source
+   deletion acceptance and must not be presented as doing so.
 
 Do not tag, deploy, or describe UARM 1.1.3 as qualified from fixture tests alone.
 
@@ -126,7 +128,8 @@ python3 -m unittest discover -s tests -p 'test_truenas*.py' -v
 The expanded test command including helper recovery coverage is listed in
 `TEST-RESULTS.md`. Its end-to-end fixture creates an empty ledger and disposable
 source/destination, runs the real puller to copy and verify a fixture, restarts
-it and checks `confirmed_at` is unchanged, then routes the real cleanup client's
-request through an isolated local transport to the real helper with a fixture
-root. The source survives before 7,200 seconds and only the source is removed
-afterward; the TrueNAS copy remains. No production SSH, NFS, or media is touched.
+it and checks `confirmed_at` is unchanged, then audits at 7,199 and 7,200 seconds.
+No request is sent, and the source survives both. Destination mutation and
+replacement after validation also retain the intact source. Interrupted transfer
+ledger commit retains both copies and retry recovers without duplication.
+No production SSH, NFS, or media is touched.

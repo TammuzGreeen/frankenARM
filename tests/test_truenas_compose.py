@@ -37,6 +37,8 @@ class ComposeTests(unittest.TestCase):
         self.assertTrue(pull_volumes["/source/released"]["read_only"])
         self.assertNotIn("/source/released", clean_volumes)
         self.assertEqual(puller["network_mode"], "none")
+        self.assertEqual(cleanup["network_mode"], "none")
+        self.assertNotIn("/ssh", clean_volumes)
         self.assertEqual(puller["user"], cleanup["user"])
         self.assertEqual(puller["group_add"], cleanup["group_add"])
         self.assertEqual(puller["environment"]["PULLER_DRY_RUN"], "1")
