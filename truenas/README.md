@@ -39,6 +39,12 @@ or remote deletions are initiated by this revision.
 
 ## Configure and run
 
+**Pasting into TrueNAS without companion files:** use
+`compose.paste-dry-run.yaml` instead of the build-based `compose.yaml` below.
+It embeds the reviewed `9302c91` code, needs only a stock Python image, and fixes
+both dry-run flags on for this first check. See `PASTE-DRY-RUN.md` for the
+original-paste explanation, host settings and actual validation limits.
+
 1. Copy `.env.example` to `.env`. Set the actual UARM NFS address/export, the
    four existing TrueNAS dataset paths.
     Verify NFS read permissions and dataset write permissions locally. Set

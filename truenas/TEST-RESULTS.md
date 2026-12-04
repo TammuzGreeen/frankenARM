@@ -1,5 +1,34 @@
 # AILA-281 copy/audit safety revision (2026-12-04)
 
+## Standalone-paste packaging follow-up
+
+`compose.paste-dry-run.yaml` now embeds the exact reviewed `9302c91` Python source
+with a launch banner; it has no build or companion-file dependency. Maintainer
+generation checks pinned source digests and tests compare the rendered commands.
+The host-settings anchors and dry-run flags do not inherit an older `.env`.
+
+Validation from an otherwise empty directory:
+
+- Compose render and both embedded Python compilations passed.
+- All four standalone tests passed with `UARM_TEST_PASTE_DOCKER=1`, including
+  actual container startup and a foreground one-shot candidate scan, not just
+  syntax validation.
+- Final combined regression run: **23 client/puller/Compose/paste tests,
+  28 helper/recovery tests, and 18 evidence-workflow tests passed — 69 distinct
+  tests**, with the opt-in container test enabled (none skipped).
+- `up --no-build --wait` started state-init, puller and audit. The one-shot scan
+  logged `DRY-RUN movies/Fixture/Fixture.mkv`, retained the source and produced
+  no media copy. The test cleaned up only its own containers/volumes.
+- Host settings and NFS were substituted with disposable local binds; the
+  directory contained only the YAML. No build was performed, no registry fetch
+  was exercised (cached stock Python image), and no native TrueNAS/NFS/ACL or
+  Odyssey startup is claimed.
+
+An initial harness startup attempt failed before the final test above; fixture
+settings were subsequently made literal instead of relying on sudo forwarding
+environment. The final standalone file likewise has explicit host anchors.
+See `PASTE-DRY-RUN.md` for exact host prerequisites and original packaging evidence.
+
 **Hold 1.1.3 activation. Automatic cleanup is NOT implemented safely for the
 available mutable NAS library, so this revision never deletes a source.**
 It implements the requested fail-closed fallback, not an immutable NAS backend.
@@ -63,7 +92,8 @@ python3 -m unittest discover -s tests -p 'test_truenas*.py' -v
 python3 -m unittest discover -s tests -p 'test_evidence_workflow.py' -q
 ```
 
-Results: **28 helper/recovery tests**, **19 client/puller/rendered-Compose tests**,
+Original safety-revision results at `9302c91` (before the four packaging tests):
+**28 helper/recovery tests**, **19 client/puller/rendered-Compose tests**,
 and **18 evidence-workflow regressions passed**: **65 distinct tests**.
 The Compose regression invokes `docker compose config --format json` using only
 the committed example settings; it does not start containers.
