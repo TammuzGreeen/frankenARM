@@ -76,12 +76,94 @@ block **all** cleanup requests. The request journal is written and fsynced
 before the rename; both directories are fsynced after the rename. A crash may
 leave just a journal, or a journal plus `media`; never assume a missing public
 name means the source was deleted. Retain everything for operator inspection.
-With SSH/client cleanup disabled, inspect the journal, public path and retained
-file's identity/hash. Restore retained media only to a verified free name using
-a no-overwrite operation; never overwrite a replacement. Preserve mismatching
-media for investigation. Clear the private directory only after reconciling its
-contents with the original request and transfer ledger. There is deliberately
-no automatic replay, rollback, or remote recovery command.
+**Disable client cleanup and revoke/disable its SSH access first**, wait for any
+in-flight helper to finish, and coordinate with the publisher/maintenance owner.
+Inspect the journal, public path and retained file without changing them. Do
+not trust a successful command exit alone: notably, `mv -n` may silently skip an
+occupied destination and still return zero. Do not use it as recovery evidence.
+There is deliberately no automatic replay, rollback, or remote recovery command.
+
+#### When `media` is present
+
+1. As the verified publisher/helper account, create a **new private `0700`
+   recovery directory on the same filesystem**, outside automatic transfer
+   traversal. For example, use a unique case directory below the hidden
+   `/srv/uarm/released/.cleanup-recovery/`. Do not reuse a case name, follow
+   symlinks, or allow another writer into this directory. The filenames below
+   are examples; substitute your newly created case directory.
+2. Preserve retained media and its journal with GNU hard links to **explicit
+   free filenames**, not a directory destination:
+
+   ```sh
+   pending=/srv/uarm/released/.cleanup-pending
+   saved=/srv/uarm/released/.cleanup-recovery/CASE-UNIQUE/retained.mkv
+   ln -T -- "$pending/media" "$saved"
+   ln -T -- "$pending/request.json" "$saved.request.json"
+   stat -c '%d:%i size=%s links=%h %n' -- "$pending/media" "$saved"
+   sha256sum -- "$pending/media" "$saved"
+   ```
+
+   Use `ln -T` **without `-f`**. On GNU this fails if the destination already
+   exists, including an existing directory or symlink. Stop on any failure;
+   never add overwrite flags. A cross-filesystem failure also means stop, not
+   fall back to moving or deleting. If no valid journal exists, preserve media
+   first, keep pending intact and escalate for manual investigation.
+3. Independently verify that saved and retained names are regular, non-symlink
+   files with identical **device and inode**, size and SHA-256. Verify the saved
+   journal is the same inode and content as the retained journal too. Re-read
+   identity/metadata after hashing to reject concurrent changes. Before removing
+   any pending entry, fsync the preserved files and recovery directory; keep the
+   verified case record and journal. A link command's zero exit is not this
+   verification.
+4. Compare the retained media's digest with `request.json`'s `sha256` (also
+   compare its size and nanosecond mtime with the journal). Matching bytes are
+   consistent with the requested original; **a different digest means it is
+   changed/unverified media, possibly the concurrent replacement**, not the
+   journaled original. Preserve it nevertheless. The journal stores no inode,
+   so matching content is not proof of historical inode identity or transfer.
+5. Inspect the journal's public path separately. If a newer public entry exists,
+   leave it untouched. Never restore over it. If restoration is appropriate,
+   link from the preserved file to the exact free public filename using the
+   same `ln -T` without `-f`, then verify inode and digest again. Do not put an
+   unverified replacement back as though it were the transferred original.
+6. Only after the saved media/journal and any public entry are reconciled with
+   the TrueNAS ledger may the operator clear the **specific inspected** pending
+   entries and empty pending directory, fsyncing affected directories. Never
+   recursively delete a recovery directory. Keep the saved copy until the case
+   is explicitly resolved; extra hard links intentionally prevent automatic
+   cleanup (`links != 1`) until that disposition is decided.
+
+#### Journal-only, empty, or incomplete pending directories
+
+No `media` does **not** establish when the failure occurred. The helper may
+have failed before claiming the file, or may have unlinked it before failing
+to finish bookkeeping. Preserve a valid journal using the same no-clobber
+link-and-verify procedure above, and inspect its exact public path and the
+verified TrueNAS copy/ledger:
+
+- Public file still present: it may be the untouched original or a newer
+  replacement. Inspect size/mtime/hash; do not delete or overwrite it during
+  recovery.
+- Public file absent: this is consistent with completed deletion, but is not
+  proof of it. Reconcile against the destination and audit evidence.
+- Missing, partial, or invalid journal: retain the evidence and escalate; do
+  not guess a source path or clear pending based only on command exit codes.
+
+After reconciliation, explicitly authorize clearing only the inspected pending
+artifacts and sync the directory changes. Until then **all retries must error**,
+and operators should be alerted to repeated pending-recovery failures.
+
+#### What a retry means after recovery
+
+Once pending has been safely cleared, a missing public path can yield
+`already_missing`; that means absence, not proof this helper deleted it.
+A matching, single-link public original can be verified and deleted on retry.
+A replacement with different metadata/digest must error and survive. Retained
+recovery hard links can make an otherwise matching file fail the link-count
+check; resolve their disposition deliberately rather than relaxing that check.
+Do not manually mark a transfer cleaned just because a recovery command
+returned zero. Keep cleanup disabled until the reconciliation and a controlled
+retry have been reviewed.
 
 ### What the actual publisher establishes
 
