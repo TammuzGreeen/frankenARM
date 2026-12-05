@@ -1,3 +1,3 @@
-2.2.1 (standalone paste packaging of reviewed 9302c91; activation on hold)
+2.3.0 (live-copy handoff with two-poll evidence; source deletion still disabled)
 Supersedes automatic-deletion candidate 79b48f2
 delete-v1 disabled: destination protection unavailable; source retained

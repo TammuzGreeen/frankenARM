@@ -1,5 +1,74 @@
 # AILA-281 copy/audit safety revision (2026-12-04)
 
+## Live copy handoff — 2026-12-05
+
+The handoff now follows Linus's explicit request to copy the actual four Voyager
+episodes rather than a separate disposable trial. The approved NFS export is
+unchanged and still read-only. No live NAS copy was performed from this runtime.
+
+`compose.paste-live-copy.yaml` preserves the previously verified source/state
+volume keys, default host bindings, and cleanup hold. It sets the puller's
+literal dry-run value to `0` and wraps the unchanged reviewed copy/scanner
+functions with per-poll evidence. Keep any host-setting edits from the actual
+verified NAS deployment when replacing YAML; those local settings were not
+retrieved from NAS here.
+
+`verify-voyager-command.sh` is one read-only command block, not a second copier.
+It requires receipts from two consecutive actual worker polls in the current
+process, checks source/target identities and unchanged season inventory, counts
+zero copy-pipeline entries in poll two, independently hashes both copies and
+checks the ledger. It scans accessible live TV files of matching sizes for
+checksum-identical duplicates, including differently named pre-existing copies,
+excluding `.zfs` snapshot views. It refuses success for unreadable/symlinked
+scope, missing evidence, conflicts, corruption, stale process evidence, or
+changed files. Pre-existing canonical targets are explicitly counted and are not
+claimed as new transfers.
+
+Latest validation:
+
+```text
+UARM_TEST_PASTE_DOCKER=1 python3 -m unittest discover -s tests -p test_voyager_copy.py -v
+UARM_TEST_PASTE_DOCKER=1 python3 -m unittest discover -s tests -p 'test_truenas*.py' -q
+python3 -m unittest discover -s tests -p 'test_released_cleanup*.py' -q
+python3 -m unittest discover -s tests -p test_evidence_workflow.py -q
+```
+
+**13 + 23 + 28 + 18 = 82 distinct tests passed**, with both opt-in container tests
+enabled. A subsequent host-Python-3.14 run of the 13 new tests also passed but
+emitted unclosed-SQLite ResourceWarnings during fixture pulls; the reviewed
+puller's connection-context code was not changed in this handoff. The new
+read-only verifier explicitly closes its connection. The real Python-3.12
+container check passed.
+
+New coverage includes matching pre-existing files, conflicting files
+preserved, differently named duplicates, same-sized corruption behind the cheap
+poll fast path, rewritten files, missing ledger/receipts, stale process stamps,
+dry-run receipts and ambiguous symlink scope. Rendered live/dry configurations
+have identical mounts, volume definitions and user identities; cleanup remains
+network-disabled and dry-run.
+
+The foreground Docker test used four tiny disposable episode stand-ins and
+local binds under ignored `state/`, ran the observed scanner twice and then the
+exact verifier in the container. It reported:
+
+```text
+VOYAGER_POLL sequence=1 copy_attempts=4 dry_run=0 evidence=voyager-copy-polls-v1.json
+VOYAGER_POLL sequence=2 copy_attempts=0 dry_run=0 evidence=voyager-copy-polls-v1.json
+VOYAGER_COPY_PASS episodes=4 sha256_match=4 live_tv_copies_each=1 polls=1,2 second_copy_attempts=0 rewrites=0 sources_retained=4 preexisting_targets=0 cleanup=DISABLED
+```
+
+This is fixture evidence, not the result for the real Voyager files. The poll
+test drives two foreground scans without waiting for the production 60-second
+scheduler. Source media, NAS libraries, ACLs, exports and live ledgers were not
+changed during these tests.
+
+Cleanup remains unqualified and disabled. A held ZFS snapshot is the supported
+candidate described in `LIVE-COPY.md`; the actual owning TV dataset and retention
+policy are needed before implementing/qualifying a NAS-side service. The current
+runtime has no NAS execution connection or disposable ZFS dataset. Existing
+7,199/7,200-second tests prove eligibility/fail-closed behavior only, not a
+protected NAS deletion. Do not equate live-copy success with cleanup acceptance.
+
 ## Standalone-paste packaging follow-up
 
 `compose.paste-dry-run.yaml` now embeds the exact reviewed `9302c91` Python source

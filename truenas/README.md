@@ -39,6 +39,12 @@ or remote deletions are initiated by this revision.
 
 ## Configure and run
 
+**Live copy requested after the successful NAS dry run:** use
+`compose.paste-live-copy.yaml` and the single command block in
+`verify-voyager-command.sh`, following `LIVE-COPY.md`. This preserves the
+existing UARM source/ledger volume keys, enables copying, and adds two-poll
+evidence. Cleanup remains disabled. Keep your verified `x-host-settings` values.
+
 **Pasting into TrueNAS without companion files:** use
 `compose.paste-dry-run.yaml` instead of the build-based `compose.yaml` below.
 It embeds the reviewed `9302c91` code, needs only a stock Python image, and fixes
