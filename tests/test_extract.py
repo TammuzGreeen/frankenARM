@@ -65,6 +65,7 @@ class ExtractionTests(unittest.TestCase):
             script.write_text('#!' + sys.executable + '\n'
                 'import os,sys\n'
                 'if "info" in sys.argv:\n'
+                ' print("TCOUNT:1")\n'
                 ' print("TINFO:0,9,0,\\"01:30:00\\"")\n'
                 'else:\n'
                 ' open(os.path.join(sys.argv[-1],"DETAINED_"+os.environ.get("UARM_TEST_ID", "partial")+".mkv"),"wb").write(b"partial")\n'
@@ -86,6 +87,7 @@ class ExtractionTests(unittest.TestCase):
             script.write_text('#!' + sys.executable + '\n'
                 'import os,sys\n'
                 'if "info" in sys.argv:\n'
+                ' print("TCOUNT:1")\n'
                 ' print("TINFO:0,9,0,\\"01:30:00\\"")\n'
                 'else:\n'
                 ' open(os.path.join(sys.argv[-1],"source-title.mkv"),"wb").write(b"synthetic")\n')

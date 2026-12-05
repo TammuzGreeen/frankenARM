@@ -18,7 +18,7 @@ from pathlib import Path
 from .camera import Webcam
 from .extract import AudioCD, MakeMKV, audio_inventory
 from .real import run_real
-from .scan import scan_problems, unknown_disc_key
+from .scan import IncompleteScanError, scan_problems, unknown_disc_key
 from .store import Store
 from .vision import two_local
 
@@ -387,6 +387,12 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
                                      'messages':scan_messages[:100], 'format':disc_format})
                     if disc_format:
                         break
+                except IncompleteScanError as exc:
+                    from .runtime import durable_json
+                    durable_json(state_root / 'format-attempts' / (scan.name + '.json'), {
+                        'scan_reference': str(scan), 'status': 'detained_without_ripping',
+                        'reason': str(exc)})
+                    raise QualificationError(str(exc)) from exc
                 except (OSError, ValueError, RuntimeError) as exc:
                     attempts.append({'scan_reference':str(scan), 'error':type(exc).__name__})
                 if index < config.format_retries:

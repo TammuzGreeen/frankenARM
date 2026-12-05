@@ -15,7 +15,7 @@ import stat
 import time
 from pathlib import Path
 
-from .scan import parse_info
+from .scan import IncompleteScanError, parse_info
 
 
 class ExtractionError(RuntimeError):
@@ -37,7 +37,8 @@ def progress(line):
         return None
 
 
-async def run_process(argv, *, cwd, env=None, timeout=7200, stall=600, on_line=None):
+async def run_process(argv, *, cwd, env=None, timeout=7200, stall=600, on_line=None,
+                      capture=None):
     """Bound runtime and output silence; terminate the entire child process group."""
     if timeout <= 0 or stall <= 0:
         raise ValueError('positive timeouts required')
@@ -58,6 +59,9 @@ async def run_process(argv, *, cwd, env=None, timeout=7200, stall=600, on_line=N
                 raise ExtractionError('process stalled or deadline exceeded') from exc
             if not raw:
                 break
+            if capture is not None:
+                capture.write(raw)
+                capture.flush()
             line = raw.decode('utf-8', errors='replace').rstrip()[:8192]
             if len(lines) < 2000:
                 lines.append(line)
@@ -262,11 +266,11 @@ class MakeMKV:
             raise ExtractionError('MakeMKV output outside owned UARM state')
         return '/production/' + str(resolved.relative_to(scope))
 
-    async def invoke(self, argv, *, cwd, home, timeout, stall, on_line=None):
+    async def invoke(self, argv, *, cwd, home, timeout, stall, on_line=None, capture=None):
         command, env = self.command(argv, cwd, home)
         try:
             return await run_process(command, cwd=cwd, env=env,
-                                     timeout=timeout, stall=stall, on_line=on_line)
+                                     timeout=timeout, stall=stall, on_line=on_line, capture=capture)
         except BaseException:
             if self.container:
                 await asyncio.to_thread(self.stop_owned_container, cwd)
@@ -344,12 +348,22 @@ class MakeMKV:
         work = Path(work)
         work.mkdir(parents=True, exist_ok=False)
         home = self.private_home(work)
-        result = await self.invoke(makemkv_scan_command(self.executable, disc_index,
-                                   cache=self.cache, min_length=self.min_length), cwd=work,
-                                   home=home, timeout=self.scan_timeout, stall=240)
-        transcript = '\n'.join(result['lines'])
-        (work / 'scan.txt').write_text(transcript)
-        return parse_info(transcript)
+        # The bounded diagnostic list is never the inventory. Preserve exact
+        # subprocess bytes even on failure/cancellation, then parse the file.
+        with (work / 'scan.txt').open('xb') as capture:
+            try:
+                await self.invoke(makemkv_scan_command(self.executable, disc_index,
+                                  cache=self.cache, min_length=self.min_length), cwd=work,
+                                  home=home, timeout=self.scan_timeout, stall=240,
+                                  capture=capture)
+            except (OSError, RuntimeError, ValueError) as exc:
+                raise IncompleteScanError(
+                    f'incomplete MakeMKV scan: capture failed ({exc}); raw scan retained') from exc
+            finally:
+                capture.flush()
+                os.fsync(capture.fileno())
+        with (work / 'scan.txt').open(encoding='utf-8', errors='replace') as capture:
+            return parse_info(capture, require_complete=True)
 
     async def extract(self, disc_index, source_id, cycle_id, folder, *, private_settings=None,
                        on_progress=None, expected_duration=None):

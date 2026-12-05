@@ -8,6 +8,10 @@ import re
 from dataclasses import dataclass, field
 
 
+class IncompleteScanError(ValueError):
+    """A raw capture cannot safely supply a title-selection inventory."""
+
+
 @dataclass
 class Title:
     source_id: int
@@ -79,11 +83,21 @@ def extraction_messages(lines, *, limit=6):
                               scan_problems(lines, limit=limit)))
 
 
-def parse_info(text):
-    """Return (disc attributes, titles, messages); malformed records remain messages."""
+def parse_info(text, *, require_complete=False):
+    """Parse text or streamed records; physical scans require counted inventory."""
     disc, titles, messages = {}, {}, []
-    for line in text.splitlines():
+    counts, malformed = [], False
+    for line in text.splitlines() if isinstance(text, str) else text:
+        line = line.rstrip('\r\n')
         prefix, sep, payload = line.partition(':')
+        if prefix == 'TCOUNT':
+            try:
+                count = int(payload)
+                if count < 0:
+                    raise ValueError('negative count')
+                counts.append(count)
+            except ValueError:
+                malformed = True
         if not sep or prefix not in ('CINFO', 'TINFO', 'SINFO'):
             messages.append(line)
             continue
@@ -102,6 +116,7 @@ def parse_info(text):
                 title.streams.setdefault(int(stream), {})[int(attr)] = value
         except (ValueError, IndexError, csv.Error):
             messages.append(line)
+            malformed = True
     for title in titles.values():
         title.duration = duration_seconds(title.attributes.get(9, ''))
         try:
@@ -130,4 +145,29 @@ def parse_info(text):
             # an alternate presentation. Preserve the raw message and detain.
             for title in titles.values():
                 title.presentation_ambiguous = True
+    if require_complete:
+        reason = None
+        if malformed:
+            reason = 'malformed inventory record'
+        elif len(counts) != 1:
+            reason = 'missing or repeated TCOUNT'
+        elif len(titles) != counts[0] or any(sid < 0 or sid >= counts[0] for sid in titles):
+            reason = f'TCOUNT declares {counts[0]} titles but parsed {len(titles)} title IDs'
+        elif any(t.duration <= 0 for t in titles.values()):
+            reason = 'title duration missing or invalid'
+        else:
+            for line in messages:
+                announced = re.search(r'was added as title #(\d+)', line)
+                angle = re.search(
+                    r'File (\d{5}\.mpls) \(angle (\d+)\) was added as title #(\d+)', line)
+                if announced and int(announced[1]) not in titles:
+                    reason = f'announced title #{announced[1]} missing from inventory'
+                    break
+                if angle:
+                    title = titles.get(int(angle[3]))
+                    if not title or (title.playlist, title.angle) != (angle[1], int(angle[2])):
+                        reason = f'announced angle for title #{angle[3]} not accounted for'
+                        break
+        if reason:
+            raise IncompleteScanError('incomplete MakeMKV scan: ' + reason + '; no title selection')
     return disc, sorted(titles.values(), key=lambda t: t.source_id), messages

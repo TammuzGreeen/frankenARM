@@ -75,7 +75,8 @@ class PresentationWorkflowTests(unittest.TestCase):
 
     @staticmethod
     def transcript(pair=True):
-        lines = ['CINFO:1,0,"Blu-ray disc"', 'CINFO:2,0,"UARM_SYNTHETIC_PRESENTATIONS"']
+        lines = [f'TCOUNT:{2 if pair else 1}', 'CINFO:1,0,"Blu-ray disc"',
+                 'CINFO:2,0,"UARM_SYNTHETIC_PRESENTATIONS"']
         for sid in range(2 if pair else 1):
             lines += [f'TINFO:{sid},9,0,"0:00:02"', f'TINFO:{sid},8,0,"1"',
                       f'TINFO:{sid},16,0,"00000.mpls"', f'TINFO:{sid},26,0,"1,2,3"']
@@ -121,6 +122,7 @@ class PresentationWorkflowTests(unittest.TestCase):
                 # Only the optical subprocess boundary is simulated.
                 if 'info' in argv:
                     owner.seen.append('scan')
+                    kwargs['capture'].write(owner.scan_text.encode())
                     return {'process_exit':0, 'lines':owner.scan_text.splitlines()}
                 sid = int(argv[-2])
                 owner.seen.append(('extract',sid))

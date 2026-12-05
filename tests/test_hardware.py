@@ -12,7 +12,7 @@ from uarm.hardware import (DriveLease, QualificationError, capture_snapshot,
                             checked_snapshot, owner_free, qualify_drive, require_space,
                             require_unmounted, eject_scsi, rip_once, qualify_when_free)
 from uarm.benchmark_runner import disc_outcome
-from uarm.scan import Title, scan_problems
+from uarm.scan import IncompleteScanError, Title, scan_problems
 from uarm.store import Store
 from uarm.config import load
 from uarm.tray import TrayTransitionError
@@ -342,6 +342,41 @@ class HardwareTests(unittest.TestCase):
             self.assertEqual(report['recognition']['status'], 'unavailable')
             self.assertEqual(store.source(cycle, 7)['state'], 'complete')
             self.assertEqual(store.cycle(cycle)['state'], 'review')
+
+    def test_incomplete_scan_stops_before_selection_with_durable_reason(self):
+        executable = self.root / 'private' / 'bin' / 'makemkvcon'
+        executable.parent.mkdir(parents=True)
+        (executable.parent.parent / 'lib').mkdir()
+        executable.write_text('fixture only; never executed')
+        executable.chmod(0o700)
+        reason = 'incomplete MakeMKV scan: TCOUNT declares 67 titles but parsed 4 title IDs; no title selection'
+        calls = []
+        class FakeMaker:
+            def __init__(self, *args, **kwargs):
+                pass
+            async def scan(self, disc_index, work):
+                calls.append('scan')
+                work.mkdir(parents=True)
+                (work / 'scan.txt').write_text('TCOUNT:67\n')
+                raise IncompleteScanError(reason)
+        with Store(self.root / 'uarm.db') as store, \
+             patch('uarm.hardware.MakeMKV', FakeMaker), \
+             patch('uarm.hardware.run_real') as selection_and_extraction, \
+             patch('uarm.hardware.subprocess.run', return_value=SimpleNamespace(returncode=0, stdout='ok')), \
+             patch('uarm.hardware.require_space'), \
+             patch('uarm.hardware.shutil.which', return_value='/test/tool'):
+            with self.assertRaisesRegex(QualificationError, 'incomplete MakeMKV scan'):
+                asyncio.run(rip_once(store, self.root, category='movie',
+                    drive='/dev/fixture-sr', generic='/dev/fixture-sg', makemkv=str(executable),
+                    makemkv_settings=self.video_settings(),
+                    qualify=lambda *_: {'drive':'/dev/fixture-sr',
+                                        'generic':'/dev/fixture-sg','disc_index':0},
+                    config=self.config))
+            selection_and_extraction.assert_not_called()
+        self.assertEqual(calls, ['scan'])
+        report, = (self.root / 'format-attempts').glob('*.json')
+        self.assertEqual(json.loads(report.read_text())['reason'], reason)
+        self.assertEqual(list((self.root / 'scans').glob('*/scan.txt'))[0].read_text(), 'TCOUNT:67\n')
 
     def test_brief_device_owner_is_retried_but_persistent_or_other_failures_are_not(self):
         clock = [0.0]
