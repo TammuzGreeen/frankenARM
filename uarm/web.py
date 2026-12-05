@@ -454,6 +454,7 @@ class Handler(BaseHTTPRequestHandler):
                     'tray_observed': monitor_status.get('tray_observed'),
                     'publication_root': monitor_status.get('publication_root'),
                     'detention_root': monitor_status.get('detention_root'),
+                    'free_bytes': monitor_status.get('free_bytes'),
                     'drive_availability': 'not independently measured by Web',
                     'camera_status': ('photo retained for reported run' if photo or monitor_status.get('photo') else
                                       'no current capture reported; availability unmeasured'),
@@ -468,6 +469,11 @@ class Handler(BaseHTTPRequestHandler):
                 if isinstance(monitor_status.get('recovery'), list):
                     blockers.extend(message[:180] for message in monitor_status['recovery'][:12]
                                     if isinstance(message, str))
+            if host_state == 'storage_unavailable':
+                blockers.append(str(monitor_status.get('error', 'Storage unavailable'))[:180])
+                if isinstance(monitor_status.get('recovery'), list):
+                    blockers.extend(message[:180] for message in monitor_status['recovery'][:12]
+                                    if isinstance(message, str))
             if waiting:
                 blockers.append('Waiting for optical drive')
                 if isinstance(monitor_status.get('recovery'), list):
@@ -475,7 +481,7 @@ class Handler(BaseHTTPRequestHandler):
                                     if isinstance(message, str))
             if host_state not in ('monitoring', 'ready_for_disc', 'calibrating_empty_tray',
                                   'disc_detected_settling', 'scanning_and_recognizing',
-                                  'waiting_for_optical_drive') or (
+                                  'waiting_for_optical_drive', 'storage_unavailable') or (
                     not isinstance(monitor_status.get('at'), (int, float)) or
                     time.time() - monitor_status['at'] > 30):
                 blockers.append('host hardware supervisor is not reporting a current heartbeat')

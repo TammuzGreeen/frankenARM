@@ -159,6 +159,9 @@ async function refresh() {
     $('supervisor').textContent = `${status.host_supervisor.state === 'waiting_for_optical_drive' ? 'Waiting for optical drive' : status.host_supervisor.state} (last report: ${status.host_supervisor.last_reported_at ? new Date(status.host_supervisor.last_reported_at * 1000).toLocaleString() : 'unknown'})` +
       (status.production_blockers?.length ? ` · Production blocked: ${status.production_blockers.join('; ')}` : '');
     $('release').textContent = releaseSummary(status.deployment);
+    const free = status.host_supervisor.free_bytes || {};
+    const gb = v => v == null ? 'unknown' : (v / 1e9).toFixed(1) + ' GB';
+    $('storage').textContent = `detention ${gb(free.detention)} free · release ${gb(free.release)} free · state ${gb(free.state)} free`;
     $('monitor').textContent = status.monitor;
     $('monitor-error').textContent = status.monitor_error || '';
     $('last-disc').textContent = lastDiscSummary(status.last_disc);

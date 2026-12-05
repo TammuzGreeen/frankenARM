@@ -1,6 +1,9 @@
 """Host runtime state shared by the supervisor, camera service and Web."""
+import errno
 import json
 import os
+import shutil
+import sqlite3
 import uuid
 from pathlib import Path
 
@@ -79,3 +82,27 @@ def durable_json(path, value):
             os.close(fd)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+STORAGE_ERRNOS = (errno.ENOSPC, errno.EDQUOT, errno.EIO, errno.EROFS)
+
+
+def is_storage_error(exc):
+    """True for out-of-space / disk I/O failures that a supervisor must survive."""
+    if isinstance(exc, sqlite3.OperationalError):
+        return True
+    return isinstance(exc, OSError) and exc.errno in STORAGE_ERRNOS
+
+
+def free_space_report(**roots):
+    """Free bytes per named root; an unreadable root reports None, never raises."""
+    report = {}
+    for name, root in roots.items():
+        path = Path(root)
+        while not path.exists() and path != path.parent:
+            path = path.parent
+        try:
+            report[name] = shutil.disk_usage(path).free
+        except OSError:
+            report[name] = None
+    return report

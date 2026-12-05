@@ -18,7 +18,7 @@ from .camera import Baseline, difference, frame_quality
 from .hardware import (DriveLease, checked_snapshot, eject_scsi, qualify_drive, qualify_when_free,
                        rip_once)
 from .masterlists import load as load_masterlists
-from .runtime import InsertionGate, durable_json, runtime_dir
+from .runtime import InsertionGate, durable_json, free_space_report, is_storage_error, runtime_dir
 from .tray import LinuxTrayReader
 from .version import software
 from .recognition import two_engines, uses_configured_engines
@@ -289,6 +289,32 @@ def confirm_drive(config):
         image=config.makemkv_image, state=config.path('state'))
 
 
+def storage_roots(config):
+    return {'state': config.path('state'), 'detention': config.path('detention_dir'),
+            'release': config.path('library_dir')}
+
+
+def report_storage_unavailable(config, exc):
+    """Best-effort status when the disk is full or failing; never raises."""
+    free = free_space_report(**storage_roots(config))
+    try:
+        durable_json(runtime_dir(config.path('state')) / 'monitor-status.json', {
+            'state': 'storage_unavailable', **deployment_status(config),
+            'at': time.time(), 'mode': 'production',
+            'error': 'Storage unavailable: ' + type(exc).__name__ + ': ' + str(exc)[:120],
+            'free_bytes': free,
+            'recovery': ['free disk space on the production filesystem or repair it; '
+                         'the supervisor retries automatically']})
+    except OSError:
+        print(json.dumps({'storage_unavailable': str(exc)[:160], 'free_bytes': free}),
+              flush=True)
+    return free
+
+
+def storage_backoff(failures, base):
+    return min(300, max(1, base) * 2 ** min(failures, 6))
+
+
 async def run_forever(*, makemkv, makemkv_settings, ollama, models, engram,
                        samples=3, poll_seconds=2, masterlist_dir=None, config=None):
     if ((not ollama and (not config or any(
@@ -306,7 +332,8 @@ async def run_forever(*, makemkv, makemkv_settings, ollama, models, engram,
             'drive': drive, 'generic': generic, 'camera': camera,
             'engram_configured': engram is not None,
             'publication_root': str(config.path('library_dir')),
-            'detention_root': str(config.path('detention_dir'))})
+            'detention_root': str(config.path('detention_dir')),
+            'free_bytes': free_space_report(**storage_roots(config))})
     async def take_photo():
         # The automatic monitor must not open a second camera process.
         raise ValueError('shared camera samples are required for automatic capture')
@@ -518,11 +545,13 @@ async def run_forever(*, makemkv, makemkv_settings, ollama, models, engram,
     report_status({'state': 'monitoring',
         'calibration': 'requires empty open tray; not yet verified',
         'operator_action': 'open tray while empty, allow stable calibration, then insert one disc'})
+    storage_failures = 0
     while True:
         event = None
         try:
             from .manual import process_requests
             await asyncio.to_thread(process_requests, production, config.path('library_dir'))
+            storage_failures = 0
             if config.drive_serial:
                 resolved = await asyncio.to_thread(confirm_drive, config)
                 if resolved != (drive, generic):
@@ -606,6 +635,11 @@ async def run_forever(*, makemkv, makemkv_settings, ollama, models, engram,
         except CycleFailed as exc:
             report_status({'state': 'blocked', 'error': str(exc)[:900]})
         except Exception as exc:
+            if is_storage_error(exc):
+                report_storage_unavailable(config, exc)
+                await asyncio.sleep(storage_backoff(storage_failures, poll_seconds))
+                storage_failures += 1
+                continue
             report_status({'state': 'blocked',
                                     'error': type(exc).__name__ + ': ' + str(exc)[:160]})
         if event is None:
@@ -619,9 +653,19 @@ async def run_forever(*, makemkv, makemkv_settings, ollama, models, engram,
 
 async def wait_for_readiness(config, *, interval=10):
     """Stay alive but fail closed until designated devices and local tools return."""
+    storage_failures = 0
     while True:
         from .manual import process_requests
-        await asyncio.to_thread(process_requests, config.path('state'), config.path('library_dir'))
+        try:
+            await asyncio.to_thread(process_requests, config.path('state'), config.path('library_dir'))
+        except Exception as exc:
+            if not is_storage_error(exc):
+                raise
+            report_storage_unavailable(config, exc)
+            await asyncio.sleep(storage_backoff(storage_failures, interval))
+            storage_failures += 1
+            continue
+        storage_failures = 0
         identity_error = None
         try:
             pair = await asyncio.to_thread(confirm_drive, config)
