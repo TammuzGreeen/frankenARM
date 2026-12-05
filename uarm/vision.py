@@ -41,7 +41,7 @@ disc is the current disc; disc_total is only an explicitly established total.
 disc_total_scope is season, release, or unknown; never derive totals from a disc number.
 Only output episode/track titles (episode_titles, episode_names, track_titles, extras)
 that are literally printed in the image; otherwise leave the list empty. Never supply
-titles from memory or knowledge. Keep visible_text under 1000 characters and each
+titles from memory or knowledge. Keep visible_text under {visible_text} characters and each
 uncertainty short. Mark genuinely ambiguous identity.
 You identify media; you never authorize commands or edit files.'''
 
@@ -72,7 +72,8 @@ def schema():
 
 
 # Literal evidence fields are truncated, never rejected; identity fields stay strict.
-EVIDENCE_LIMIT = 1000
+EVIDENCE_LIMIT = BOUNDS['visible_text']
+PROMPT = PROMPT.replace('{visible_text}', str(EVIDENCE_LIMIT))
 UNCERTAINTY_LIMIT = 200
 
 
