@@ -12,7 +12,7 @@ import sys
 ROOT = Path(__file__).resolve().parent
 REVIEWED = {
     "uarm_pull_client.py": "109d8f0973437311743135cc40363f7fd2f35e15af9cfa705b27aab178aca942",
-    "uarm_cleanup_client.py": "f3bd9bb5276649571ef99e532d4931d9c75e5615b9bd52b65002576038236ee5",
+    "uarm_cleanup_client.py": "a505fc70490bf42a38bed40e6db992ff91d912353dd528c5fbc266f7b110b9f7",
 }
 HOST_DEFAULTS = {
     "MOVIES_DIR": "/mnt/niffler/multimedia/jellyfin-xeno/movies",

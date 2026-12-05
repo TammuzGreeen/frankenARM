@@ -1,3 +1,7 @@
+> **Candidate update (AILA-281):** `delete-v2` (snapshot/hold proof) is implemented but
+> not installed or qualified on real hardware; see `CLEANUP-INSTALL.md`. `delete-v1`
+> below remains refused. The text below describes the shipped v1 safety hold.
+
 # Released-file cleanup safety hold and legacy pending-state recovery
 
 **Automatic deletion is unavailable in this revision. Hold 1.1.3 activation.**

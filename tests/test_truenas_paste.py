@@ -64,7 +64,9 @@ class PasteTests(unittest.TestCase):
                                   ("uarm-cleanup", "uarm_cleanup_client.py")):
             definition = config["services"][service]
             self.assertEqual(definition["entrypoint"], ["python3", "-u", "-c"])
-            program = definition["command"][0]
+            # Compose config preserves its escaped dollars; the container gets
+            # single dollars (including regex end anchors).
+            program = definition["command"][0].replace("$$", "$")
             _banner, embedded = program.split("\n", 1)
             self.assertEqual(hashlib.sha256(embedded.encode()).hexdigest(),
                              generator.REVIEWED[filename])
