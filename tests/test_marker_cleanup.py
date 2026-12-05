@@ -232,6 +232,71 @@ class MarkerCleanupTests(JobBase):
         self.run_job(T0 + 7200)
         self.assertRetained()
 
+    def count_hashes(self):
+        calls = []
+        real = hashlib.sha256
+
+        def counting(*a, **k):
+            calls.append(1)
+            return real(*a, **k)
+        return calls, mock.patch.object(job.hashlib, "sha256", side_effect=counting)
+
+    def test_unchanged_source_is_hashed_only_once_in_dry_run(self):
+        self.put()
+        self.run_job(T0)
+        calls, patch = self.count_hashes()
+        with patch:
+            for offset in (7200, 7800, 8400):
+                self.assertEqual(next(iter(self.run_job(T0 + offset).values())), "dry_run")
+        self.assertEqual(len(calls), 1)
+        # a changed identity (new mtime) forces one fresh hash
+        os.utime(self.source, (1_700_000_000, 1_700_000_000))
+        with patch:
+            self.run_job(T0 + 9000)
+        self.assertEqual(len(calls), 2)
+
+    def test_hash_mismatch_is_cached_too_and_changed_source_is_rechecked(self):
+        self.put(marker_doc(sha256="0" * 64))
+        self.run_job(T0)
+        calls, patch = self.count_hashes()
+        with patch:
+            for offset in (7200, 7800, 8400):
+                self.run_job(T0 + offset)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(self.status()[0][2], "source_hash_mismatch")
+        self.assertRetained()
+
+    def test_enabled_deletion_reads_only_inside_the_primitive(self):
+        self.switch(True)
+        self.put()
+        self.run_job(T0)
+        calls, patch = self.count_hashes()
+        with patch:
+            self.assertEqual(next(iter(self.run_job(T0 + 7200).values())), "deleted")
+        self.assertEqual(len(calls), 2, "delete() verifies twice; no extra pass before it")
+
+    def test_enabled_mismatch_is_cached_after_first_attempt(self):
+        self.switch(True)
+        self.put(marker_doc(sha256="0" * 64))
+        self.run_job(T0)
+        calls, patch = self.count_hashes()
+        with patch:
+            for offset in (7200, 7800, 8400):
+                self.run_job(T0 + offset)
+        self.assertEqual(len(calls), 1)
+        self.assertRetained()
+
+    def test_old_database_without_cache_columns_is_migrated(self):
+        os.makedirs(os.path.dirname(self.db))
+        with sqlite3.connect(self.db) as db:
+            db.execute("""CREATE TABLE markers (relative_path TEXT NOT NULL, size INTEGER NOT NULL,
+                sha256 TEXT NOT NULL, first_seen REAL NOT NULL, status TEXT NOT NULL,
+                detail TEXT NOT NULL DEFAULT '', updated REAL NOT NULL,
+                PRIMARY KEY (relative_path, size, sha256))""")
+        self.put()
+        self.run_job(T0)
+        self.assertEqual(self.run_job(T0 + 7200)[next(iter(self.markers.iterdir())).name], "dry_run")
+
     def test_missing_marker_directory_is_harmless(self):
         shutil.rmtree(self.markers)
         self.assertEqual(self.run_job(T0), {})

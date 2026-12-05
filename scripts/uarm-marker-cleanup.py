@@ -221,10 +221,14 @@ def check_path(path):
     return parts
 
 
-def verify_source(root, doc):
-    """Open the source without following symlinks; check type, links, size, SHA-256.
+def inspect_source(root, doc, hash_it=True, cached=None):
+    """Open the source without following symlinks and check type, links and size.
 
-    Returns the source mtime_ns. Raises Refused('source_missing') if absent.
+    Returns (mtime_ns, identity, verdict). identity is the stat identity
+    (dev, ino, size, mtime_ns, ctime_ns). verdict is 'match'/'mismatch' for the
+    SHA-256, or 'unhashed' when hash_it is false. If `cached` = (identity, verdict)
+    from an earlier run still equals the current identity, the file is NOT read again.
+    Raises Refused('source_missing') if absent.
     """
     parts = check_path(doc['relative_path'])
     with ExitStack() as stack:
@@ -246,6 +250,12 @@ def verify_source(root, doc):
             raise Refused('source_not_single_regular')
         if before.st_size != doc['size']:
             raise Refused('source_size_mismatch')
+        ident = '%d:%d:%d:%d:%d' % (before.st_dev, before.st_ino, before.st_size,
+                                    before.st_mtime_ns, before.st_ctime_ns)
+        if cached and cached[0] == ident and cached[1] in ('match', 'mismatch'):
+            return before.st_mtime_ns, ident, cached[1]
+        if not hash_it:
+            return before.st_mtime_ns, ident, 'unhashed'
         digest = hashlib.sha256()
         while True:
             block = os.read(fd, 1024 * 1024)
@@ -255,9 +265,8 @@ def verify_source(root, doc):
         after = os.fstat(fd)
         if identity(before) != identity(after):
             raise Refused('source_changed_while_hashing')
-        if digest.hexdigest() != doc['sha256']:
-            raise Refused('source_hash_mismatch')
-        return before.st_mtime_ns
+        verdict = 'match' if digest.hexdigest() == doc['sha256'] else 'mismatch'
+        return before.st_mtime_ns, ident, verdict
 
 
 def database(path):
@@ -266,7 +275,12 @@ def database(path):
     db.execute("""CREATE TABLE IF NOT EXISTS markers (
         relative_path TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL,
         first_seen REAL NOT NULL, status TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '',
-        updated REAL NOT NULL, PRIMARY KEY (relative_path, size, sha256))""")
+        updated REAL NOT NULL, identity TEXT, verdict TEXT,
+        PRIMARY KEY (relative_path, size, sha256))""")
+    columns = {row[1] for row in db.execute("PRAGMA table_info(markers)")}
+    for column in ('identity', 'verdict'):
+        if column not in columns:
+            db.execute(f"ALTER TABLE markers ADD COLUMN {column} TEXT")
     db.execute("""CREATE TABLE IF NOT EXISTS refused_markers (
         name TEXT PRIMARY KEY, reason TEXT NOT NULL, updated REAL NOT NULL)""")
     return db
@@ -277,7 +291,8 @@ def process(db, doc, now, enabled, root):
     row = db.execute("SELECT first_seen, status FROM markers WHERE relative_path=? AND size=? "
                      "AND sha256=?", key).fetchone()
     if row is None:
-        db.execute("INSERT INTO markers VALUES (?,?,?,?,?,?,?)", (*key, now, 'seen', '', now))
+        db.execute("INSERT INTO markers (relative_path, size, sha256, first_seen, status, detail, "
+                   "updated) VALUES (?,?,?,?,?,?,?)", (*key, now, 'seen', '', now))
         db.commit()
         first_seen, status = now, 'seen'
     else:
@@ -289,28 +304,41 @@ def process(db, doc, now, enabled, root):
     if os.path.lexists(os.path.join(root, PENDING)):
         # An interrupted claim: absence of the public name proves nothing.
         return record(db, key, now, 'retained', 'pending cleanup requires local recovery')
+    cached = db.execute("SELECT identity, verdict FROM markers WHERE relative_path=? AND size=? "
+                        "AND sha256=?", key).fetchone()
     try:
-        mtime_ns = verify_source(root, doc)
+        # Enabled: no separate read; delete() verifies before the unlink. Disabled:
+        # hash once and cache the verdict until the stat identity changes.
+        mtime_ns, ident, verdict = inspect_source(root, doc, hash_it=not enabled, cached=cached)
     except Refused as error:
         if str(error) == 'source_missing':
             return record(db, key, now, 'already_missing', 'source absent')
         return record(db, key, now, 'retained', str(error))
     except OSError as error:
         return record(db, key, now, 'retained', 'source_unreadable:' + error.__class__.__name__)
+    if verdict == 'mismatch':
+        return record(db, key, now, 'retained', 'source_hash_mismatch', ident, verdict)
     if not enabled:
-        return record(db, key, now, 'dry_run', 'would delete (deletion switch off)')
+        return record(db, key, now, 'dry_run', 'would delete (deletion switch off)', ident, verdict)
     request = {'v': 1, 'relative_path': doc['relative_path'], 'size': doc['size'],
                'mtime_ns': mtime_ns, 'sha256': doc['sha256']}
     try:
         outcome = delete(request, root)
     except (ValueError, OSError) as error:
+        if str(error) == 'digest mismatch':
+            return record(db, key, now, 'retained', 'source_hash_mismatch', ident, 'mismatch')
         return record(db, key, now, 'retained', 'delete_failed:' + str(error)[:120])
     return record(db, key, now, outcome, '')
 
 
-def record(db, key, now, status, detail):
-    db.execute("UPDATE markers SET status=?, detail=?, updated=? WHERE relative_path=? "
-               "AND size=? AND sha256=?", (status, detail, now, *key))
+def record(db, key, now, status, detail, ident=None, verdict=None):
+    if ident is None:
+        db.execute("UPDATE markers SET status=?, detail=?, updated=? WHERE relative_path=? "
+                   "AND size=? AND sha256=?", (status, detail, now, *key))
+    else:
+        db.execute("UPDATE markers SET status=?, detail=?, updated=?, identity=?, verdict=? "
+                   "WHERE relative_path=? AND size=? AND sha256=?",
+                   (status, detail, now, ident, verdict, *key))
     db.commit()
     return status
 
