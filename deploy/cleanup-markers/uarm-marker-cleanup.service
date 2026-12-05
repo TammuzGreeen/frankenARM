@@ -1,0 +1,10 @@
+[Unit]
+Description=UARM: delete released sources confirmed by NAS cleanup markers
+# Deletion stays OFF (dry-run log) unless ~/.config/uarm-cleanup/delete-enabled contains 1.
+
+[Service]
+Type=oneshot
+UMask=0022
+NoNewPrivileges=yes
+PrivateTmp=yes
+ExecStart=/usr/bin/python3 -I %h/projects/UARM/state/deployed/scripts/uarm-marker-cleanup.py
