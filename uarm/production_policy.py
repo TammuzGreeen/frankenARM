@@ -158,6 +158,11 @@ async def assess(store, cycle, *, publish_root, masterlist=None, engram=None,
     previous = previous_disc(store, cycle)
     store.record(cycle, 'rerip_of', previous['id'] if previous else None)
     prior = json.loads(previous['evidence']) if previous else None
+    if prior is not None:
+        # Rerip history is disclosed to the third engine. The observation
+        # archive must not become a new recognition/adjudication input.
+        from .video_metadata import KEY
+        prior.pop(KEY, None)
     selected = scope.get('source_plan', {}).get('selected', [])
     if category == 'tv':
         # Collect all current-scan explicit associations before ordinal fallback.

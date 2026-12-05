@@ -24,6 +24,20 @@ STATE.mkdir(exist_ok=True)
 
 
 class WebTests(unittest.TestCase):
+    def test_cycle_exposes_observation_only_video_metadata(self):
+        from uarm.video_metadata import KEY, record_recognition, scan_report
+        from uarm.scan import Title
+        with Store(Path(self.tmp.name) / 'uarm.db') as store:
+            cycle = store.create('/dev/fixture', 'movie')
+            store.record(cycle, KEY, scan_report(
+                cycle, [Title(1, 7200)], {2: 'Unverified label'}, None, None))
+            record_recognition(store, cycle, [])
+            expected = json.loads(store.cycle(cycle)['evidence'])[KEY]
+        response = self.get('/api/cycles/' + cycle)
+        self.assertEqual(response['evidence'][KEY], expected)
+        self.assertEqual(response['category'], 'movie')
+        self.assertEqual(response['evidence'][KEY]['recognition']['status'], 'unavailable')
+
     def test_masterlist_import_never_inherits_approval_or_scope(self):
         document = {'id': 'fixture', 'series': 'Star Trek: Voyager', 'season': 1,
                     'approved': True, 'provenance': 'operator-confirmed',

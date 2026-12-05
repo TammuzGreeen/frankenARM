@@ -55,7 +55,7 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
                        auto_association=False, detention_root=None,
                         category_future=None, presentation_references=None,
                         presentation_timeout=7200, presentation_threads=2,
-                        fallback_space=None, disc_format=None):
+                         fallback_space=None, disc_format=None, disc_metadata=None):
     """Overlap recognition and extraction, but never auto-release real output.
 
     ``extractor`` is a previously qualified MakeMKV or AudioCD instance.
@@ -103,7 +103,12 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
                                               'detention_root': str(detention),
                                               # Known from the scan before any recognition result.
                                               **({'disc_format': disc_format} if disc_format else {}),
-                                              'category_pending': category_future is not None})
+                                               'category_pending': category_future is not None})
+    video = category in ('movie', 'tv')
+    if video:
+        from .video_metadata import KEY, scan_report, record_recognition
+        store.record(cycle, KEY, scan_report(
+            cycle, inventory, disc_metadata, scan_reference, snapshot_reference))
     recipe = None
     if plan:
         from .presentation_authoring import prepare
@@ -214,8 +219,16 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
         try:
             observations = await recognize(cycle)
             store.record(cycle, 'recognition', observations)
+            if video:
+                record_recognition(store, cycle, observations)
+        except asyncio.CancelledError:
+            if video:
+                record_recognition(store, cycle, interrupted=True)
+            raise
         except Exception as exc:
             store.record(cycle, 'recognition_error', str(exc)[:500])
+            if video:
+                record_recognition(store, cycle, error=str(exc)[:500])
         finally:
             store.record(cycle, 'seconds_vision', round(time.monotonic() - began, 3))
 

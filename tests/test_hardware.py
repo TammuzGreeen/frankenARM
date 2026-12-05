@@ -293,6 +293,8 @@ class HardwareTests(unittest.TestCase):
                 qualify=lambda *_: {'drive':'/dev/sr0','generic':'/dev/sg0','disc_index':0},
                 config=self.config))
             self.assertEqual(FakeCD.seen, [200, 100])
+            self.assertNotIn('video_metadata_observations',
+                             json.loads(store.cycle(cycle)['evidence']))
             self.assertEqual([s['state'] for s in store.sources(cycle)], ['complete', 'complete'])
             self.assertEqual(store.cycle(cycle)['state'], 'review')
 
@@ -334,6 +336,10 @@ class HardwareTests(unittest.TestCase):
                 makemkv_settings=self.video_settings(), qualify=qualify, config=self.config))
             self.assertEqual(plan.selected, (7,))
             self.assertEqual(calls, ['qualified', 'scan', 'qualified', ('extract', 7, 7200)])
+            report = json.loads(store.cycle(cycle)['evidence'])['video_metadata_observations']
+            self.assertEqual(report['cycle_id'], cycle)
+            self.assertEqual(report['scan']['disc_attributes'], {'1': 'Blu-ray disc'})
+            self.assertEqual(report['recognition']['status'], 'unavailable')
             self.assertEqual(store.source(cycle, 7)['state'], 'complete')
             self.assertEqual(store.cycle(cycle)['state'], 'review')
 
