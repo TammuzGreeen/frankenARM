@@ -6,7 +6,9 @@ import sqlite3
 import tempfile
 import unittest
 from presentation_fixtures import confirm_single
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Thread
 from unittest.mock import patch
 
 from uarm.evidence import reconcile
@@ -14,7 +16,7 @@ from uarm.manual import apply, process_requests, request
 from uarm.production_policy import assess, previous_disc, completeness
 from uarm.store import Store
 from uarm.third_engine import ThirdEngine
-from uarm.vision import recover
+from uarm.vision import PROMPT, observe, recover
 from uarm.recognition import two_engines
 from uarm.hardware import video_format
 from uarm.config import load
@@ -140,6 +142,63 @@ class EvidenceTests(unittest.TestCase):
                     obs('engine_1',category='movie',title='Film')],[photo])
                 self.assertEqual(outcome['status'],'resolved')
                 self.assertEqual(len(outcome['image_sha256'][0]),64)
+
+    def test_ollama_third_engine_adjudicates_maximum_prior_claims(self):
+        with tempfile.TemporaryDirectory(dir=STATE) as temp:
+            root=Path(temp)
+            bodies, blind_saved = [], []
+            class Model(BaseHTTPRequestHandler):
+                def do_POST(self):
+                    bodies.append(json.loads(self.rfile.read(int(self.headers['Content-Length']))))
+                    with sqlite3.connect(root/'uarm.db') as saved:
+                        blind_saved.append('third_blind' in json.loads(saved.execute(
+                            'SELECT evidence FROM cycles').fetchone()[0]))
+                    answer=json.dumps({'category':'movie','title':'Film',
+                        'reasoning':'The photographed cover visibly spells out Film.'})
+                    data=json.dumps({'done':True,'message':{'content':answer}}).encode()
+                    self.send_response(200); self.end_headers(); self.wfile.write(data)
+                def log_message(self, *_):
+                    pass
+            server=ThreadingHTTPServer(('127.0.0.1',0),Model)
+            thread=Thread(target=server.serve_forever,daemon=True); thread.start()
+            try:
+                cfg=load(root/'.missing',environ={'UARM_STATE':str(root),
+                    'UARM_THIRD_PROVIDER':'ollama','UARM_THIRD_MODEL':'third',
+                    'UARM_OLLAMA_URL':f'http://127.0.0.1:{server.server_port}',
+                    'UARM_THIRD_RETRIES':'0','UARM_VISION_MODEL_1':'one','UARM_VISION_MODEL_2':'two'})
+                photo=root/'disc.jpg'
+                photo.write_bytes(b'\xff\xd8'+b'f'*200+b'\xff\xd9')
+                history={'notes':'x'*30000}
+                claims=json.dumps({'current':[],'previous':history})[:20000]
+                with Store(root/'uarm.db') as store:
+                    cycle=store.create('/dev/fixture','movie',{'simulated':False})
+                    outcome=ThirdEngine(cfg).verify(store,cycle,[],[photo],history=history)
+                    self.assertIn('third_adjudication',json.loads(store.cycle(cycle)['evidence']))
+            finally:
+                server.shutdown(); server.server_close(); thread.join(timeout=5)
+            self.assertEqual(outcome['status'],'resolved')
+            self.assertEqual(blind_saved,[False,True])
+            self.assertEqual(len(claims),20000)
+            system=bodies[1]['messages'][0]['content']
+            self.assertTrue(system.startswith(PROMPT))
+            self.assertIn(claims+'\nSchema: ',system)
+            self.assertNotIn(claims[:100],bodies[0]['messages'][0]['content'])
+            self.assertEqual([body['options']['num_ctx'] for body in bodies],[16384,16384])
+
+    def test_local_prompt_limits_stay_bounded(self):
+        with tempfile.TemporaryDirectory(dir=STATE) as temp:
+            image=Path(temp)/'disc.jpg'
+            image.write_bytes(b'\xff\xd8'+b'f'*200+b'\xff\xd9')
+            prompt_file=Path(temp)/'prompt.txt'
+            prompt_file.write_text('x'*16385)
+            with patch('urllib.request.OpenerDirector.open') as network:
+                for extra, message in (({'prompt_file':prompt_file},'unsafe local prompt file'),
+                        ({'prompt':'x'*32769},'invalid local prompt'),
+                        ({'prompt':''},'invalid local prompt'),
+                        ({'prompt':'x','prompt_file':prompt_file},'invalid local prompt')):
+                    with self.subTest(message=message), self.assertRaisesRegex(ValueError,message):
+                        observe('http://127.0.0.1:11434','model',[image],**extra)
+                network.assert_not_called()
 
 
 class LifecycleTests(unittest.TestCase):

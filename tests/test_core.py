@@ -185,6 +185,27 @@ class LifecycleTests(unittest.TestCase):
             self.assertEqual(json.loads(self.store.cycle(cycle)['evidence'])['source_plan']['selected'],
                              [t.source_id for t in titles])
 
+    def test_published_tree_is_not_group_or_world_writable_under_permissive_umask(self):
+        import os
+        import stat
+        old = os.umask(0)
+        self.addCleanup(os.umask, old)
+        titles = [Title(0, 7200)]
+
+        async def identify(_cycle):
+            return {0: {'title': 'Perm Film', 'source_id': 0}}
+        _cycle, _plan, released = asyncio.run(run_simulated(
+            self.store, self.root, titles, 'movie', identify,
+            SimulatedExtractor()))
+        path = Path(released[0])
+        self.assertTrue(path.is_file())
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode) & 0o022, 0)
+        root = (self.root / 'released-simulated').resolve()
+        for directory in [path.parent, *path.parent.parents]:
+            self.assertEqual(stat.S_IMODE(directory.stat().st_mode) & 0o022, 0, directory)
+            if directory == root:
+                break
+
     def test_real_release_refuses_unverified_simulation(self):
         cycle = self.store.create('simulated-drive')
         path = self.root / 'DETAINED_test.mkv'

@@ -1,5 +1,33 @@
 # Production presentation-manifest authoring
 
+## Optional TV source-order checklist
+
+`UARM_PUBLICATION_MAPPING=source-order` (opt-in; the default is `strict` until the
+physical qualification run AILA-129) permits a separate, scan-bound
+`publication_checklist` for ordinary TV discs without an independent manifest.
+Two distinct local engines must establish non-conflicting identity and a known
+episode set matching the selected-source count. Explicit source/episode
+associations take precedence; remaining sources and remaining episodes are
+paired in ascending order. Entries record `mapping_basis` as
+`explicit-source-mapping` or `source-order-assumption`.
+
+The report is `accepted_assumption`, **not** `verified`, with
+`independently_verified=false` and unestablished version completeness.
+`Main` is an output naming default, not an independently proven cut.
+Strict mode (`UARM_PUBLICATION_MAPPING=strict`, default) retains the independent-manifest
+requirement. Film and audio publication policies are unchanged.
+
+Fallback cannot replace an existing presentation manifest/recipe, resolve
+conflicting identity, ignore unresolved/deferred technical sources, or accept
+known playlist/angle/overlapping-selected-segment ambiguity. Count mismatches
+remain detained. The entire checklist is revalidated against the retained scan,
+source IDs, durations, chapters, streams and output hashes at the publication
+gate, including inside its write lock. Technical, photo/scan, manual-detention,
+re-rip and collision checks still apply. Historical cycles are not automatically
+reassessed. Change supervisor configuration while idle for future runs.
+
+## Independently verified presentation manifests
+
 This increment connects the reviewed fail-closed verifier to the existing
 production scan, extraction and publication coordinator. It does not deploy
 UARM or qualify a physical TOS disc. Recognition benchmarking is separate;

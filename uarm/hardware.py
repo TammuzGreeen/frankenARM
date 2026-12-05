@@ -489,6 +489,7 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
         from .third_engine import ThirdEngine
         await assess(store, cycle, publish_root=config.path('library_dir'),
                      masterlist=masterlist, engram=engram,
+                     publication_mapping=config.publication_mapping,
                      third=ThirdEngine(config) if config.third_provider != 'none' else None)
         return cycle, plan
 

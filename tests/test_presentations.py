@@ -32,14 +32,14 @@ class PresentationTests(unittest.TestCase):
         self.store.close()
         self.tmp.cleanup()
 
-    def fixture(self, *, pair=True, ambiguous=False, expected_pair=None):
+    def fixture(self, *, pair=True, ambiguous=False, expected_pair=None, angle_messages=True):
         scan = self.root/'scans'/'fixture'
         scan.mkdir(parents=True, exist_ok=True)
         lines = []
         for source in range(2 if pair else 1):
             lines.extend([f'TINFO:{source},9,0,"0:50:00"', f'TINFO:{source},8,0,"5"',
                           f'TINFO:{source},16,0,"00000.mpls"', f'TINFO:{source},26,0,"1,2,3"'])
-            if pair:
+            if pair and angle_messages:
                 # Deliberately put OriginalVFX on angle 2, not inferred angle 1.
                 lines.append(f'MSG:100,0,0,"File 00000.mpls (angle {2-source}) was added as title #{source}"')
         if ambiguous:
@@ -131,6 +131,18 @@ class PresentationTests(unittest.TestCase):
         cycle, _ = self.fixture(pair=False)
         self.store.record(cycle, 'presentation_manifest', None)
         self.assert_detained(cycle, 'manifest missing')
+
+    def test_two_same_length_titles_without_angle_message_are_detained(self):
+        for mapping in ('strict', 'source-order'):
+            with self.subTest(mapping=mapping):
+                cycle, _ = self.fixture(pair=True, angle_messages=False)
+                self.store.record(cycle, 'presentation_manifest', None)
+                kwargs = {} if mapping == 'strict' else {'publication_mapping': mapping}
+                outcomes = asyncio.run(assess(self.store, cycle,
+                    publish_root=self.root/'released', **kwargs))
+                self.assertEqual(len(outcomes), 2)
+                self.assertTrue(all(r['classification'] == 'REMAIN_DETAINED' for r in outcomes), outcomes)
+                self.assertFalse((self.root/'released').exists() and any((self.root/'released').rglob('*.mkv')))
 
     def test_localized_scan_cannot_be_approved_by_single_version_manifest(self):
         cycle, _ = self.fixture(pair=False, ambiguous=True)

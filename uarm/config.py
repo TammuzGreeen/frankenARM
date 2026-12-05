@@ -63,6 +63,7 @@ FIELDS = {
     'UARM_MAKEMKV_CACHE': ('nonnegative', '1'),
     'UARM_VIDEO_MIN_LENGTH': ('nonnegative', '0'),
     'UARM_VIDEO_SELECTION': ('choice:all', 'all'),
+    'UARM_PUBLICATION_MAPPING': ('choice:source-order,strict', 'strict'),
     'UARM_PRESENTATION_VERIFY_TIMEOUT': ('positive', '7200'),
     'UARM_PRESENTATION_VERIFY_THREADS': ('positive', '2'),
     'UARM_CD_DISC_ID': ('command', 'cd-discid'),
