@@ -1,0 +1,110 @@
+services:
+  state-init:
+    image: alpine:3.20
+    user: "0:0"
+    network_mode: none
+    command: ["sh", "-ec", "chown ${RUN_UID:-568}:${RUN_GID:-568} /state"]
+    volumes:
+      - puller_state:/state
+    restart: "no"
+
+  uarm-puller:
+    build: .
+    image: uarm-truenas-client:local
+    command: ["/app/uarm_pull_client.py"]
+    depends_on:
+      state-init:
+        condition: service_completed_successfully
+    user: "${RUN_UID:-568}:${RUN_GID:-568}"
+    group_add: ["${EXTRA_GID:-950}"]
+    network_mode: none
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      PULLER_DRY_RUN: "${PULLER_DRY_RUN:-1}"
+      MIN_FILE_AGE_SECONDS: "${MIN_FILE_AGE_SECONDS:-120}"
+      POLL_SECONDS: "${POLL_SECONDS:-60}"
+    volumes:
+      - released_source:/source/released:ro
+      - puller_state:/state
+      - type: bind
+        source: ${MOVIES_DIR:?set MOVIES_DIR}
+        target: /dest/movies
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${TV_DIR:?set TV_DIR}
+        target: /dest/tv
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${MUSIC_DIR:?set MUSIC_DIR}
+        target: /dest/music
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${AUDIOBOOKS_DIR:?set AUDIOBOOKS_DIR}
+        target: /dest/audiobooks
+        bind:
+          create_host_path: false
+    restart: unless-stopped
+
+  uarm-cleanup:
+    build: .
+    image: uarm-truenas-client:local
+    command: ["/app/uarm_cleanup_client.py", "--db", "/state/transfers.sqlite"]
+    depends_on:
+      state-init:
+        condition: service_completed_successfully
+    user: "${RUN_UID:-568}:${RUN_GID:-568}"
+    group_add: ["${EXTRA_GID:-950}"]
+    # Audit-only: a mutable NAS library provides no protected-commit guarantee.
+    # Even CLEANUP_DRY_RUN=0 retains sources; no SSH credentials/network needed.
+    network_mode: none
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      CLEANUP_DRY_RUN: "${CLEANUP_DRY_RUN:-1}"
+      CLEANUP_INTERVAL_SECONDS: "${CLEANUP_INTERVAL_SECONDS:-3600}"
+    volumes:
+      - puller_state:/state
+      # Cleanup must independently hash the same destination paths as the puller.
+      # Read-only binds prevent cleanup from modifying the verified server copy.
+      - type: bind
+        source: ${MOVIES_DIR:?set MOVIES_DIR}
+        target: /dest/movies
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${TV_DIR:?set TV_DIR}
+        target: /dest/tv
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${MUSIC_DIR:?set MUSIC_DIR}
+        target: /dest/music
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${AUDIOBOOKS_DIR:?set AUDIOBOOKS_DIR}
+        target: /dest/audiobooks
+        read_only: true
+        bind:
+          create_host_path: false
+    restart: unless-stopped
+
+volumes:
+  released_source:
+    driver: local
+    driver_opts:
+      type: nfs
+      o: "addr=${UARM_NFS_ADDR:?set UARM_NFS_ADDR},nfsvers=4,ro,hard"
+      device: ":${UARM_NFS_EXPORT:-/srv/uarm/released}"
+  puller_state:
