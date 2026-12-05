@@ -1,8 +1,13 @@
 # Protected cleanup: install and operate (AILA-281 candidate)
 
-**Status: built and stub-tested. NOT installed anywhere. Real-ZFS / TrueNAS / SSH
-qualification is PENDING.** Deletion stays off (`CLEANUP_ENABLE_DELETE: "0"`) until
-the reviewer signs off and Linus confirms snapshot retention for
+**Status: built and stub-tested; independently cleared for code merge with
+cleanup disabled. No installation was performed by this integration task.
+Real-ZFS / TrueNAS / SSH qualification is PENDING.** Production deletion stays
+off (`CLEANUP_ENABLE_DELETE: "0"`). Linus owns disposable NAS checks 2–4;
+passing them does not automatically authorize production enablement.
+See `docs/aila-281-integration-checks.md` for the acceptance procedure, clock
+synchronization, shared-key trust boundary, snapshot retention planning and
+unpruned nonce-state responsibilities. Confirm snapshot retention for
 `niffler/multimedia/jellyfin-xeno` and that no job releases ZFS holds.
 
 ## How a source is deleted (all steps must succeed, otherwise the source stays)
@@ -123,10 +128,20 @@ uid `568` in `configs.uarm_cleanup_passwd` equals `app_user`. First start instal
 OpenSSH client into a volume (internet needed once). Audit-only operation can run
 indefinitely; no snapshot, spool write or SSH happens while the flag is "0".
 
-### D. Enabling (only after review + Linus's answers)
-Change the single line `CLEANUP_ENABLE_DELETE: "0"` to `"1"` and recreate only the
-cleanup service: `docker compose up -d --force-recreate uarm-cleanup`. Start with one
-disposable rip. To disable: set back to `"0"`, recreate, and revoke the SSH key.
+### D. Disposable qualification versus production enablement
+Production stays at `CLEANUP_ENABLE_DELETE: "0"`. After review and the host
+prerequisites, Linus can test deletion using an **isolated disposable**
+source/destination dataset, ledger, spool and helper/nonce configuration.
+Only in that isolated setup, change `CLEANUP_ENABLE_DELETE` to `"1"` and recreate
+its cleanup service: `docker compose up -d --force-recreate uarm-cleanup`.
+Do not point a qualification run at production libraries or real publications.
+Follow checks 2–4 in `docs/aila-281-integration-checks.md`.
+
+Any later production enablement requires an explicit decision after the NAS
+evidence, category mappings, clock sync, retention plan and capacity monitoring
+are accepted. Code merge and disposable qualification alone do not enable it.
+To disable an enabled instance: set the flag back to `"0"`, recreate its cleanup
+service, and revoke its SSH key. Preserve holds, pending recovery and nonce state.
 
 ## Hold release (manual, operator only)
 `zfs holds -r niffler/multimedia/jellyfin-xeno` lists holds tagged `uarm-cleanup`.
