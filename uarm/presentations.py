@@ -43,6 +43,8 @@ def _verify(store, cycle):
     scope = json.loads(store.cycle(cycle)['evidence'])
     plan = scope.get('source_plan', {})
     manifest = scope.get('presentation_manifest')
+    if manifest is None and store.cycle(cycle)['category'] == 'movie':
+        return _single_movie(store, cycle, scope, plan)
     inventory, expected, entries = manifest_inventory(
         manifest, cycle, Path(scope['scan_reference']) / 'scan.txt', plan)
     source_ids = [p['source_id'] for p in entries]
@@ -50,6 +52,37 @@ def _verify(store, cycle):
     if set(rows) != set(source_ids):
         raise ValueError('required presentation extraction missing')
     return _verify_outputs(manifest, inventory, expected, entries, rows)
+
+
+def _single_movie(store, cycle, scope, plan):
+    """A film needs no edition/version. Without a manifest, one selected source is
+    publishable only when the retained scan shows no alternate cut or angle."""
+    selected = plan.get('selected', [])
+    if len(selected) != 1 or type(selected[0]) is not int or plan.get('deferred') or plan.get('technical_fallback'):
+        raise ValueError('explicit expected-presentation manifest missing (several candidate cuts, none chosen)')
+    sid = selected[0]
+    scan = Path(scope['scan_reference']) / 'scan.txt'
+    if scan.is_symlink() or scan.parent.is_symlink() or not scan.is_file():
+        raise ValueError('retained scan missing or unsafe')
+    _, titles, _ = parse_info(scan.read_bytes().decode('utf-8', errors='replace'))
+    chosen = [t for t in titles if t.source_id == sid]
+    if not titles or len(chosen) != 1 or any(t.presentation_ambiguous or t.angle is not None for t in titles) or any(
+            t.get('presentation_ambiguous') or t.get('angle') is not None for t in plan.get('title_decisions', [])):
+        raise ValueError('explicit expected-presentation manifest missing (ambiguous or alternate presentation in scan)')
+    for other in titles:
+        if other is not chosen[0] and ((other.playlist and other.playlist == chosen[0].playlist) or
+                                       set(other.segments) & set(chosen[0].segments)):
+            raise ValueError('explicit expected-presentation manifest missing (alternate cut shares playlist or segments)')
+    rows = {r['source_id']: r for r in store.sources(cycle)}
+    if set(rows) != {sid}:
+        raise ValueError('required presentation extraction missing')
+    row = rows[sid]
+    evidence = json.loads(row['evidence'])
+    if (row['state'] not in ('complete', 'released') or evidence.get('verified') is not True or
+            not _sha(evidence.get('sha256')) or evidence.get('source_id') != sid):
+        raise ValueError(f'source {sid}: extraction/source binding unverified')
+    return {'status':'verified', 'sources':{sid:{'category':'movie', 'source_id':sid, 'unmanifested':True}},
+            'blockers':[]}
 
 
 def manifest_inventory(manifest, cycle, scan, plan):
@@ -182,6 +215,8 @@ def require_release(store, cycle, source, category, facts):
     if presentation['status'] != 'verified':
         raise ValueError('; '.join(presentation['blockers']))
     expected = presentation['sources'].get(source, {})
+    if expected.get('unmanifested'):
+        return  # edition optional; facts (title, any given edition) are the operator's
     keys = ('title','version') if category == 'movie' else ('series','season','episode','version')
     if expected.get('category') != category or any(
             normalize(k, expected.get(k)) != normalize(k, facts.get(k) or (

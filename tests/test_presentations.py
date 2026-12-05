@@ -132,6 +132,44 @@ class PresentationTests(unittest.TestCase):
         self.store.record(cycle, 'presentation_manifest', None)
         self.assert_detained(cycle, 'manifest missing')
 
+    def movie(self, **kw):
+        cycle, _ = self.fixture(**kw)
+        self.store.db.execute("UPDATE cycles SET category='movie' WHERE id=?", (cycle,))
+        self.store.db.commit()
+        self.store.record(cycle, 'presentation_manifest', None)
+        return cycle
+
+    def test_single_movie_source_without_edition_needs_no_manifest(self):
+        from uarm.presentations import require_release
+        from uarm.workflow import destination
+        cycle = self.movie(pair=False)
+        self.assertEqual(verify(self.store, cycle)['status'], 'verified')
+        for version in (None, '', 'N/A', 'n/a'):
+            facts = {'source_id':0, 'title':'Die Odyssee', 'version':version}
+            require_release(self.store, cycle, 0, 'movie', facts)
+            self.assertEqual(destination('movie', facts, 0).name, 'Die Odyssee.mkv')
+
+    def test_single_movie_source_with_explicit_edition_is_honoured(self):
+        from uarm.presentations import require_release
+        from uarm.workflow import destination
+        cycle = self.movie(pair=False)
+        facts = {'source_id':0, 'title':'Die Odyssee', 'version':'Director Cut'}
+        require_release(self.store, cycle, 0, 'movie', facts)
+        self.assertEqual(destination('movie', facts, 0).name, 'Die Odyssee - Director Cut.mkv')
+
+    def test_movie_with_several_cuts_and_no_choice_is_still_refused(self):
+        cycle = self.movie()
+        report = verify(self.store, cycle)
+        self.assertEqual(report['status'], 'incomplete', report)
+        self.assertIn('manifest missing', '; '.join(report['blockers']))
+
+    def test_movie_single_selection_with_alternate_cut_in_scan_is_refused(self):
+        cycle = self.movie()
+        plan = json.loads(self.store.cycle(cycle)['evidence'])['source_plan']
+        self.store.record(cycle, 'source_plan', {**plan, 'selected':[0]})
+        report = verify(self.store, cycle)
+        self.assertEqual(report['status'], 'incomplete', report)
+
     def test_localized_scan_cannot_be_approved_by_single_version_manifest(self):
         cycle, _ = self.fixture(pair=False, ambiguous=True)
         scan = Path(json.loads(self.store.cycle(cycle)['evidence'])['scan_reference'])/'scan.txt'
