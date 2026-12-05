@@ -3,6 +3,7 @@ import asyncio
 import hashlib
 import os
 import re
+import stat
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -52,6 +53,31 @@ def destination(category, facts, source_id):
             folder /= f'Disc {part:02d}'
         return folder / f'{track:02d} - {safe_name(facts.get("track_title") or "Track")}.flac'
     raise ValueError('unsupported category')
+
+
+def _make_release_dirs(parent):
+    """Create missing release directories 0755 regardless of the process umask.
+
+    The UARM cleanup helper refuses group/other-writable paths; existing
+    directories are never touched here.
+    """
+    missing = []
+    while not parent.exists() and not parent.is_symlink():
+        missing.append(parent)
+        parent = parent.parent
+    for directory in reversed(missing):
+        directory.mkdir(mode=0o755)
+        os.chmod(directory, 0o755)
+
+
+def _drop_group_other_write(path):
+    """Published files must not be group/other writable (cleanup helper requirement)."""
+    mode = stat.S_IMODE(path.stat().st_mode)
+    if mode & 0o022:
+        try:
+            os.chmod(path, mode & ~0o022)
+        except PermissionError:
+            pass  # not our file: publication proceeds, cleanup will later refuse it
 
 
 def release(store, cycle, source, root, category, facts, *, simulation=False, dry_run=False,
@@ -157,7 +183,8 @@ def release(store, cycle, source, root, category, facts, *, simulation=False, dr
                         tagging=tag_record)
         store.source_state(cycle, source, 'complete', evidence)
         store.record(cycle, 'audio_tag_source_' + str(source), tag_record)
-    target.parent.mkdir(parents=True, exist_ok=True)
+    _make_release_dirs(target.parent)
+    _drop_group_other_write(original)
     if target.parent.resolve() != target.parent or target.parent.is_symlink():
         raise ValueError('unsafe release directory')
     # Pending links are not final publication paths. SQL commits first;

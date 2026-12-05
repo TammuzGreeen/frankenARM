@@ -45,7 +45,7 @@ def completeness(store, cycle, category, presentation_report=None):
         presentation_report = presentation_report or verify(store, cycle)
         problems.extend(presentation_report['blockers'])
         authoring = scope.get('presentation_authoring', {})
-        if presentation_report['status'] != 'verified' and authoring.get('status') == 'blocked':
+        if presentation_report['status'] not in ('verified', 'accepted_assumption') and authoring.get('status') == 'blocked':
             problems.extend(authoring.get('blockers') or [authoring.get('reason', 'presentation authoring incomplete')])
     if plan.get('technical_fallback'):
         problems.append('technical fallback extraction: source selection unresolved')
@@ -140,13 +140,16 @@ def release_facts(category, fields, source, selected, *, explicit=None, engram=N
 
 
 async def assess(store, cycle, *, publish_root, masterlist=None, engram=None,
-                 third=None, explicit_assignments=None):
+                 third=None, explicit_assignments=None, publication_mapping='strict'):
     from .store import Store
     import asyncio
     row = store.cycle(cycle)
     if not row or row['state'] != 'review':
         raise ValueError('only review cycles can be assessed')
+    if publication_mapping not in ('source-order', 'strict'):
+        raise ValueError('invalid publication mapping policy')
     store.record(cycle, 'execution_mode', 'production')
+    store.record(cycle, 'publication_mapping', publication_mapping)
     scope = json.loads(row['evidence'])
     category = row['category']
     observations = scope.get('recognition', [])
@@ -156,12 +159,34 @@ async def assess(store, cycle, *, publish_root, masterlist=None, engram=None,
     store.record(cycle, 'rerip_of', previous['id'] if previous else None)
     prior = json.loads(previous['evidence']) if previous else None
     selected = scope.get('source_plan', {}).get('selected', [])
+    if category == 'tv':
+        # Collect all current-scan explicit associations before ordinal fallback.
+        if explicit_assignments is None:
+            from .masterlists import scoped_source, match_references
+            match = match_references(masterlist or [], observations, category)
+            if match['status'] == 'matched':
+                mappings = {}
+                for sid in selected:
+                    try:
+                        mapping = scoped_source(match['reference'], sid,
+                            Path(scope['scan_reference']) / 'scan.txt')
+                        if mapping:
+                            mappings[sid] = mapping['episode']
+                    except (OSError, ValueError, KeyError, TypeError):
+                        pass
+                if mappings:
+                    explicit_assignments = mappings
+        from .publication_checklist import prepare
+        prepare(store, cycle, explicit=explicit_assignments)
     presentation_report = None
     if category in ('movie', 'tv'):
         from .presentations import verify
         presentation_report = verify(store, cycle)
         store.record(cycle, 'presentation_verification', presentation_report)
     problems = completeness(store, cycle, category, presentation_report)
+    checklist_error = json.loads(store.cycle(cycle)['evidence']).get('publication_checklist_error')
+    if checklist_error and presentation_report and presentation_report['status'] == 'incomplete':
+        problems.append(checklist_error)
     if scope.get('simulated') is not False:
         problems.append('physical extraction evidence missing')
     results = []
@@ -223,7 +248,7 @@ async def assess(store, cycle, *, publish_root, masterlist=None, engram=None,
             blockers.append('mandatory identity fields missing: ' + ', '.join(decision['missing']))
         if decision['unresolved']:
             blockers.append('identity contradictions unresolved: ' + ', '.join(decision['unresolved']))
-        if category == 'tv' and presentation_report['status'] == 'verified' and decision['fields'].get('episodes'):
+        if category == 'tv' and presentation_report['status'] in ('verified', 'accepted_assumption') and decision['fields'].get('episodes'):
             covered = {p['episode'] for p in presentation_report['sources'].values()}
             if covered != set(decision['fields']['episodes']):
                 blockers.append('presentation manifest does not cover the identified episode set')
@@ -232,20 +257,6 @@ async def assess(store, cycle, *, publish_root, masterlist=None, engram=None,
             for key in ('artist', 'album') if category == 'music' else ('author', 'book', 'disc'):
                 if key in metadata and key in decision['fields'] and metadata[key] != decision['fields'][key]:
                     blockers.append('audio catalogue disagrees on ' + key)
-        if category == 'tv' and len(selected) > 1 and not explicit_assignments:
-            # Masterlist source IDs alone are not proof that the current
-            # extraction corresponds to the old scan's episode ordering.
-            from .masterlists import scoped_source, match_references
-            match = match_references(masterlist or [], observations, category)
-            if match['status'] == 'matched':
-                try:
-                    mapping = scoped_source(match['reference'], sid,
-                        Path(scope['scan_reference']) / 'scan.txt')
-                    if mapping:
-                        explicit_assignments = dict(explicit_assignments or {})
-                        explicit_assignments[sid] = mapping['episode']
-                except (OSError, ValueError, KeyError, TypeError):
-                    pass
         if requires_third and (not adjudication or adjudication.get('status') != 'resolved'):
             blockers.append('additional verification unavailable or inconclusive')
         if previous and any(s['state'] == 'released' for s in store.sources(previous['id'])):

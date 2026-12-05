@@ -41,6 +41,9 @@ def verify(store, cycle):
 
 def _verify(store, cycle):
     scope = json.loads(store.cycle(cycle)['evidence'])
+    if scope.get('presentation_manifest') is None and scope.get('publication_checklist') is not None:
+        from .publication_checklist import verify as verify_checklist
+        return verify_checklist(store, cycle, scope)
     plan = scope.get('source_plan', {})
     manifest = scope.get('presentation_manifest')
     inventory, expected, entries = manifest_inventory(
@@ -179,7 +182,7 @@ def _verify_outputs(manifest, inventory, expected, entries, rows):
 def require_release(store, cycle, source, category, facts):
     from .evidence import normalize
     presentation = verify(store, cycle)
-    if presentation['status'] != 'verified':
+    if presentation['status'] not in ('verified', 'accepted_assumption'):
         raise ValueError('; '.join(presentation['blockers']))
     expected = presentation['sources'].get(source, {})
     keys = ('title','version') if category == 'movie' else ('series','season','episode','version')
