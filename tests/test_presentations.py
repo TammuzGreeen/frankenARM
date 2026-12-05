@@ -144,6 +144,102 @@ class PresentationTests(unittest.TestCase):
                 self.assertTrue(all(r['classification'] == 'REMAIN_DETAINED' for r in outcomes), outcomes)
                 self.assertFalse((self.root/'released').exists() and any((self.root/'released').rglob('*.mkv')))
 
+    def movie(self, **kw):
+        cycle, _ = self.fixture(**kw)
+        self.store.db.execute("UPDATE cycles SET category='movie' WHERE id=?", (cycle,))
+        self.store.db.commit()
+        self.store.record(cycle, 'presentation_manifest', None)
+        return cycle
+
+    def test_single_movie_source_without_edition_needs_no_manifest(self):
+        from uarm.presentations import require_release
+        from uarm.workflow import destination
+        cycle = self.movie(pair=False)
+        self.assertEqual(verify(self.store, cycle)['status'], 'verified')
+        for version in (None, '', 'N/A', 'n/a'):
+            facts = {'source_id':0, 'title':'Die Odyssee', 'version':version}
+            require_release(self.store, cycle, 0, 'movie', facts)
+            self.assertEqual(destination('movie', facts, 0).name, 'Die Odyssee.mkv')
+
+    def test_single_movie_source_with_explicit_edition_is_honoured(self):
+        from uarm.presentations import require_release
+        from uarm.workflow import destination
+        cycle = self.movie(pair=False)
+        facts = {'source_id':0, 'title':'Die Odyssee', 'version':'Director Cut'}
+        require_release(self.store, cycle, 0, 'movie', facts)
+        self.assertEqual(destination('movie', facts, 0).name, 'Die Odyssee - Director Cut.mkv')
+
+    def test_movie_with_several_cuts_and_no_choice_is_still_refused(self):
+        cycle = self.movie()
+        report = verify(self.store, cycle)
+        self.assertEqual(report['status'], 'incomplete', report)
+        self.assertIn('manifest missing', '; '.join(report['blockers']))
+
+    def test_movie_single_selection_with_alternate_cut_in_scan_is_refused(self):
+        cycle = self.movie()
+        plan = json.loads(self.store.cycle(cycle)['evidence'])['source_plan']
+        self.store.record(cycle, 'source_plan', {**plan, 'selected':[0]})
+        report = verify(self.store, cycle)
+        self.assertEqual(report['status'], 'incomplete', report)
+
+    def real_shape_movie(self, *, extras, near_cut=None):
+        """Shape of the Odyssey cycle: one 10355 s feature on an .mpls, dozens of short
+        extras all deferred, MakeMKV bookkeeping messages (no angle messages), and every
+        title decision carrying the global presentation_ambiguous flag."""
+        scan = self.root/'scans'/'odyssey'
+        scan.mkdir(parents=True)
+        specs = [(f'{i:05d}.m2ts', [300+i], d) for i, d in enumerate(extras)]
+        specs.insert(4, ('00801.mpls', [1, 2, 3], 10355))
+        if near_cut:
+            specs.append(('00802.mpls', [9], near_cut))
+        lines = []
+        for sid, (playlist, segments, duration) in enumerate(specs):
+            h, m, sec = duration//3600, duration//60 % 60, duration % 60
+            lines += [f'TINFO:{sid},9,0,"{h}:{m:02d}:{sec:02d}"', f'TINFO:{sid},16,0,"{playlist}"',
+                      f'TINFO:{sid},26,0,"{",".join(map(str, segments))}"']
+            if playlist.endswith('.mpls'):
+                lines.append(f'MSG:3307,0,2,"File {playlist} was added as title #{sid}","File %1 was added as title #%2"')
+        lines.append('MSG:3309,0,2,"Title 00800.mpls is equal to title 00801.mpls and was skipped","x"')
+        (scan/'scan.txt').write_text('\n'.join(lines))
+        _, titles, _ = parse_info((scan/'scan.txt').read_text())
+        self.assertTrue(all(t.presentation_ambiguous for t in titles))  # the real flag
+        feature = next(t.source_id for t in titles if t.playlist == '00801.mpls')
+        cycle = self.store.create('fixture-drive', 'movie', {'simulated':False,
+            'scan_reference':str(scan), 'source_plan':{'selected':[feature],
+            'deferred':[t.source_id for t in titles if t.source_id != feature],
+            'reason':'one dominant feature; alternative cuts require review',
+            'source_inventory':[{'source_id':t.source_id, 'duration':t.duration} for t in titles],
+            'title_decisions':[{'source_id':t.source_id, 'duration':t.duration, 'angle':None,
+                                'presentation_ambiguous':True} for t in titles]}})
+        self.store.state(cycle, 'review')
+        path = self.root/'detention'/cycle/f'source-{feature}'/'x.mkv'
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b'synthetic')
+        self.store.reserve(cycle, feature, path)
+        self.store.source_state(cycle, feature, 'complete', {'verified':True, 'source_id':feature,
+            'sha256':hashlib.sha256(b'synthetic').hexdigest()})
+        return cycle, feature
+
+    def test_real_shape_feature_with_many_deferred_extras_publishes_without_edition(self):
+        from uarm.presentations import require_release
+        cycle, feature = self.real_shape_movie(extras=[14,14,14,120,21,21,21,257,130,10]+[60]*40)
+        self.assertEqual(verify(self.store, cycle)['status'], 'verified')
+        require_release(self.store, cycle, feature, 'movie',
+                        {'source_id':feature, 'title':'Die Odyssee', 'version':'N/A'})
+
+    def test_real_shape_deferred_near_equal_length_cut_is_refused(self):
+        for length in (10355, 9000, 7300):  # same length, -13 %, just over the 70 % limit
+            with self.subTest(length=length):
+                cycle, _ = self.real_shape_movie(extras=[14,120,257]+[60]*10, near_cut=length)
+                report = verify(self.store, cycle)
+                self.assertEqual(report['status'], 'incomplete', report)
+                self.assertIn('alternate cut', '; '.join(report['blockers']))
+                self.tearDown(); self.setUp()
+
+    def test_real_shape_long_extra_below_limit_does_not_block(self):
+        cycle, _ = self.real_shape_movie(extras=[14,120]+[60]*10, near_cut=7000)
+        self.assertEqual(verify(self.store, cycle)['status'], 'verified')
+
     def test_localized_scan_cannot_be_approved_by_single_version_manifest(self):
         cycle, _ = self.fixture(pair=False, ambiguous=True)
         scan = Path(json.loads(self.store.cycle(cycle)['evidence'])['scan_reference'])/'scan.txt'

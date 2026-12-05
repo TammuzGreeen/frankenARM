@@ -50,6 +50,7 @@ def summary(store, row, state_root):
     for source in store.sources(row['id']):
         sources[source['state']] = sources.get(source['state'], 0) + 1
     return {'id': row['id'], 'category': row['category'], 'state': row['state'],
+            'category_pending': evidence.get('category_pending') is True,
             'created_at': row['created_at'], 'photo': photo,
             'disc_format': evidence.get('disc_format'), 'simulated': evidence.get('simulated') is True,
             'engines': engines(evidence),

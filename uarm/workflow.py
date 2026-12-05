@@ -19,20 +19,29 @@ def safe_name(value):
     return cleaned[:120]
 
 
+def edition(facts):
+    """The edition/version label, or '' when none is given. An edition is optional:
+    empty and placeholder values such as N/A mean 'no edition'."""
+    value = facts.get('version')
+    if not isinstance(value, str) or re.sub(r'[\s./_-]+', '', value).casefold() in ('', 'na', 'none', 'null', 'unknown'):
+        return ''
+    return value.strip()
+
+
 def destination(category, facts, source_id):
     """Only populated, source-bound identity can generate a release destination."""
     if category == 'movie':
         if facts.get('source_id') != source_id:
             raise ValueError('movie identity must identify its source')
         title = safe_name(facts['title'])
-        version = safe_name(facts['version']) if facts.get('version') else ''
+        version = safe_name(edition(facts)) if edition(facts) else ''
         name = title + (' - ' + version if version else '')
         return Path('movies') / title / (name + '.mkv')
     if category == 'tv':
         series, season, episode = safe_name(facts['series']), facts['season'], facts['episode']
         if not all(type(n) is int and n > 0 for n in (season, episode)) or facts.get('source_id') != source_id:
             raise ValueError('TV mapping not established for this source')
-        version = ' - ' + safe_name(facts['version']) if facts.get('version') else ''
+        version = ' - ' + safe_name(edition(facts)) if edition(facts) else ''
         return Path('tv') / series / f'Season {season:02d}' / f'{series} - S{season:02d}E{episode:02d}{version}.mkv'
     if category == 'music':
         artist, album = safe_name(facts['artist']), safe_name(facts['album'])

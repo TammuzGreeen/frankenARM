@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-from uarm.vision import compatible, observe, reconcile, two_local, validate
+from uarm.vision import compatible, observe, reconcile, schema, two_local, validate
 
 STATE = Path(__file__).resolve().parents[1] / 'state'
 STATE.mkdir(exist_ok=True)
@@ -106,3 +106,25 @@ class VisionTests(unittest.TestCase):
                     observe(f'http://127.0.0.1:{server.server_port}', 'model', [image])
             finally:
                 server.shutdown(); server.server_close(); thread.join(timeout=5)
+
+
+class BoundedAnswerTests(unittest.TestCase):
+    def test_long_literal_evidence_is_truncated_not_rejected(self):
+        fields = validate({'category': 'tv', 'series': 'Show', 'season': 2, 'episodes': [5, 6],
+                           'visible_text': 'x' * 900 + ' ' + 'y' * 5000,
+                           'uncertainties': ['u' * 500] * 40})
+        self.assertEqual(fields['series'], 'Show')
+        self.assertEqual(len(fields['visible_text']), 2000)
+        self.assertEqual((len(fields['uncertainties']), len(fields['uncertainties'][0])), (30, 200))
+
+    def test_identity_fields_keep_strict_limits(self):
+        with self.assertRaises(ValueError):
+            validate({'category': 'tv', 'series': 'S' * 201})
+
+    def test_schema_bounds_lists_and_text_for_the_model_grammar(self):
+        properties = schema()['properties']
+        self.assertEqual(properties['episodes']['maxItems'], 60)
+        self.assertEqual(properties['tracks']['maxItems'], 99)
+        self.assertEqual(properties['uncertainties']['maxItems'], 30)
+        self.assertEqual(properties['visible_text']['maxLength'], 2000)
+        self.assertEqual(properties['title']['maxLength'], 200)

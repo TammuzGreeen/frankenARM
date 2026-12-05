@@ -58,6 +58,11 @@ def scan_problems(messages, *, limit=8):
     return list(dict.fromkeys(refused + skipped + unreadable))[:limit]
 
 
+def unknown_disc_key(messages):
+    """MakeMKV read the disc but has no AACS volume key (MSG:3303)."""
+    return any(line.startswith('MSG:3303,') for line in messages)
+
+
 def extraction_messages(lines, *, limit=6):
     """MakeMKV's own failure statements from an extraction, then read errors."""
     failures = []

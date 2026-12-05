@@ -1,0 +1,815 @@
+# MARKER CLEANUP (AILA-281): live copy + cleanup markers. NO cleanup container,
+# no SSH, no extra network, nothing else changes on TrueNAS.
+# Identical to compose.paste-live-copy.yaml except: (1) after each poll the puller
+# re-hashes each NAS copy and writes a small JSON marker (path, size, sha256) to the
+# UARM export /srv/uarm/cleanup-markers (a SECOND NFS export, rw, only for this NAS);
+# (2) one extra mount /markers. The media export stays read-only.
+# Deletion happens ONLY on UARM, by a UARM timer, after 2 h and its own re-hash.
+# LIVE COPY: reviewed UARM 9302c91 scanner plus observable polls.
+# No Dockerfile, scripts, image build, .env, SSH key, or config file required.
+# Docker pulls python:3.12-alpine if it is not already available.
+# VERIFY/EDIT the x-host-settings below; no old .env values are inherited.
+# PULLER_DRY_RUN=0, CLEANUP_DRY_RUN=1. SOURCE DELETION IS UNAVAILABLE.
+# Stop the old deleting workers and revoke their deletion access first.
+# SAME UARM source/state keys as the verified dry run: preserve its ledger.
+x-host-settings:
+  app_user: &app-user "568:568"
+  supplementary_group: &extra-group "950"
+  movies: &movies-dir "/mnt/niffler/multimedia/jellyfin-xeno/movies"
+  tv: &tv-dir "/mnt/niffler/multimedia/jellyfin-xeno/tv"
+  music: &music-dir "/mnt/niffler/multimedia/music"
+  audiobooks: &audiobooks-dir "/mnt/niffler/multimedia/audiobooks"
+  nfs_options: &nfs-options "addr=192.168.9.119,nfsvers=4,ro,hard"
+  nfs_export: &nfs-export ":/srv/uarm/released"
+services:
+  state-init:
+    image: python:3.12-alpine
+    user: "0:0"
+    network_mode: none
+    command: ["chown", *app-user, "/state"]
+    volumes:
+      - uarm_paste_state_9302c91:/state
+    restart: "no"
+
+  uarm-puller:
+    image: python:3.12-alpine
+    entrypoint: ["python3", "-u", "-c"]
+    command:
+      - |
+          print("uarm-puller: COPY enabled; poll evidence enabled; source deletion DISABLED", flush=True)
+          #!/usr/bin/env python3
+          """Copy verified UARM releases to TrueNAS and confirm them in SQLite."""
+          import argparse
+          import hashlib
+          import os
+          import sqlite3
+          import stat
+          import tempfile
+          import time
+          from datetime import datetime, timezone
+
+          CATEGORIES = ("movies", "tv", "music", "audiobooks")
+          EXTENSIONS = {
+              ".mkv", ".mp4", ".m4v", ".avi", ".flac", ".mp3", ".m4a", ".m4b",
+              ".aac", ".opus", ".ogg", ".wav", ".srt", ".ass", ".ssa", ".vtt",
+              ".sub", ".idx", ".nfo", ".jpg", ".jpeg", ".png", ".cue", ".m3u",
+              ".m3u8",
+          }
+
+
+          def identity(info):
+              return (info.st_dev, info.st_ino, info.st_mode, info.st_size,
+                      info.st_mtime_ns, info.st_ctime_ns)
+
+
+          def hash_regular(path):
+              before = os.stat(path, follow_symlinks=False)
+              if not stat.S_ISREG(before.st_mode):
+                  raise ValueError(f"not a regular file: {path}")
+              digest = hashlib.sha256()
+              with open(path, "rb") as stream:
+                  opened = os.fstat(stream.fileno())
+                  if (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino):
+                      raise ValueError(f"file replaced before hashing: {path}")
+                  for block in iter(lambda: stream.read(1024 * 1024), b""):
+                      digest.update(block)
+                  after = os.fstat(stream.fileno())
+              current = os.stat(path, follow_symlinks=False)
+              if identity(before) != identity(after) or identity(after) != identity(current):
+                  raise ValueError(f"file changed while hashing: {path}")
+              return after, digest.hexdigest()
+
+
+          def initialize_ledger(db_path):
+              os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
+              with sqlite3.connect(db_path, timeout=30) as db:
+                  db.execute("""CREATE TABLE IF NOT EXISTS transferred (
+                      category TEXT NOT NULL, relative_path TEXT NOT NULL,
+                      source_size INTEGER NOT NULL, source_mtime_ns INTEGER NOT NULL,
+                      target_path TEXT NOT NULL, checksum TEXT NOT NULL,
+                      confirmed_at TEXT NOT NULL,
+                      PRIMARY KEY(category, relative_path))""")
+                  db.execute("""CREATE TABLE IF NOT EXISTS uarm_cleanup_client_history (
+                      category TEXT NOT NULL, relative_path TEXT NOT NULL,
+                      status TEXT NOT NULL, completed_at TEXT NOT NULL,
+                      PRIMARY KEY(category, relative_path))""")
+
+
+          def destination_parent(dest_root, category, relative_parts):
+              """Create and verify destination directories without following symlinks."""
+              os.makedirs(dest_root, exist_ok=True)
+              root_info = os.stat(dest_root, follow_symlinks=False)
+              if not stat.S_ISDIR(root_info.st_mode):
+                  raise ValueError(f"unsafe destination root: {dest_root}")
+              category_root = os.path.join(dest_root, category)
+              try:
+                  os.mkdir(category_root)
+              except FileExistsError:
+                  pass
+              category_info = os.stat(category_root, follow_symlinks=False)
+              if not stat.S_ISDIR(category_info.st_mode):
+                  raise ValueError(f"unsafe destination category: {category_root}")
+              current = category_root
+              for component in relative_parts[:-1]:
+                  current = os.path.join(current, component)
+                  try:
+                      os.mkdir(current)
+                  except FileExistsError:
+                      pass
+                  info = os.stat(current, follow_symlinks=False)
+                  if not stat.S_ISDIR(info.st_mode):
+                      raise ValueError(f"unsafe destination directory: {current}")
+              return current
+
+
+          def copy_verified(source_path, dest_path, dry_run=False):
+              source_before = os.stat(source_path, follow_symlinks=False)
+              if not stat.S_ISREG(source_before.st_mode) or source_before.st_size <= 0:
+                  raise ValueError("source is not a nonempty regular file")
+              if dry_run:
+                  return source_before.st_size, source_before.st_mtime_ns, None
+
+              parent = os.path.dirname(dest_path)
+              tmp_path = None
+              try:
+                  with tempfile.NamedTemporaryFile(prefix=".uarm-puller-", dir=parent,
+                                                   delete=False) as tmp:
+                      tmp_path = tmp.name
+                      digest = hashlib.sha256()
+                      count = 0
+                      with open(source_path, "rb") as source:
+                          opened = os.fstat(source.fileno())
+                          if (opened.st_dev, opened.st_ino) != (source_before.st_dev,
+                                                                 source_before.st_ino):
+                              raise ValueError("source changed before copy")
+                          for block in iter(lambda: source.read(1024 * 1024), b""):
+                              tmp.write(block)
+                              digest.update(block)
+                              count += len(block)
+                          source_after = os.fstat(source.fileno())
+                      if identity(source_before) != identity(source_after) or count != source_before.st_size:
+                          raise ValueError("source changed during copy")
+                      os.utime(tmp_path, ns=(source_before.st_atime_ns, source_before.st_mtime_ns))
+                      tmp.flush()
+                      os.fsync(tmp.fileno())
+                  source_current = os.stat(source_path, follow_symlinks=False)
+                  if identity(source_before) != identity(source_current):
+                      raise ValueError("source changed after copy")
+                  expected_digest = digest.hexdigest()
+
+                  try:
+                      os.link(tmp_path, dest_path, follow_symlinks=False)
+                  except FileExistsError:
+                      dest_info, dest_digest = hash_regular(dest_path)
+                      if (dest_info.st_size, dest_digest) != (source_before.st_size, expected_digest):
+                          raise ValueError(f"destination collision: {dest_path}")
+                  dir_fd = os.open(parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+                  try:
+                      os.fsync(dir_fd)
+                  finally:
+                      os.close(dir_fd)
+                  dest_info, dest_digest = hash_regular(dest_path)
+                  if (dest_info.st_size, dest_digest) != (source_before.st_size, expected_digest):
+                      raise ValueError(f"destination verification failed: {dest_path}")
+                  return source_before.st_size, source_before.st_mtime_ns, dest_digest
+              finally:
+                  if tmp_path is not None:
+                      try:
+                          os.unlink(tmp_path)
+                      except FileNotFoundError:
+                          pass
+
+
+          def record_transfer(db_path, category, relative_path, size, mtime_ns,
+                              target_path, checksum, confirmed_at):
+              with sqlite3.connect(db_path, timeout=30) as db:
+                  old = db.execute(
+                      """SELECT source_size, source_mtime_ns, target_path, checksum
+                         FROM transferred WHERE category=? AND relative_path=?""",
+                      (category, relative_path),
+                  ).fetchone()
+                  current = (size, mtime_ns, target_path, checksum)
+                  if old == current:
+                      return False
+                  db.execute(
+                      """INSERT INTO transferred
+                         (category, relative_path, source_size, source_mtime_ns,
+                          target_path, checksum, confirmed_at)
+                         VALUES (?, ?, ?, ?, ?, ?, ?)
+                         ON CONFLICT(category, relative_path) DO UPDATE SET
+                           source_size=excluded.source_size,
+                           source_mtime_ns=excluded.source_mtime_ns,
+                           target_path=excluded.target_path,
+                           checksum=excluded.checksum,
+                           confirmed_at=excluded.confirmed_at""",
+                      (category, relative_path, size, mtime_ns, target_path, checksum, confirmed_at),
+                  )
+                  # A changed generation at a reused relative path must be eligible anew.
+                  db.execute("DELETE FROM uarm_cleanup_client_history WHERE category=? AND relative_path=?",
+                             (category, relative_path))
+                  return True
+
+
+          def already_transferred(db_path, category, relative_path, size, mtime_ns, target_path):
+              """Cheap poll fast path; cleanup still re-hashes before any deletion request."""
+              with sqlite3.connect(db_path, timeout=30) as db:
+                  row = db.execute(
+                      """SELECT source_size, source_mtime_ns, target_path
+                         FROM transferred WHERE category=? AND relative_path=?""",
+                      (category, relative_path),
+                  ).fetchone()
+              if row != (size, mtime_ns, target_path):
+                  return False
+              try:
+                  target = os.stat(target_path, follow_symlinks=False)
+              except FileNotFoundError:
+                  return False
+              return stat.S_ISREG(target.st_mode) and target.st_size == size
+
+
+          def scan_once(source_root, dest_root, db_path, min_age_seconds=120,
+                        dry_run=False, now=None):
+              initialize_ledger(db_path)
+              scan_time = time.time() if now is None else now
+              copied = []
+              for category in CATEGORIES:
+                  category_source = os.path.join(source_root, category)
+                  if not os.path.isdir(category_source) or os.path.islink(category_source):
+                      continue
+                  for parent, directories, filenames in os.walk(category_source, followlinks=False):
+                      directories[:] = sorted(
+                          d for d in directories
+                          if not d.startswith(".") and not os.path.islink(os.path.join(parent, d)))
+                      for filename in sorted(filenames):
+                          if filename.startswith(".") or os.path.splitext(filename)[1].lower() not in EXTENSIONS:
+                              continue
+                          source_path = os.path.join(parent, filename)
+                          try:
+                              source_info = os.stat(source_path, follow_symlinks=False)
+                              if (not stat.S_ISREG(source_info.st_mode) or source_info.st_size <= 0
+                                      or scan_time - source_info.st_mtime < min_age_seconds):
+                                  continue
+                              relative_category_path = os.path.relpath(source_path, category_source)
+                              parts = relative_category_path.split(os.sep)
+                              if any(not p or p.startswith(".") or p in (".", "..") for p in parts):
+                                  continue
+                              relative_path = "/".join((category, *parts))
+                              parent_dest = destination_parent(dest_root, category, parts)
+                              dest_path = os.path.join(parent_dest, parts[-1])
+                              if already_transferred(db_path, category, relative_path,
+                                                     source_info.st_size, source_info.st_mtime_ns,
+                                                     dest_path):
+                                  copied.append(relative_path)
+                                  continue
+                              size, mtime_ns, checksum = copy_verified(source_path, dest_path, dry_run)
+                              if dry_run:
+                                  copied.append(relative_path)
+                                  continue
+                              # confirmed_at is written only after copy/link and destination
+                              # checksum verification have completed successfully.
+                              confirmation_time = time.time() if now is None else now
+                              confirmed = datetime.fromtimestamp(
+                                  confirmation_time, timezone.utc).isoformat()
+                              record_transfer(db_path, category, relative_path, size, mtime_ns,
+                                              dest_path, checksum, confirmed)
+                              copied.append(relative_path)
+                          except (OSError, ValueError, sqlite3.Error) as error:
+                              print(f"pull deferred: {source_path}: {error}", file=__import__("sys").stderr)
+              return copied
+
+
+          def main():
+              parser = argparse.ArgumentParser(description=__doc__)
+              parser.add_argument("--source", default="/source/released")
+              parser.add_argument("--dest", default="/dest")
+              parser.add_argument("--db", default="/state/transfers.sqlite")
+              parser.add_argument("--min-age", type=int,
+                                  default=int(os.environ.get("MIN_FILE_AGE_SECONDS", "120")))
+              parser.add_argument("--poll", type=int,
+                                  default=int(os.environ.get("POLL_SECONDS", "60")))
+              parser.add_argument("--dry-run", action="store_true",
+                                  default=os.environ.get("PULLER_DRY_RUN", "0") != "0")
+              parser.add_argument("--once", action="store_true")
+              args = parser.parse_args()
+              while True:
+                  for relative in scan_once(args.source, args.dest, args.db,
+                                            args.min_age, args.dry_run):
+                      print(("DRY-RUN " if args.dry_run else "verified ") + relative, flush=True)
+                  if args.once:
+                      return 0
+                  time.sleep(max(args.poll, 1))
+
+
+          """Poll receipts for the live-copy check; no deletion and no ledger migration."""
+          import json
+          import os
+          import tempfile
+          import time
+          import uuid
+
+          CORE_SHA256 = "109d8f0973437311743135cc40363f7fd2f35e15af9cfa705b27aab178aca942"
+          SEASON = "tv/2026-11-29/Star Trek Voyager/Season 02"
+          EPISODES = [f"{SEASON}/Star Trek Voyager - S02E{number:02d}.mkv" for number in range(1, 5)]
+          RECEIPT = "voyager-copy-polls-v1.json"
+
+
+          def process_stamp(pid):
+              with open(f"/proc/{pid}/stat") as stream:
+                  ticks = stream.read().rpartition(")")[2].split()[19]
+              with open("/proc/sys/kernel/random/boot_id") as stream:
+                  return [stream.read().strip(), ticks]
+
+
+          def sample(path):
+              info = os.stat(path, follow_symlinks=False)
+              import stat
+              if not stat.S_ISREG(info.st_mode):
+                  raise ValueError(f"not a regular file: {path}")
+              return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+
+
+          def safe_path(root, relative):
+              import stat
+              current = root
+              for part in [""] + relative.split("/"):
+                  current = os.path.join(current, part) if part else current
+                  info = os.stat(current, follow_symlinks=False)
+                  if stat.S_ISLNK(info.st_mode):
+                      raise ValueError(f"symlink in path: {current}")
+              return current
+
+
+          def targets(dest_root):
+              result = {}
+              for relative in EPISODES:
+                  try:
+                      result[relative] = sample(safe_path(dest_root, relative))
+                  except FileNotFoundError:
+                      result[relative] = None
+              return result
+
+
+          def season_inventory(dest_root):
+              import stat
+              parent = os.path.join(dest_root, SEASON)
+              result = {}
+              try:
+                  safe_path(dest_root, SEASON)
+              except FileNotFoundError:
+                  return result
+              for base, directories, files in os.walk(
+                      parent, followlinks=False, onerror=lambda error: (_ for _ in ()).throw(error)):
+                  for name in directories + files:
+                      path = os.path.join(base, name)
+                      info = os.stat(path, follow_symlinks=False)
+                      if stat.S_ISLNK(info.st_mode):
+                          raise ValueError(f"unverifiable symlink in season: {path}")
+                      if stat.S_ISREG(info.st_mode):
+                          result[os.path.relpath(path, dest_root)] = sample(path)
+              return result
+
+
+          def write_receipt(path, document):
+              parent = os.path.dirname(path)
+              with tempfile.NamedTemporaryFile(mode="w", dir=parent, prefix=".voyager-poll-",
+                                               delete=False) as stream:
+                  temporary = stream.name
+                  try:
+                      json.dump(document, stream, sort_keys=True)
+                      stream.flush()
+                      os.fsync(stream.fileno())
+                  except BaseException:
+                      os.unlink(temporary)
+                      raise
+              try:
+                  os.replace(temporary, path)
+                  fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
+                  try:
+                      os.fsync(fd)
+                  finally:
+                      os.close(fd)
+              finally:
+                  if os.path.exists(temporary):
+                      os.unlink(temporary)
+
+
+          def install_poll_observer(namespace):
+              """Wrap the exact reviewed scanner; record real worker polls, not probes."""
+              original_scan = namespace["scan_once"]
+              original_copy = namespace["copy_verified"]
+              run_id = uuid.uuid4().hex
+              stamp = process_stamp(os.getpid())
+              recent = []
+              sequence = 0
+
+              def observed(source_root, dest_root, db_path, min_age_seconds=120,
+                           dry_run=False, now=None):
+                  nonlocal sequence
+                  sequence += 1
+                  attempts = []
+                  preexisting = {}
+                  error = None
+                  try:
+                      preexisting = targets(dest_root)
+                  except (OSError, ValueError) as problem:
+                      error = str(problem)
+
+                  def tracked_copy(source_path, dest_path, *args, **kwargs):
+                      attempts.append(os.path.relpath(source_path, source_root))
+                      return original_copy(source_path, dest_path, *args, **kwargs)
+
+                  namespace["copy_verified"] = tracked_copy
+                  try:
+                      completed = original_scan(source_root, dest_root, db_path,
+                                                min_age_seconds, dry_run, now)
+                  finally:
+                      namespace["copy_verified"] = original_copy
+                  try:
+                      record = {
+                          "sequence": sequence, "finished_at": time.time(),
+                          "dry_run": dry_run, "source_root": os.path.abspath(source_root),
+                          "dest_root": os.path.abspath(dest_root), "db_path": os.path.abspath(db_path),
+                          "copy_attempts": attempts, "completed": completed,
+                          "preexisting": preexisting, "error": error,
+                          "source": {rel: sample(safe_path(source_root, rel)) for rel in EPISODES},
+                          "target": targets(dest_root), "season_inventory": season_inventory(dest_root),
+                      }
+                      recent.append(record)
+                      del recent[:-2]
+                      document = {"version": 1, "core_sha256": CORE_SHA256,
+                                  "run_id": run_id, "producer_pid": os.getpid(),
+                                  "process_stamp": stamp, "polls": recent}
+                      write_receipt(os.path.join(os.path.dirname(db_path), RECEIPT), document)
+                      print(f"VOYAGER_POLL sequence={sequence} copy_attempts={len(attempts)} "
+                            f"dry_run={int(dry_run)} evidence={RECEIPT}", flush=True)
+                  except (OSError, ValueError) as problem:
+                      # Never emit PASS or stale success when evidence cannot be saved.
+                      print(f"VOYAGER_UNVERIFIABLE sequence={sequence}: {problem}", flush=True)
+                  return completed
+
+              namespace["scan_once"] = observed
+
+          """Cleanup markers: written only after the NAS copy re-hashes to the ledger value.
+
+          Runs inside the puller process, after each scan, wrapping scan_once. A marker is
+          {"v":1,"relative_path","size","sha256"} written atomically (tmp + rename) to
+          UARM_MARKER_DIR. It is written for files this puller copied AND for files that
+          were already present identically (both end up as verified ledger rows). A size or
+          checksum discrepancy writes no marker. Nothing is ever deleted or modified here.
+          """
+          import hashlib
+          import json
+          import os
+          import sqlite3
+          import tempfile
+
+
+          def _marker_name(relative_path, size, checksum):
+              key = f"{relative_path}\0{size}\0{checksum}".encode()
+              return hashlib.sha256(key).hexdigest()[:40] + ".json"
+
+
+          def _marker_current(path, document):
+              try:
+                  with open(path, "rb") as stream:
+                      return json.loads(stream.read(4097)) == document
+              except (OSError, ValueError):
+                  return False
+
+
+          def write_markers(namespace, db_path, dest_root, marker_dir):
+              hash_regular = namespace["hash_regular"]
+              with sqlite3.connect(db_path, timeout=30) as db:
+                  rows = db.execute("""SELECT category, relative_path, source_size, target_path, checksum
+                                       FROM transferred ORDER BY relative_path""").fetchall()
+              written = []
+              for category, relative_path, size, target_path, checksum in rows:
+                  document = {"v": 1, "relative_path": relative_path, "size": size, "sha256": checksum}
+                  name = _marker_name(relative_path, size, checksum)
+                  final = os.path.join(marker_dir, name)
+                  if _marker_current(final, document):
+                      continue
+                  expected = os.path.join(dest_root, *relative_path.split("/"))
+                  if target_path != expected:
+                      print(f"MARKER_SKIPPED {relative_path}: ledger target differs", flush=True)
+                      continue
+                  try:
+                      info, digest = hash_regular(target_path)   # fresh re-hash of the NAS copy
+                  except (OSError, ValueError) as problem:
+                      print(f"MARKER_SKIPPED {relative_path}: {problem}", flush=True)
+                      continue
+                  if info.st_size != size or digest != checksum:
+                      print(f"MARKER_SKIPPED {relative_path}: NAS copy does not match ledger", flush=True)
+                      continue
+                  with tempfile.NamedTemporaryFile("w", dir=marker_dir, prefix=".tmp-", delete=False) as tmp:
+                      temporary = tmp.name
+                      try:
+                          json.dump(document, tmp, sort_keys=True)
+                          tmp.flush()
+                          os.fsync(tmp.fileno())
+                      except BaseException:
+                          os.unlink(temporary)
+                          raise
+                  os.replace(temporary, final)
+                  written.append(relative_path)
+                  print(f"MARKER_WRITTEN {relative_path}", flush=True)
+              return written
+
+
+          def install_marker_writer(namespace):
+              marker_dir = os.environ.get("UARM_MARKER_DIR", "/markers")
+              original_scan = namespace["scan_once"]
+
+              def with_markers(source_root, dest_root, db_path, min_age_seconds=120,
+                               dry_run=False, now=None):
+                  completed = original_scan(source_root, dest_root, db_path,
+                                            min_age_seconds, dry_run, now)
+                  if dry_run:
+                      return completed
+                  try:
+                      write_markers(namespace, db_path, dest_root, marker_dir)
+                  except (OSError, ValueError, sqlite3.Error) as problem:
+                      print(f"MARKER_ERROR {problem.__class__.__name__}: {problem}", flush=True)
+                  return completed
+
+              namespace["scan_once"] = with_markers
+
+          install_marker_writer(globals())
+          install_poll_observer(globals())
+          raise SystemExit(main())
+    depends_on:
+      state-init:
+        condition: service_completed_successfully
+    user: *app-user
+    group_add: [*extra-group]
+    network_mode: none
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      PULLER_DRY_RUN: "0"
+      MIN_FILE_AGE_SECONDS: "120"
+      POLL_SECONDS: "60"
+      UARM_MARKER_DIR: /markers
+    volumes:
+      - uarm_paste_source_9302c91:/source/released:ro
+      - uarm_paste_state_9302c91:/state
+      - uarm_paste_markers:/markers
+      - type: bind
+        source: *movies-dir
+        target: /dest/movies
+        bind:
+          create_host_path: false
+      - type: bind
+        source: *tv-dir
+        target: /dest/tv
+        bind:
+          create_host_path: false
+      - type: bind
+        source: *music-dir
+        target: /dest/music
+        bind:
+          create_host_path: false
+      - type: bind
+        source: *audiobooks-dir
+        target: /dest/audiobooks
+        bind:
+          create_host_path: false
+    restart: unless-stopped
+
+  uarm-cleanup:
+    image: python:3.12-alpine
+    entrypoint: ["python3", "-u", "-c"]
+    command:
+      - |
+          print("uarm-cleanup: reviewed 9302c91 dry-run starting; source deletion disabled", flush=True)
+          #!/usr/bin/env python3
+          """Audit two-hour cleanup eligibility; retain sources without NAS protection.
+
+          A mutable library plus a checksum is not a protected destination. No enforced
+          snapshot/retention backend is available in this deployment. Consequently this
+          client NEVER sends a source-deletion request, even with CLEANUP_DRY_RUN=0.
+          """
+          import argparse
+          import hashlib
+          import os
+          import sqlite3
+          import stat
+          import sys
+          import time
+
+          RETENTION_SECONDS = 7200
+          CATEGORIES = {"movies", "tv", "music", "audiobooks"}
+
+
+          def sha256_stable(path):
+              """Hash a regular destination file and reject replacement/mutation while reading."""
+              before = os.stat(path, follow_symlinks=False)
+              if not stat.S_ISREG(before.st_mode):
+                  raise ValueError("destination is not a regular file")
+              digest = hashlib.sha256()
+              with open(path, "rb") as stream:
+                  opened = os.fstat(stream.fileno())
+                  if (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino):
+                      raise ValueError("destination changed before hashing")
+                  for block in iter(lambda: stream.read(1024 * 1024), b""):
+                      digest.update(block)
+                  after = os.fstat(stream.fileno())
+              current = os.stat(path, follow_symlinks=False)
+              identity = lambda s: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
+              if identity(before) != identity(after) or identity(after) != identity(current):
+                  raise ValueError("destination changed during hashing")
+              return after, digest.hexdigest()
+
+
+          def eligible_rows(db):
+              """Yield the existing puller ledger's transfer rows, including confirmation time."""
+              connection = sqlite3.connect(db)
+              connection.row_factory = sqlite3.Row
+              try:
+                  rows = connection.execute(
+                      """SELECT t.category, t.relative_path, t.source_size,
+                                t.source_mtime_ns, t.target_path, t.checksum, t.confirmed_at
+                         FROM transferred AS t
+                         LEFT JOIN uarm_cleanup_client_history AS c
+                           ON c.category=t.category AND c.relative_path=t.relative_path
+                         WHERE c.category IS NULL"""
+                  )
+                  # Release the read transaction before any history writes. SQLite's
+                  # rollback-journal reader lock otherwise blocks our own commits.
+                  materialized = rows.fetchall()
+              finally:
+                  connection.close()
+              yield from materialized
+
+
+          def confirmation_epoch(value):
+              # SQLite's legacy ledger stores UTC ISO-8601 timestamps.
+              from datetime import datetime, timezone
+              parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+              if parsed.tzinfo is None:
+                  parsed = parsed.replace(tzinfo=timezone.utc)
+              return parsed.timestamp()
+
+
+          def validate_transfer(row, now):
+              relative = row["relative_path"]
+              parts = relative.split("/")
+              if (row["category"] not in CATEGORIES or not parts or parts[0] != row["category"]
+                      or any(not p or p.startswith(".") or p in (".", "..") or "\\" in p for p in parts)):
+                  raise ValueError("invalid ledger path")
+              if now < confirmation_epoch(row["confirmed_at"]) + RETENTION_SECONDS:
+                  return None
+              info, digest = sha256_stable(row["target_path"])
+              if info.st_size != row["source_size"] or digest != row["checksum"]:
+                  raise ValueError("destination does not match verified transfer")
+              return {
+                  "v": 1,
+                  "relative_path": relative,
+                  "size": row["source_size"],
+                  "mtime_ns": row["source_mtime_ns"],
+                  "sha256": row["checksum"],
+              }
+
+
+          def request_delete(request, host, port, key, known_hosts, dry_run):
+              """Compatibility entry point, fail-closed until protected commit exists.
+
+              Do not add a boolean override, chmod, flock, read-only bind, or another hash
+              as a substitute for enforced NAS-side protection. Those do not stop other
+              writers replacing/modifying the last verified destination.
+              """
+              if dry_run:
+                  print("DRY-RUN eligible; source retained (no enforced NAS protection):",
+                        request["relative_path"])
+                  return None
+              raise DestinationNotProtected(
+                  "NAS destination has no enforced immutable snapshot/retention backend; "
+                  "source retained; no delete-v1 sent")
+
+
+          class DestinationNotProtected(RuntimeError):
+              """The available NAS configuration cannot guarantee a surviving copy."""
+
+
+          def run(args, now=None):
+              now = time.time() if now is None else now
+              os.makedirs(os.path.dirname(os.path.abspath(args.db)), exist_ok=True)
+              with sqlite3.connect(args.db) as db:
+                  # Either worker may start first against an empty persistent volume.
+                  # Match the puller's schema; never replace or reset existing rows.
+                  db.execute("""CREATE TABLE IF NOT EXISTS transferred (
+                      category TEXT NOT NULL, relative_path TEXT NOT NULL,
+                      source_size INTEGER NOT NULL, source_mtime_ns INTEGER NOT NULL,
+                      target_path TEXT NOT NULL, checksum TEXT NOT NULL,
+                      confirmed_at TEXT NOT NULL,
+                      PRIMARY KEY(category, relative_path))""")
+                  db.execute("""CREATE TABLE IF NOT EXISTS uarm_cleanup_client_history (
+                      category TEXT NOT NULL, relative_path TEXT NOT NULL,
+                      status TEXT NOT NULL, completed_at TEXT NOT NULL,
+                      PRIMARY KEY(category, relative_path))""")
+              for row in eligible_rows(args.db):
+                  try:
+                      request = validate_transfer(row, now)
+                      if request is None:
+                          continue
+                      result = request_delete(request, args.host, args.port, args.key,
+                                              args.known_hosts, args.dry_run)
+                      # No completion record: an audit/skip is never evidence of deletion.
+                      if result is not None:
+                          raise RuntimeError("unexpected deletion result from audit-only client")
+                  except DestinationNotProtected as error:
+                      print("cleanup skipped:", row["relative_path"], str(error), file=sys.stderr)
+                  except (OSError, ValueError, RuntimeError, sqlite3.Error) as error:
+                      print("cleanup deferred:", row["relative_path"], str(error), file=sys.stderr)
+
+
+          def main():
+              parser = argparse.ArgumentParser(description=__doc__)
+              parser.add_argument("--db", required=True, help="persistent puller SQLite ledger")
+              # Accept legacy launch arguments without using them or reading credentials.
+              parser.add_argument("--host", default=os.environ.get(
+                  "CLEANUP_HOST", "media-cleaner@192.168.9.119"), help="legacy; unused")
+              parser.add_argument("--port", type=int, default=int(os.environ.get("CLEANUP_PORT", "22")),
+                                  help="legacy; unused")
+              parser.add_argument("--key", default=os.environ.get("CLEANUP_KEY", "/ssh/id_ed25519"),
+                                  help="legacy; unused (never opened)")
+              parser.add_argument("--known-hosts", default=os.environ.get(
+                  "CLEANUP_KNOWN_HOSTS", "/ssh/known_hosts"), help="legacy; unused (never opened)")
+              parser.add_argument("--dry-run", action="store_true",
+                                  default=os.environ.get("CLEANUP_DRY_RUN", "1") != "0")
+              parser.add_argument("--interval", type=int, default=int(
+                  os.environ.get("CLEANUP_INTERVAL_SECONDS", "3600")))
+              parser.add_argument("--once", action="store_true")
+              args = parser.parse_args()
+              while True:
+                  run(args)
+                  if args.once:
+                      return 0
+                  time.sleep(max(args.interval, 1))
+
+
+          if __name__ == "__main__":
+              raise SystemExit(main())
+      - --db
+      - /state/transfers.sqlite
+    depends_on:
+      state-init:
+        condition: service_completed_successfully
+    user: *app-user
+    group_add: [*extra-group]
+    # Audit-only: a mutable NAS library provides no protected-commit guarantee.
+    # Even CLEANUP_DRY_RUN=0 retains sources; no SSH credentials/network needed.
+    network_mode: none
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      CLEANUP_DRY_RUN: "1"
+      CLEANUP_INTERVAL_SECONDS: "3600"
+    volumes:
+      - uarm_paste_state_9302c91:/state
+      # Cleanup must independently hash the same destination paths as the puller.
+      # Read-only binds prevent cleanup from modifying the verified server copy.
+      - type: bind
+        source: *movies-dir
+        target: /dest/movies
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: *tv-dir
+        target: /dest/tv
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: *music-dir
+        target: /dest/music
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: *audiobooks-dir
+        target: /dest/audiobooks
+        read_only: true
+        bind:
+          create_host_path: false
+    restart: unless-stopped
+
+volumes:
+  uarm_paste_source_9302c91:
+    driver: local
+    driver_opts:
+      type: nfs
+      o: *nfs-options
+      device: *nfs-export
+  uarm_paste_state_9302c91:
+  uarm_paste_markers:
+    driver: local
+    driver_opts:
+      type: nfs
+      o: "addr=192.168.9.119,nfsvers=4,rw,hard"
+      device: ":/srv/uarm/cleanup-markers"

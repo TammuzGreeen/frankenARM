@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import time
 from pathlib import Path
 
@@ -158,6 +159,32 @@ def makemkv_title_command(executable, disc_index, source_id, folder, *, min_leng
             f'--minlength={min_length}', f'disc:{disc_index}', str(source_id), str(folder)]
 
 
+def managed_settings(content, data_dir):
+    """Licensed settings with UARM's own app_DataDir; the key line is never parsed."""
+    if '"' in data_dir or '\n' in data_dir:
+        raise ExtractionError('unsafe MakeMKV data directory')
+    lines = [line for line in content.splitlines(keepends=True)
+             if not re.match(rb'\s*app_DataDir\s*=', line)]
+    if lines and not lines[-1].endswith(b'\n'):
+        lines[-1] += b'\n'
+    return b''.join(lines) + f'app_DataDir = "{data_dir}"\n'.encode()
+
+
+def restrict_private_tree(root):
+    """MakeMKV creates 0666 files in its home; keep its key data owner-only."""
+    root = Path(root)
+    if root.is_symlink() or not root.is_dir():
+        return
+    for path in [root, *root.rglob('*')]:
+        try:
+            info = path.lstat()
+            if info.st_uid != os.getuid() or stat.S_ISLNK(info.st_mode):
+                continue
+            path.chmod(0o700 if stat.S_ISDIR(info.st_mode) else 0o600)
+        except OSError:
+            continue
+
+
 class MakeMKV:
     def __init__(self, executable='makemkvcon', enabled=False, library_path=None,
                   settings_path=None, cache=1, min_length=0, scan_timeout=1200,
@@ -188,16 +215,7 @@ class MakeMKV:
         executable = Path(self.executable).resolve()
         if executable != install / 'bin' / 'makemkvcon':
             raise ExtractionError('private MakeMKV binary outside configured installation')
-        def translate(item):
-            path = Path(item)
-            if not path.is_absolute():
-                return str(item)
-            resolved = path.resolve()
-            if resolved.is_relative_to(detention):
-                return '/detention/' + str(resolved.relative_to(detention))
-            if not resolved.is_relative_to(scope):
-                raise ExtractionError('MakeMKV output outside owned UARM state')
-            return '/production/' + str(resolved.relative_to(scope))
+        translate = self.container_path
         cid = work / '.uarm-container.cid'
         if cid.exists() or cid.is_symlink():
             raise ExtractionError('MakeMKV container ID already reserved')
@@ -230,6 +248,20 @@ class MakeMKV:
         translated = [translate(part) for part in argv[1:]]
         return command + translated, self.environment()
 
+    def container_path(self, item):
+        """Path as the Bookworm container sees it; host path without a container."""
+        path = Path(item)
+        if not self.container or not path.is_absolute():
+            return str(item)
+        scope = Path(self.container['production_root']).resolve()
+        detention = Path(self.container['detention_root']).resolve()
+        resolved = path.resolve()
+        if resolved.is_relative_to(detention):
+            return '/detention/' + str(resolved.relative_to(detention))
+        if not resolved.is_relative_to(scope):
+            raise ExtractionError('MakeMKV output outside owned UARM state')
+        return '/production/' + str(resolved.relative_to(scope))
+
     async def invoke(self, argv, *, cwd, home, timeout, stall, on_line=None):
         command, env = self.command(argv, cwd, home)
         try:
@@ -239,6 +271,9 @@ class MakeMKV:
             if self.container:
                 await asyncio.to_thread(self.stop_owned_container, cwd)
             raise
+        finally:
+            if home:
+                restrict_private_tree(Path(home) / '.MakeMKV')
 
     def stop_owned_container(self, work):
         """Only stop a container with this run's exact CID and ownership label."""
@@ -277,6 +312,13 @@ class MakeMKV:
             # The application reads the licensed configuration only at runtime;
             # never emit contents in errors, reports, image layers or logs.
             content = settings.read_bytes()
+            # UARM owns the data folder: MakeMKV keeps its hashed-key archive
+            # (_private_data.tar) there, which an operator may import.
+            data = prefs_dir / 'data'
+            if data.is_symlink():
+                raise ExtractionError('unsafe dedicated MakeMKV data directory')
+            data.mkdir(exist_ok=True, mode=0o700)
+            content = managed_settings(content, self.container_path(data.resolve()))
             if prefs != settings:
                 with prefs.open('wb') as output:
                     output.write(content)
@@ -347,6 +389,9 @@ class MakeMKV:
                 if target.exists() or target.is_symlink():
                     raise ExtractionError('reserved output already exists')
                 files[0].rename(target)
+            # MakeMKV in the container writes with umask 000; never leave
+            # detained media writable by other users.
+            target.chmod(target.stat().st_mode & 0o755)
             return target, {**verified, 'process_exit': result['process_exit'],
                               'progress_events': len(events), 'source_id': source_id}
         except BaseException:

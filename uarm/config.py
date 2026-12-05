@@ -468,14 +468,29 @@ def init_makemkv_settings(config):
 
 def main():
     parser = argparse.ArgumentParser(description='UARM configuration and read-only preflight')
-    parser.add_argument('command', choices=('validate', 'preflight', 'init-makemkv'))
+    parser.add_argument('command', choices=('validate', 'preflight', 'init-makemkv',
+                                            'import-makemkv-keys'))
     parser.add_argument('--env-file', default=None)
+    parser.add_argument('--file', default=None,
+                        help='import-makemkv-keys: _private_data.tar from a desktop MakeMKV data folder')
     parser.add_argument('--hardware', action='store_true')
     parser.add_argument('--models', action='store_true')
     args = parser.parse_args()
     try:
         config = load(args.env_file, hardware=args.hardware,
-                      validate=args.command != 'init-makemkv')
+                      validate=args.command not in ('init-makemkv', 'import-makemkv-keys'))
+        if args.command == 'import-makemkv-keys':
+            from .makemkv_keys import KeyImportError, import_archive
+            if not args.file:
+                parser.exit(2, 'Key import blocked: --file is required\n')
+            home = config.path('makemkv_home') or config.path('state') / 'private' / 'makemkv-home'
+            try:
+                result = import_archive(args.file, home)
+            except (KeyImportError, OSError, RuntimeError) as exc:
+                parser.exit(2, f'Key import blocked: {exc}\n')
+            print(f"MakeMKV hashed-key archive installed ({result['hashed_keys']} key files, 0600)."
+                  + (f" Previous archive kept as {Path(result['backup']).name}." if result['backup'] else ''))
+            return
         if args.command == 'init-makemkv':
             init_makemkv_settings(config)
             print('Private empty MakeMKV settings initialized (0600); enter a licensed key locally.')
