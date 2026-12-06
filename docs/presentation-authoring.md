@@ -26,6 +26,73 @@ gate, including inside its write lock. Technical, photo/scan, manual-detention,
 re-rip and collision checks still apply. Historical cycles are not automatically
 reassessed. Change supervisor configuration while idle for future runs.
 
+## Optional verified TV VFX filename positions
+
+For the confirmed TOS naming request, add an optional integer `position` to
+**each source entry** of an independently verified TV manifest/reference:
+
+```json
+{"source_id": 5, "program": "S01E01", "version": "EnhancedVFX", "position": 1}
+```
+
+This is only an excerpt: the existing scan/playlist/angle/clip, canonical
+identity, stream/integrity, label and frame evidence are still mandatory.
+Position is not part of `identity` and never supplies an episode or VFX label.
+Do not derive labels from odd/even MakeMKV title IDs, angles or output positions.
+
+The presence of any source `position` opts the entire manifest into this
+two-digit TV dual-VFX profile:
+
+- Every source must have a non-boolean integer position, unique and exactly
+  `1..N` (at most 99 sources for this two-digit profile).
+- Each independently identified program must contain both `EnhancedVFX` and
+  `OriginalVFX`; all entries must have explicit episode identities within one
+  canonical series/season.
+- Positions must follow increasing episode number, with EnhancedVFX before
+  OriginalVFX. The verifier checks the supplied identities/labels; it does not
+  invent them from the position. Partial, duplicate, invalid or out-of-order
+  positions detain the entire required set.
+
+For S1D1, the **new complete scan** must support an exact-disc manifest requiring
+four episode pairs/eight verified outputs. Its final basenames are:
+
+```text
+01 - Star Trek TOS - S01E01 - EnhancedVFX.mkv
+02 - Star Trek TOS - S01E01 - OriginalVFX.mkv
+03 - Star Trek TOS - S01E02 - EnhancedVFX.mkv
+04 - Star Trek TOS - S01E02 - OriginalVFX.mkv
+05 - Star Trek TOS - S01E03 - EnhancedVFX.mkv
+06 - Star Trek TOS - S01E03 - OriginalVFX.mkv
+07 - Star Trek TOS - S01E04 - EnhancedVFX.mkv
+08 - Star Trek TOS - S01E04 - OriginalVFX.mkv
+```
+
+The existing TV/date/series/season directories remain unchanged. Position is
+local to the exact-disc manifest, not a new box-wide episode numbering scheme.
+It changes neither extraction order nor Jellyfin display order. Jellyfin's
+handling of this prefix has not been qualified.
+
+The verified report carries position through automatic publication facts.
+Verified manual correction/publication also inherits it from the manifest;
+callers cannot invent/change it. Even manual warning override cannot bypass
+verification of an opted-in position profile. The whole set is rechecked under
+the publication write lock. Existing manifests without positions keep their
+existing paths and publication requirements.
+
+Offline coverage: `tests/test_manifest_positions.py` uses four synthetic pairs
+whose source/angle order deliberately differs from episode/VFX filename order,
+checks all eight final paths, legacy paths and invalid positions/identity/labels.
+`tests/test_presentation_workflow.py` additionally carries positions through
+approved-reference authoring, decoded-frame verification and publication using
+generated media. These fixtures do not qualify the real TOS disc or grant
+permission to delete its retained files. No real S1D1 manifest is authored here.
+
+Local validation (2026-12-06): **51 focused presentation/publication tests
+passed**. Full discovery with development-host camera dependencies and disposable
+Docker tests enabled ran **539 tests, OK (2 skipped)**. Existing SQLite
+ResourceWarnings remain. This is software-only evidence, not Jellyfin or physical
+disc qualification.
+
 ## Independently verified presentation manifests
 
 This increment connects the reviewed fail-closed verifier to the existing

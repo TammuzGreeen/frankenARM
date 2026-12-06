@@ -168,6 +168,19 @@ class PresentationWorkflowTests(unittest.TestCase):
             row = store.cycle(cycle)
             return cycle, plan, json.loads(row['evidence']), store.sources(cycle), row['state']
 
+    def test_verified_positions_survive_recipe_authoring_and_publication(self):
+        document = self.reference()
+        for entry in document['presentation_plan']['sources']:
+            entry['position'] = 1 if entry['version'] == 'EnhancedVFX' else 2
+        references = self.save_reference(document)
+        _, _, evidence, sources, state = self.process(references)
+        self.assertEqual(state, 'done')
+        self.assertEqual(evidence['presentation_authoring']['status'], 'verified')
+        self.assertEqual({e['position'] for e in evidence['presentation_manifest']['sources']}, {1, 2})
+        self.assertEqual({Path(row['released_path']).name for row in sources}, {
+            '01 - Star Trek TOS - S01E01 - EnhancedVFX.mkv',
+            '02 - Star Trek TOS - S01E01 - OriginalVFX.mkv'})
+
     def test_authorized_scan_and_extraction_build_pair_and_release_same_episode(self):
         document = self.reference()
         references = self.save_reference(document)

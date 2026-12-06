@@ -134,6 +134,8 @@ def release_facts(category, fields, source, selected, *, explicit=None, engram=N
             if explicit and source in explicit and explicit[source] != presentation['episode']:
                 raise ValueError('episode assignment contradicts presentation manifest')
             facts['episode'] = presentation['episode']
+            if 'position' in presentation:
+                facts['position'] = presentation['position']
         if presentation['version'] != 'Main':
             facts['version'] = presentation['version']
     return facts

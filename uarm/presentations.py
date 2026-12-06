@@ -154,7 +154,35 @@ def manifest_inventory(manifest, cycle, scan, plan):
     selected_playlists = {inventory[sid].playlist for sid in source_ids}
     if any(inventory[sid].playlist and inventory[sid].playlist in selected_playlists for sid in excluded_ids):
         raise ValueError('alternate presentations of a selected playlist cannot be excluded as extras/duplicates')
+    _positions(manifest, entries)
     return inventory, expected, entries
+
+
+def _positions(manifest, entries):
+    """Optional TV dual-VFX filename order, never an identity/label inference."""
+    if any('position' in p.get('identity', {}) for p in entries):
+        raise ValueError('position belongs to the manifest source, not its identity')
+    if not any('position' in p for p in entries):
+        return
+    positions = [p.get('position') for p in entries]
+    if (manifest['category'] != 'tv' or not 1 <= len(entries) <= 99 or
+            any(type(n) is not int for n in positions) or
+            sorted(positions) != list(range(1, len(entries) + 1))):
+        raise ValueError('TV VFX positions must be complete, unique integers 1..N')
+    rank = {'EnhancedVFX': 0, 'OriginalVFX': 1}
+    for program in {p['program'] for p in entries}:
+        group = [p for p in entries if p['program'] == program]
+        if len(group) != 2 or {p['version'] for p in group} != set(rank):
+            raise ValueError('positioned TV profile requires both verified VFX versions per program')
+    identities = [p['identity'] for p in entries]
+    if (any(not isinstance(i.get('series'), str) or not i['series'].strip() or
+            type(i.get('season')) is not int or i['season'] < 1 or
+            type(i.get('episode')) is not int or i['episode'] < 1 for i in identities) or
+            len({(i['series'], i['season']) for i in identities}) != 1):
+        raise ValueError('positioned TV profile requires explicit canonical episode identities')
+    ordered = sorted(entries, key=lambda p: (p['identity']['episode'], rank[p['version']]))
+    if [p['position'] for p in ordered] != list(range(1, len(entries) + 1)):
+        raise ValueError('TV VFX positions must follow episode order, EnhancedVFX before OriginalVFX')
 
 
 def _verify_outputs(manifest, inventory, expected, entries, rows):
@@ -209,7 +237,9 @@ def _verify_outputs(manifest, inventory, expected, entries, rows):
         elif not identity.get('title'):
             raise ValueError('canonical film identity missing')
         sources[sid] = {**identity, 'version':entry['version'], 'source_id':sid,
-                        'category':manifest['category'], 'program':entry['program']}
+                         'category':manifest['category'], 'program':entry['program']}
+        if 'position' in entry:
+            sources[sid]['position'] = entry['position']
     program_identities = []
     for program in {p[0] for p in expected}:
         group = [p for p in entries if p['program'] == program]
@@ -239,10 +269,14 @@ def require_release(store, cycle, source, category, facts):
     if presentation['status'] not in ('verified', 'accepted_assumption'):
         raise ValueError('; '.join(presentation['blockers']))
     expected = presentation['sources'].get(source, {})
+    if 'position' in facts and (type(facts['position']) is not int or
+                               facts['position'] != expected.get('position')):
+        raise ValueError('release position differs from verified presentation manifest')
     if expected.get('unmanifested'):
-        return  # edition optional; facts (title, any given edition) are the operator's
+        return expected  # edition optional; identity remains the operator's
     keys = ('title','version') if category == 'movie' else ('series','season','episode','version')
     if expected.get('category') != category or any(
             normalize(k, expected.get(k)) != normalize(k, facts.get(k) or (
                 'Main' if k == 'version' else None)) for k in keys):
         raise ValueError('release facts differ from verified presentation manifest')
+    return expected

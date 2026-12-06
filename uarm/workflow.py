@@ -30,6 +30,9 @@ def edition(facts):
 
 def destination(category, facts, source_id):
     """Only populated, source-bound identity can generate a release destination."""
+    if 'position' in facts and (category != 'tv' or type(facts['position']) is not int or
+                               not 1 <= facts['position'] <= 99):
+        raise ValueError('invalid TV presentation position')
     if category == 'movie':
         if facts.get('source_id') != source_id:
             raise ValueError('movie identity must identify its source')
@@ -42,7 +45,8 @@ def destination(category, facts, source_id):
         if not all(type(n) is int and n > 0 for n in (season, episode)) or facts.get('source_id') != source_id:
             raise ValueError('TV mapping not established for this source')
         version = ' - ' + safe_name(edition(facts)) if edition(facts) else ''
-        return Path('tv') / series / f'Season {season:02d}' / f'{series} - S{season:02d}E{episode:02d}{version}.mkv'
+        prefix = f"{facts['position']:02d} - " if 'position' in facts else ''
+        return Path('tv') / series / f'Season {season:02d}' / f'{prefix}{series} - S{season:02d}E{episode:02d}{version}.mkv'
     if category == 'music':
         artist, album = safe_name(facts['artist']), safe_name(facts['album'])
         track = facts['track']
@@ -128,7 +132,21 @@ def release(store, cycle, source, root, category, facts, *, simulation=False, dr
             raise ValueError('physical scan evidence unavailable')
         if category in ('movie', 'tv') and cycle_evidence.get('execution_mode') != 'benchmark':
             from .presentations import require_release
-            require_release(store, cycle, source, category, facts)
+            presentation = require_release(store, cycle, source, category, facts)
+            if 'position' in presentation:
+                facts = {**facts, 'position': presentation['position']}
+    if not simulation and manual_override:
+        manifest = cycle_evidence.get('presentation_manifest')
+        entries = manifest.get('sources', []) if isinstance(manifest, dict) else []
+        positioned = isinstance(entries, list) and any(
+            isinstance(entry, dict) and 'position' in entry for entry in entries)
+        if positioned or 'position' in facts:
+            # Opting into this filename profile never bypasses its verified
+            # mapping, even via the manual warning-override publication path.
+            from .presentations import require_release
+            presentation = require_release(store, cycle, source, category, facts)
+            if 'position' in presentation:
+                facts = {**facts, 'position': presentation['position']}
     original = Path(row['path'])
     root = Path(root).resolve()
     detention = Path(cycle_evidence.get('detention_root', store.path.parent.resolve() / 'detention'))
@@ -215,7 +233,8 @@ def release(store, cycle, source, root, category, facts, *, simulation=False, dr
         if manual_correction and not simulation and (
                 not intent or intent['intent'] != ('publish' if manual_override else 'correct')):
             raise ValueError('manual release intent unavailable')
-        if not simulation and not manual_override and category in ('movie','tv'):
+        if not simulation and category in ('movie','tv') and (
+                not manual_override or 'position' in facts):
             # Revalidate the whole required set under the same write lock used
             # by deletion preparation. A sibling cannot disappear via a stale
             # worker/UI action between policy evaluation and publication.
