@@ -157,13 +157,17 @@ async function refresh() {
     if (backgroundWarning) { $('message').textContent = ''; backgroundWarning = false; }
     for (const id of ['mode', 'drive', 'camera', 'makemkv', 'audio', 'vision', 'engram']) $(id).textContent = status[id];
     $('web-hardware').textContent = 'isolated; no directly mounted drive or camera';
-    $('supervisor').textContent = `${status.host_supervisor.state === 'waiting_for_optical_drive' ? 'Waiting for optical drive' : status.host_supervisor.state} (last report: ${status.host_supervisor.last_reported_at ? new Date(status.host_supervisor.last_reported_at * 1000).toLocaleString() : 'unknown'})` +
+    const host = status.host_supervisor;
+    const hostLabel = host.state === 'waiting_for_optical_drive' ? 'Waiting for optical drive' :
+      host.state === 'ready_for_disc' && !host.drive_ready ? 'waiting for a current drive-readiness check' : host.state;
+    $('supervisor').textContent = `${hostLabel} (last report: ${host.last_reported_at ? new Date(host.last_reported_at * 1000).toLocaleString() : 'unknown'})` +
+      (host.activity ? ` · ${host.activity}; drive readiness not confirmed during this operation` : '') +
       (status.production_blockers?.length ? ` · Production blocked: ${status.production_blockers.join('; ')}` : '');
     $('release').textContent = releaseSummary(status.deployment);
     const free = status.host_supervisor.free_bytes || {};
     const gb = v => v == null ? 'unknown' : (v / 1e9).toFixed(1) + ' GB';
     $('storage').textContent = `detention ${gb(free.detention)} free · release ${gb(free.release)} free · state ${gb(free.state)} free`;
-    $('monitor').textContent = status.monitor;
+    $('monitor').textContent = hostLabel;
     $('monitor-error').textContent = status.monitor_error || '';
     $('last-disc').textContent = lastDiscSummary(status.last_disc);
     $('last-disc').className = status.last_disc && status.last_disc.outcome !== 'extracted' ? 'bad' : '';

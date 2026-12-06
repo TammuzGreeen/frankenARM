@@ -315,6 +315,45 @@ def storage_backoff(failures, base):
     return min(300, max(1, base) * 2 ** min(failures, 6))
 
 
+def report_heartbeat(config, activity=None):
+    """Liveness is separate from the last observed drive/calibration state."""
+    status = runtime_dir(config.path('state')) / 'monitor-status.json'
+    try:
+        if status.is_symlink():
+            return
+        current = json.loads(status.read_text())
+        current['heartbeat_at'] = time.time()
+        if activity:
+            current['activity'] = activity
+        else:
+            current.pop('activity', None)
+        durable_json(status, current)
+    except (OSError, ValueError, TypeError):
+        # A heartbeat failure must not abandon an in-flight publication thread.
+        # Its existing worker/transaction reports its own outcome; freshness
+        # remains visibly unavailable if the status storage cannot be written.
+        pass
+
+
+async def keep_reporting(config, work, activity, *, interval=5):
+    """Await one operation without cancelling/retrying it to send heartbeats."""
+    task = asyncio.ensure_future(work)
+    pulsed = False
+    try:
+        while True:
+            done, _ = await asyncio.wait({task}, timeout=interval)
+            if done:
+                return await task
+            report_heartbeat(config, activity)
+            pulsed = True
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        if pulsed:
+            report_heartbeat(config)
+
+
 async def run_forever(*, makemkv, makemkv_settings, ollama, models, engram,
                        samples=3, poll_seconds=2, masterlist_dir=None, config=None):
     if ((not ollama and (not config or any(
@@ -327,7 +366,9 @@ async def run_forever(*, makemkv, makemkv_settings, ollama, models, engram,
     state = runtime_dir(production)
     status = state / 'monitor-status.json'
     def report_status(data):
-        durable_json(status, {**data, **deployment_status(config), 'at': time.time(),
+        now = time.time()
+        durable_json(status, {**data, **deployment_status(config), 'at': now,
+            'heartbeat_at': now,
             'mode': 'production',
             'drive': drive, 'generic': generic, 'camera': camera,
             'engram_configured': engram is not None,
@@ -544,16 +585,19 @@ async def run_forever(*, makemkv, makemkv_settings, ollama, models, engram,
     # rip_once owns the common drive lease during optical access.
     report_status({'state': 'monitoring',
         'calibration': 'requires empty open tray; not yet verified',
-        'operator_action': 'open tray while empty, allow stable calibration, then insert one disc'})
+        'operator_action': 'close tray empty for at least 6 seconds, reopen empty, and leave it empty until ready_for_disc'})
     storage_failures = 0
     while True:
         event = None
         try:
             from .manual import process_requests
-            await asyncio.to_thread(process_requests, production, config.path('library_dir'))
+            await keep_reporting(config,
+                asyncio.to_thread(process_requests, production, config.path('library_dir')),
+                'verifying and processing manual publication requests')
             storage_failures = 0
             if config.drive_serial:
-                resolved = await asyncio.to_thread(confirm_drive, config)
+                resolved = await keep_reporting(config, asyncio.to_thread(confirm_drive, config),
+                                                'checking approved optical-drive identity')
                 if resolved != (drive, generic):
                     report_status({'state': 'waiting_for_optical_drive',
                         'error': 'Waiting for optical drive',
@@ -577,13 +621,15 @@ async def run_forever(*, makemkv, makemkv_settings, ollama, models, engram,
                 diagnostic_was_active = False
                 report_status({'state': 'monitoring',
                     'operator_action': 'close tray empty, then open it empty for a fresh disc cycle'})
-            await asyncio.to_thread(patient_qualify, drive, generic)
-            event = await monitor.step()
+            await keep_reporting(config, asyncio.to_thread(patient_qualify, drive, generic),
+                                 'checking drive ownership')
+            event = await keep_reporting(config, monitor.step(), 'processing tray/camera or disc cycle')
             if isinstance(event, dict):
                 report_status({'state': 'completed_or_blocked', **event})
             elif event == 'open':
                 report_status({'state': 'calibrating_empty_tray',
-                    'calibration': 'fresh empty opening observed; measuring stable usable frames'})
+                    'calibration': 'fresh empty opening observed; measuring stable usable frames',
+                    'operator_action': 'leave the tray open and empty with hands clear; insert only after ready_for_disc'})
             elif event == 'post_rip_open':
                 report_status({'state': 'awaiting_empty_tray_reset',
                     'operator_action': 'remove ejected disc, close tray empty, then reopen empty for calibration'})
@@ -592,7 +638,8 @@ async def run_forever(*, makemkv, makemkv_settings, ollama, models, engram,
                     'calibration': 'ten stable empty-tray frames; insert disc and wait for stable capture before closing'})
             elif event == 'empty_calibration_failed':
                 report_status({'state': 'blocked',
-                    'error': 'empty tray did not calibrate within timeout; close, wait, reopen empty'})
+                    'error': 'empty tray did not calibrate within timeout; close, wait, reopen empty',
+                    'operator_action': 'close tray empty for at least 6 seconds, reopen empty, and leave it empty until ready_for_disc'})
             elif event == 'disc_detected_settling':
                 report_status({'state': 'disc_detected_settling',
                     'calibration': 'disc detected; leave tray open while image stabilizes'})
@@ -654,10 +701,19 @@ async def run_forever(*, makemkv, makemkv_settings, ollama, models, engram,
 async def wait_for_readiness(config, *, interval=10):
     """Stay alive but fail closed until designated devices and local tools return."""
     storage_failures = 0
+    try:
+        durable_json(runtime_dir(config.path('state')) / 'monitor-status.json', {
+            'state': 'checking_startup', **deployment_status(config),
+            'at': time.time(), 'heartbeat_at': time.time(), 'mode': 'production',
+            'operator_action': 'startup checks in progress; wait for empty-tray calibration before inserting a disc'})
+    except OSError:
+        pass  # The storage retry/reporting path below remains authoritative.
     while True:
         from .manual import process_requests
         try:
-            await asyncio.to_thread(process_requests, config.path('state'), config.path('library_dir'))
+            await keep_reporting(config,
+                asyncio.to_thread(process_requests, config.path('state'), config.path('library_dir')),
+                'verifying and processing manual publication requests')
         except Exception as exc:
             if not is_storage_error(exc):
                 raise
@@ -668,21 +724,24 @@ async def wait_for_readiness(config, *, interval=10):
         storage_failures = 0
         identity_error = None
         try:
-            pair = await asyncio.to_thread(confirm_drive, config)
+            pair = await keep_reporting(config, asyncio.to_thread(confirm_drive, config),
+                                        'checking approved optical-drive identity')
         except DriveIdentityError as exc:
             pair, identity_error = None, str(exc)
         candidate = Config({**config.values, 'UARM_DRIVE': pair[0],
                             'UARM_GENERIC': pair[1]}) if pair else config
-        checks = await asyncio.to_thread(preflight, candidate, check_hardware=True,
-                                          check_models=True)
+        checks = await keep_reporting(config,
+            asyncio.to_thread(preflight, candidate, check_hardware=True, check_models=True),
+            'checking startup dependencies')
         missing = [item for item in checks if not item['ok'] and
                    not item['check'].startswith('Engram ')]
         if pair and not missing and config.makemkv_runtime == 'bookworm-container':
             from .hardware import bookworm_linkage_command
             try:
-                linkage = await asyncio.to_thread(subprocess.run,
+                linkage = await keep_reporting(config, asyncio.to_thread(subprocess.run,
                     bookworm_linkage_command(config.path('makemkv_install'), config.makemkv_image),
-                    capture_output=True, text=True, timeout=60, check=False)
+                    capture_output=True, text=True, timeout=60, check=False),
+                    'checking isolated MakeMKV libraries')
                 linked = linkage.returncode == 0 and 'not found' not in linkage.stdout
             except (OSError, subprocess.TimeoutExpired):
                 linked = False
