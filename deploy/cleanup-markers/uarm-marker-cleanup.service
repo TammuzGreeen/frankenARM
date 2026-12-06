@@ -6,5 +6,4 @@ Description=UARM: delete released sources confirmed by NAS cleanup markers
 Type=oneshot
 UMask=0022
 NoNewPrivileges=yes
-PrivateTmp=yes
 ExecStart=/usr/bin/python3 -I %h/projects/UARM/state/deployed/scripts/uarm-marker-cleanup.py
