@@ -316,3 +316,39 @@ class VideoMetadataTests(unittest.TestCase):
         scope = json.loads(self.store.cycle(cycle)['evidence'])
         self.assertEqual(scope[SEARCH_KEY]['status'], 'unavailable')
         self.assertEqual(scope[SEARCH_KEY]['candidate_count'], 0)
+
+    def test_external_tos_catalogue_corroboration_cannot_change_release_or_mapping(self):
+        from uarm.catalogue_search import KEY as SEARCH_KEY, record as record_search
+        from uarm.masterlists import load
+        references = load(Path(__file__).resolve().parents[1] / 'references' / 'masterlists')
+        references.append({'id': 'voyager-fixture', 'facts': {
+            'series': 'Star Trek: Voyager', 'season': 1, 'disc': 1, 'media_type': 'tv'}})
+        tos = [vision('engine_1', category='tv', series='Star Trek: The Original Series', season=1, disc=1),
+               vision('engine_2', category='tv', series='Star Trek: The Original Series', season=1, disc=1)]
+        for observations in ([], tos[:1], tos):
+            with self.subTest(engine_count=len(observations)):
+                cycle, path = self.policy_cycle('tv', observations, False, False)
+                baseline = asyncio.run(assess(self.store, cycle, publish_root=self.root / 'library',
+                                              masterlist=references))[0]
+                scope = json.loads(self.store.cycle(cycle)['evidence'])
+                original_plan = copy.deepcopy(scope['source_plan'])
+                self.store.record(cycle, KEY, scan_report(
+                    cycle, self.inventory, {2: 'Star Trek Season 1: Disc 1', 32: 'STAR_TREK_S1D1'},
+                    scope['scan_reference'], scope['snapshot_reference']))
+                record_search(self.store, cycle, references)
+                scope = json.loads(self.store.cycle(cycle)['evidence'])
+                search = scope[SEARCH_KEY]
+                self.assertEqual(search['label_count'], 2)
+                self.assertEqual(search['candidate_count'], 1 if observations else 2)
+                if observations:
+                    self.assertTrue(search['review_support'][0]['fields'])
+                else:
+                    self.assertEqual(search['review_support'], [])
+                self.assertEqual(scope['recognition'], observations)
+                self.assertEqual(scope['source_plan'], original_plan)
+                outcome = asyncio.run(assess(self.store, cycle, publish_root=self.root / 'library',
+                                             masterlist=references))[0]
+                self.assertEqual(outcome, baseline)
+                self.assertEqual(outcome['classification'], 'REMAIN_DETAINED')
+                self.assertTrue(path.exists())
+                self.assertFalse((self.root / 'library').exists())

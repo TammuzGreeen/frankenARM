@@ -1,0 +1,76 @@
+{
+  "schema_version": 2,
+  "id": "tos_s01_paramount_2009_catalogue",
+  "series": "Star Trek: The Original Series",
+  "season": 1,
+  "edition": "Paramount 2009 seven-disc Season 1 Blu-ray; ISBN 9781415748060",
+  "edition_name": "External catalogue edition; physical pressing not established",
+  "title_aliases": ["Star Trek TOS"],
+  "approved": false,
+  "reference_origin": {
+    "kind": "external-catalogue",
+    "source_id": "aadl-10289134",
+    "url": "https://aadl.org/catalog/record/10289134",
+    "accessed": "2026-12-06",
+    "independence": "external-to-uarm",
+    "fields": ["series", "season", "disc", "edition", "media_type"],
+    "description": "Ann Arbor District Library bibliographic record: Season 1, Paramount 2009, seven Blu-ray discs, ISBN and per-disc contents. Not derived from a UARM scan.",
+    "limitations": "Does not identify the user's 20-disc box pressing, optical volume labels, source IDs, angle/VFX identities or current-disc contents."
+  },
+  "provenance": [
+    "Bibliographic catalogue facts transcribed from AADL record 10289134 on 2026-12-06.",
+    "TOS S1D1 through TOS S1D7 are generated canonical review names requested by the operator, not observed optical labels or independent observations.",
+    "Disc positions and contents below are external catalogue inventory, not current-scan source-to-episode assignments."
+  ],
+  "discs": [
+    {
+      "id": "s1d1", "number": 1, "canonical_name": "TOS S1D1",
+      "edition": "Paramount 2009 Season 1 Blu-ray; ISBN 9781415748060",
+      "catalogue_source": "https://aadl.org/catalog/record/10289134",
+      "observed_volume_labels": [],
+      "catalogue_contents": ["The Man Trap", "Charlie X", "Where No Man Has Gone Before", "The Naked Time"]
+    },
+    {
+      "id": "s1d2", "number": 2, "canonical_name": "TOS S1D2",
+      "edition": "Paramount 2009 Season 1 Blu-ray; ISBN 9781415748060",
+      "catalogue_source": "https://aadl.org/catalog/record/10289134",
+      "observed_volume_labels": [],
+      "catalogue_contents": ["The Enemy Within", "Mudd's Women", "What Are Little Girls Made Of?", "Miri", "Dagger of the Mind"]
+    },
+    {
+      "id": "s1d3", "number": 3, "canonical_name": "TOS S1D3",
+      "edition": "Paramount 2009 Season 1 Blu-ray; ISBN 9781415748060",
+      "catalogue_source": "https://aadl.org/catalog/record/10289134",
+      "observed_volume_labels": [],
+      "catalogue_contents": ["The Corbomite Maneuver", "The Menagerie, Parts 1-2", "The Conscience of the King"]
+    },
+    {
+      "id": "s1d4", "number": 4, "canonical_name": "TOS S1D4",
+      "edition": "Paramount 2009 Season 1 Blu-ray; ISBN 9781415748060",
+      "catalogue_source": "https://aadl.org/catalog/record/10289134",
+      "observed_volume_labels": [],
+      "catalogue_contents": ["Balance of Terror", "Shore Leave", "The Galileo Seven", "The Squire of Gothos"]
+    },
+    {
+      "id": "s1d5", "number": 5, "canonical_name": "TOS S1D5",
+      "edition": "Paramount 2009 Season 1 Blu-ray; ISBN 9781415748060",
+      "catalogue_source": "https://aadl.org/catalog/record/10289134",
+      "observed_volume_labels": [],
+      "catalogue_contents": ["Arena", "Tomorrow Is Yesterday", "Court Martial", "The Return of the Archons"]
+    },
+    {
+      "id": "s1d6", "number": 6, "canonical_name": "TOS S1D6",
+      "edition": "Paramount 2009 Season 1 Blu-ray; ISBN 9781415748060",
+      "catalogue_source": "https://aadl.org/catalog/record/10289134",
+      "observed_volume_labels": [],
+      "catalogue_contents": ["Space Seed", "A Taste of Armageddon", "This Side of Paradise", "The Devil in the Dark"]
+    },
+    {
+      "id": "s1d7", "number": 7, "canonical_name": "TOS S1D7",
+      "edition": "Paramount 2009 Season 1 Blu-ray; ISBN 9781415748060",
+      "catalogue_source": "https://aadl.org/catalog/record/10289134",
+      "observed_volume_labels": [],
+      "catalogue_contents": ["Errand of Mercy", "The Alternative Factor", "The City on the Edge of Forever", "Operation: Annihilate!"]
+    }
+  ]
+}

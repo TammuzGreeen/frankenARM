@@ -5,7 +5,7 @@ import unicodedata
 from .masterlists import ALIASES, normalize
 
 KEY = 'video_catalogue_search'
-FIELDS = ('identity', 'season', 'disc')
+FIELDS = ('identity', 'season', 'disc', 'content_hint')
 
 
 def text(value):
@@ -48,6 +48,9 @@ def parse(value, known):
         fields['disc' if index == 3 else 'season'] = int(match[2])
         if index < 2:
             fields['disc'] = int(match[3])
+        if index in (0, 2):
+            fields['content_hint'] = 'episodic'
+            return fields, 'explicit Season token supports episodic content, not verified category; edition unknown'
         return fields, 'unverified label interpretation; edition and media type unknown'
     if identity(value) in known:
         return {'identity': value}, 'identity text only; numbering and edition unknown'
@@ -104,7 +107,9 @@ def report(archive, references=(), observations=(), correction=None):
                                           'reason': 'independent observations disagree'})
     for source, fields in independent:
         for field in FIELDS:
-            observed = fields.get('series') or fields.get('title') if field == 'identity' else fields.get(field)
+            observed = (fields.get('series') or fields.get('title') if field == 'identity' else
+                        ('episodic' if fields.get('category') == 'tv' else fields.get('category'))
+                        if field == 'content_hint' else fields.get(field))
             if field in parsed and observed is not None and (
                     not compatible(parsed[field], observed) if field == 'identity' else
                     parsed[field] != observed):
@@ -115,7 +120,8 @@ def report(archive, references=(), observations=(), correction=None):
     for field, value in parsed.items():
         candidates = [ref for ref in candidates if (
             compatible(value, ref.get('facts', {}).get('series') or ref.get('facts', {}).get('title', ''))
-            if field == 'identity' else ref.get('facts', {}).get(field) in (None, value))]
+            if field == 'identity' else ref.get('facts', {}).get('media_type') in (None, 'tv')
+            if field == 'content_hint' else ref.get('facts', {}).get(field) in (None, value))]
         steps.append({'field': field, 'value': value, 'remaining': len(candidates)})
     leads, independent_steps = candidates, []
     for source, fields in independent:
@@ -135,8 +141,44 @@ def report(archive, references=(), observations=(), correction=None):
               'missing_reference' if not candidates else 'search_leads')
     def show(rows):
         return [{'id': text(row.get('id')), 'file': text(row.get('file')),
+                 'canonical_name': text(row.get('descriptive_disc', {}).get('canonical_name')),
+                 'edition': text(row.get('facts', {}).get('edition')),
                  'identity': text(row.get('facts', {}).get('series') or
                                   row.get('facts', {}).get('title'))} for row in rows[:100]]
+    support = []
+    for ref in candidates[:100] if parsed and not disagreements else []:
+        origin = ref.get('reference_origin')
+        origin = origin if isinstance(origin, dict) else {}
+        origin_fields = origin.get('fields')
+        origin_fields = origin_fields if isinstance(origin_fields, list) else []
+        external = (origin.get('kind') == 'external-catalogue' and
+                    origin.get('independence') == 'external-to-uarm' and
+                    not origin.get('scan_reference') and not origin.get('derived_from_scan') and
+                    not ref.get('disc_observation') and not ref.get('source_observations'))
+        facts = ref['facts']
+        for source, fields in independent:
+            # A broad franchise claim, generated name or current-scan copy cannot
+            # provide independent series corroboration, even for one search hit.
+            if not fields.get('series') or identity(fields['series']) != identity(facts.get('series', '')):
+                continue
+            matches = []
+            if external:
+                for field in ('series', 'season', 'disc', 'category', 'edition'):
+                    key = 'media_type' if field == 'category' else field
+                    if (key in origin_fields and fields.get(field) is not None and
+                            facts.get(key) is not None and
+                            (identity(fields[field]) == identity(facts[key])
+                             if field == 'series' else fields[field] == facts[key])):
+                        matches.append({'field': field, 'value': fields[field] if field in ('season', 'disc')
+                                        else text(fields[field])})
+            support.append({'reference_id': text(ref.get('id')), 'observation_source': source,
+                            'source_url': text(origin.get('url')),
+                            'fields': matches,
+                            'reason': ('External catalogue agrees with independently observed fields; '
+                                       'edition is not established unless independently matched.'
+                                       if matches else 'No independent external field provenance; '
+                                       'generated names and same-scan copies are not corroboration.'),
+                            'additional_observation_count': 0, 'decision_effect': 'None'})
     return {'schema': 1, 'cycle_id': archive.get('cycle_id'),
             'scan_reference': scan.get('reference'),
             'snapshot_reference': archive.get('recognition', {}).get('snapshot_reference'),
@@ -147,6 +189,7 @@ def report(archive, references=(), observations=(), correction=None):
             'filters': steps, 'label_leads': show(leads) if parsed else [],
             'independent_filters': independent_steps,
             'candidates': show(candidates) if parsed else [],
+            'review_support': support,
             'coverage': 'Incomplete local catalogue; uniqueness is not corroboration. '
                         'No matching reference is not evidence against identity.',
             'decision_effect': 'None: no confidence, identity, mapping, VFX or release authority.'}

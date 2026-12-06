@@ -31,7 +31,7 @@ class CatalogueSearchTests(unittest.TestCase):
         labels = {2: 'Star Trek Season 1: Disc 1', 32: 'STAR_TREK_S1D1'}
         original = copy.deepcopy((labels, REFS, TOS))
         lead = search(labels)
-        self.assertEqual([x['remaining'] for x in lead['filters']], [3, 2, 1])
+        self.assertEqual([x['remaining'] for x in lead['filters']], [3, 2, 1, 1])
         self.assertEqual(lead['status'], 'search_leads')
         self.assertEqual(lead['label_leads'][0]['identity'], 'Star Trek: Voyager')
         self.assertEqual(lead['candidate_count'], 1)
