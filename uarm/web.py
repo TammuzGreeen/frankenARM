@@ -250,8 +250,16 @@ class Handler(BaseHTTPRequestHandler):
         return folder
 
     def _history(self, store, limit, offset):
-        return [summary(store, dict(row), self.server.state_root) for row in store.db.execute(
-            'SELECT * FROM cycles ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?', (limit, offset))]
+        # Sort only the narrow key columns: sorting whole rows (evidence can be
+        # megabytes) spills to a temp file, which fails on the read-only container.
+        ids = [r[0] for r in store.db.execute(
+            'SELECT id FROM cycles ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?', (limit, offset))]
+        rows = []
+        for cycle in ids:
+            row = store.db.execute('SELECT * FROM cycles WHERE id=?', (cycle,)).fetchone()
+            if row is not None:
+                rows.append(summary(store, dict(row), self.server.state_root))
+        return rows
 
     def _store(self):
         return Store(self.server.state_root / 'uarm.db')
