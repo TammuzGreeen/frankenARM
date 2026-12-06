@@ -352,3 +352,28 @@ class VideoMetadataTests(unittest.TestCase):
                 self.assertEqual(outcome['classification'], 'REMAIN_DETAINED')
                 self.assertTrue(path.exists())
                 self.assertFalse((self.root / 'library').exists())
+
+    def test_extras_naming_previews_do_not_authorize_release(self):
+        from uarm.catalogue_search import KEY as SEARCH_KEY, record as record_search
+        from uarm.masterlists import load
+        references = load(Path(__file__).resolve().parents[1] / 'references' / 'masterlists')
+        for season, disc in ((2, 4), (3, 6)):
+            observations = [vision(f'engine_{n}', category='tv',
+                                   series='Star Trek: The Original Series',
+                                   season=season, disc=disc) for n in (1, 2)]
+            cycle, path = self.policy_cycle('tv', observations, False, False)
+            baseline = asyncio.run(assess(self.store, cycle, publish_root=self.root / 'library',
+                                          masterlist=references))[0]
+            scope = json.loads(self.store.cycle(cycle)['evidence'])
+            self.store.record(cycle, KEY, scan_report(
+                cycle, self.inventory, {2: f'Star Trek Season {season}: Disc {disc}'},
+                scope['scan_reference'], scope['snapshot_reference']))
+            record_search(self.store, cycle, references)
+            search = json.loads(self.store.cycle(cycle)['evidence'])[SEARCH_KEY]
+            names = search['candidates'][0]['naming_preview']
+            self.assertEqual(sum(row['kind'] == 'Extras' for row in names), 2 if season == 2 else 3)
+            outcome = asyncio.run(assess(self.store, cycle, publish_root=self.root / 'library',
+                                         masterlist=references))[0]
+            self.assertEqual(outcome, baseline)
+            self.assertEqual(outcome['classification'], 'REMAIN_DETAINED')
+            self.assertTrue(path.exists())

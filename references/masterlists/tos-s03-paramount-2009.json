@@ -1,0 +1,85 @@
+{
+  "schema_version": 2,
+  "id": "tos_s03_paramount_2009_catalogue",
+  "series": "Star Trek: The Original Series",
+  "season": 3,
+  "edition": "CBS/Paramount 2009 six-disc Season 3 Blu-ray; December 15 release",
+  "edition_name": "External release inventory; physical pressing not established",
+  "title_aliases": ["Star Trek TOS"],
+  "approved": false,
+  "reference_origin": {
+    "kind": "external-catalogue",
+    "source_id": "trekmovie-tos-s03-2009-release",
+    "url": "https://trekmovie.com/2009/11/05/full-details-on-star-trek-season-three-blu-ray/",
+    "accessed": "2026-12-06",
+    "independence": "external-to-uarm",
+    "fields": ["series", "season", "disc", "edition", "media_type"],
+    "description": "Reproduced CBS/Paramount November 5, 2009 announcement for the December 15 six-disc Blu-ray release, with every disc position.",
+    "limitations": "Not the user's pressing or current-disc inventory. Pilot edit text is not an original/remastered VFX identity. No scanned-source assignment."
+  },
+  "provenance": [
+    "All six disc positions and pilot version text checked against the edition-specific announcement reproduced by TrekMovie on 2009-11-05, accessed 2026-12-06.",
+    "Canonical names are generated review names, not observed optical labels.",
+    "S3D6 pilot entries are classified as Extras under the operator's AILA-297 instruction, not regular Season 3 episodes.",
+    "Only regular episodes and the three requested pilot extras are enumerated, not a complete bonus or presentation inventory."
+  ],
+  "discrepancies": [
+    "The release announcement places The Cage and The Cage (Extended Version) before the Special Features heading, and the alternate Where No Man Has Gone Before beneath it. All three are Extras under the explicit operator policy, not regular Season 3 episodes.",
+    "The supplied 'Unaired, Alternate Version' wording is retained semantically using the announcement's full qualifier 'The Unaired Alternate Version of the Pilot'. This edit description is not a VFX variant.",
+    "Proposed Digital Bits source returned HTTP 403. Disc positions were verified against the accessible reproduced release announcement instead. No unverified German-edition layout is asserted."
+  ],
+  "discs": [
+    {
+      "id": "s3d1", "number": 1, "canonical_name": "TOS S3D1",
+      "catalogue_contents_kind": "episode",
+      "edition": "CBS/Paramount 2009 Season 3 Blu-ray; December 15 release",
+      "catalogue_source": "https://trekmovie.com/2009/11/05/full-details-on-star-trek-season-three-blu-ray/",
+      "observed_volume_labels": [],
+      "catalogue_contents": ["Spock's Brain", "The Enterprise Incident", "The Paradise Syndrome", "And the Children Shall Lead", "Is There in Truth No Beauty?"]
+    },
+    {
+      "id": "s3d2", "number": 2, "canonical_name": "TOS S3D2",
+      "catalogue_contents_kind": "episode",
+      "edition": "CBS/Paramount 2009 Season 3 Blu-ray; December 15 release",
+      "catalogue_source": "https://trekmovie.com/2009/11/05/full-details-on-star-trek-season-three-blu-ray/",
+      "observed_volume_labels": [],
+      "catalogue_contents": ["Spectre of the Gun", "Day of the Dove", "For the World Is Hollow and I Have Touched the Sky", "The Tholian Web", "Plato's Stepchildren"]
+    },
+    {
+      "id": "s3d3", "number": 3, "canonical_name": "TOS S3D3",
+      "catalogue_contents_kind": "episode",
+      "edition": "CBS/Paramount 2009 Season 3 Blu-ray; December 15 release",
+      "catalogue_source": "https://trekmovie.com/2009/11/05/full-details-on-star-trek-season-three-blu-ray/",
+      "observed_volume_labels": [],
+      "catalogue_contents": ["Wink of an Eye", "The Empath", "Elaan of Troyius", "Whom Gods Destroy", "Let That Be Your Last Battlefield"]
+    },
+    {
+      "id": "s3d4", "number": 4, "canonical_name": "TOS S3D4",
+      "catalogue_contents_kind": "episode",
+      "edition": "CBS/Paramount 2009 Season 3 Blu-ray; December 15 release",
+      "catalogue_source": "https://trekmovie.com/2009/11/05/full-details-on-star-trek-season-three-blu-ray/",
+      "observed_volume_labels": [],
+      "catalogue_contents": ["The Mark of Gideon", "That Which Survives", "The Lights of Zetar", "Requiem for Methuselah", "The Way to Eden"]
+    },
+    {
+      "id": "s3d5", "number": 5, "canonical_name": "TOS S3D5",
+      "catalogue_contents_kind": "episode",
+      "edition": "CBS/Paramount 2009 Season 3 Blu-ray; December 15 release",
+      "catalogue_source": "https://trekmovie.com/2009/11/05/full-details-on-star-trek-season-three-blu-ray/",
+      "observed_volume_labels": [],
+      "catalogue_contents": ["The Cloud Minders", "The Savage Curtain", "All Our Yesterdays", "Turnabout Intruder"]
+    },
+    {
+      "id": "s3d6", "number": 6, "canonical_name": "TOS S3D6",
+      "edition": "CBS/Paramount 2009 Season 3 Blu-ray; December 15 release",
+      "catalogue_source": "https://trekmovie.com/2009/11/05/full-details-on-star-trek-season-three-blu-ray/",
+      "observed_volume_labels": [],
+      "catalogue_contents": ["The Cage", "The Cage (Extended Version)", "Where No Man Has Gone Before (The Unaired Alternate Version of the Pilot)"],
+      "catalogue_items": [
+        {"kind": "Extras", "title": "The Cage"},
+        {"kind": "Extras", "title": "The Cage", "version_text": "Extended Version"},
+        {"kind": "Extras", "title": "Where No Man Has Gone Before", "version_text": "The Unaired Alternate Version of the Pilot"}
+      ]
+    }
+  ]
+}

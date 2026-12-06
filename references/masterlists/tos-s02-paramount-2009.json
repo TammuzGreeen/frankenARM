@@ -1,0 +1,93 @@
+{
+  "schema_version": 2,
+  "id": "tos_s02_paramount_2009_catalogue",
+  "series": "Star Trek: The Original Series",
+  "season": 2,
+  "edition": "CBS/Paramount 2009 seven-disc Season 2 Blu-ray; ISBN 9781415750582",
+  "edition_name": "External release inventory; physical pressing not established",
+  "title_aliases": ["Star Trek TOS"],
+  "approved": false,
+  "reference_origin": {
+    "kind": "external-catalogue",
+    "source_id": "trekmovie-tos-s02-2009-release",
+    "url": "https://trekmovie.com/2009/08/05/full-details-on-star-trek-season-two-blu-ray-set/",
+    "accessed": "2026-12-06",
+    "independence": "external-to-uarm",
+    "fields": ["series", "season", "disc", "edition", "media_type"],
+    "description": "Reproduced CBS/Paramount September 22, 2009 Blu-ray release announcement with all seven disc positions.",
+    "limitations": "Not the user's pressing or current-disc inventory. Descriptive catalogue order cannot identify scanned sources, episodes or VFX angles."
+  },
+  "provenance": [
+    "All seven positions checked against the edition-specific release announcement reproduced by TrekMovie.",
+    "Regular episode titles/positions and ISBN cross-checked against https://aadl.org/catalog/record/10288349 on 2026-12-06.",
+    "Canonical names are generated review names, not observed optical labels. Content classifications follow the operator's instruction on AILA-297.",
+    "Only regular episodes and the two requested crossover extras are enumerated, not the complete bonus inventory."
+  ],
+  "discrepancies": [
+    "The reproduced press release says 'Journal to Babel' on D3; AADL says 'Journey to Babel'. Canonical title uses Journey; disc position agrees.",
+    "AADL lists only The Trouble with Tribbles on D4; the release announcement separately lists the TAS and DS9 episodes under Special Features. They are retained as Extras, not regular TOS episodes.",
+    "Proposed Digital Bits source returned HTTP 403; Paramount's direct press page was geographically blocked. Accessible reproduced announcement and AADL were used instead."
+  ],
+  "discs": [
+    {
+      "id": "s2d1", "number": 1, "canonical_name": "TOS S2D1",
+      "catalogue_contents_kind": "episode",
+      "edition": "CBS/Paramount 2009 Season 2 Blu-ray; ISBN 9781415750582",
+      "catalogue_source": "https://trekmovie.com/2009/08/05/full-details-on-star-trek-season-two-blu-ray-set/",
+      "observed_volume_labels": [],
+      "catalogue_contents": ["Amok Time", "Who Mourns for Adonais?", "The Changeling", "Mirror, Mirror"]
+    },
+    {
+      "id": "s2d2", "number": 2, "canonical_name": "TOS S2D2",
+      "catalogue_contents_kind": "episode",
+      "edition": "CBS/Paramount 2009 Season 2 Blu-ray; ISBN 9781415750582",
+      "catalogue_source": "https://trekmovie.com/2009/08/05/full-details-on-star-trek-season-two-blu-ray-set/",
+      "observed_volume_labels": [],
+      "catalogue_contents": ["The Apple", "The Doomsday Machine", "Catspaw", "I, Mudd", "Metamorphosis"]
+    },
+    {
+      "id": "s2d3", "number": 3, "canonical_name": "TOS S2D3",
+      "catalogue_contents_kind": "episode",
+      "edition": "CBS/Paramount 2009 Season 2 Blu-ray; ISBN 9781415750582",
+      "catalogue_source": "https://trekmovie.com/2009/08/05/full-details-on-star-trek-season-two-blu-ray-set/",
+      "observed_volume_labels": [],
+      "catalogue_contents": ["Journey to Babel", "Friday's Child", "The Deadly Years", "Obsession", "Wolf in the Fold"]
+    },
+    {
+      "id": "s2d4", "number": 4, "canonical_name": "TOS S2D4",
+      "edition": "CBS/Paramount 2009 Season 2 Blu-ray; ISBN 9781415750582",
+      "catalogue_source": "https://trekmovie.com/2009/08/05/full-details-on-star-trek-season-two-blu-ray-set/",
+      "observed_volume_labels": [],
+      "catalogue_contents": ["The Trouble with Tribbles", "More Tribbles, More Troubles", "Trials and Tribble-ations"],
+      "catalogue_items": [
+        {"kind": "episode", "title": "The Trouble with Tribbles"},
+        {"kind": "Extras", "title": "More Tribbles, More Troubles", "origin_series": "Star Trek: The Animated Series"},
+        {"kind": "Extras", "title": "Trials and Tribble-ations", "origin_series": "Star Trek: Deep Space Nine"}
+      ]
+    },
+    {
+      "id": "s2d5", "number": 5, "canonical_name": "TOS S2D5",
+      "catalogue_contents_kind": "episode",
+      "edition": "CBS/Paramount 2009 Season 2 Blu-ray; ISBN 9781415750582",
+      "catalogue_source": "https://trekmovie.com/2009/08/05/full-details-on-star-trek-season-two-blu-ray-set/",
+      "observed_volume_labels": [],
+      "catalogue_contents": ["The Gamesters of Triskelion", "A Piece of the Action", "The Immunity Syndrome", "A Private Little War"]
+    },
+    {
+      "id": "s2d6", "number": 6, "canonical_name": "TOS S2D6",
+      "catalogue_contents_kind": "episode",
+      "edition": "CBS/Paramount 2009 Season 2 Blu-ray; ISBN 9781415750582",
+      "catalogue_source": "https://trekmovie.com/2009/08/05/full-details-on-star-trek-season-two-blu-ray-set/",
+      "observed_volume_labels": [],
+      "catalogue_contents": ["Return to Tomorrow", "Patterns of Force", "By Any Other Name", "The Omega Glory"]
+    },
+    {
+      "id": "s2d7", "number": 7, "canonical_name": "TOS S2D7",
+      "catalogue_contents_kind": "episode",
+      "edition": "CBS/Paramount 2009 Season 2 Blu-ray; ISBN 9781415750582",
+      "catalogue_source": "https://trekmovie.com/2009/08/05/full-details-on-star-trek-season-two-blu-ray-set/",
+      "observed_volume_labels": [],
+      "catalogue_contents": ["The Ultimate Computer", "Bread and Circuses", "Assignment: Earth"]
+    }
+  ]
+}

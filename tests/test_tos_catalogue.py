@@ -15,7 +15,8 @@ LABELS = {2: 'Star Trek Season 1: Disc 1', 32: 'STAR_TREK_S1D1'}
 
 class TOSCatalogueTests(unittest.TestCase):
     def setUp(self):
-        self.references = load(ROOT / 'references' / 'masterlists')
+        self.references = [ref for ref in load(ROOT / 'references' / 'masterlists')
+                           if ref['facts']['season'] == 1]
         self.archive = scan_report('fixture', [], LABELS, 'fixture-scan', None)
         self.observations = [{'engine': 'engine_1', 'model': 'fixture-camera',
                               'fields': {'series': 'Star Trek: The Original Series',

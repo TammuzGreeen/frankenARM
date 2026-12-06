@@ -293,7 +293,10 @@ function findings(job, parent) {
     if (search.status === 'missing_reference') element('p', 'No matching local reference; not evidence against the independently observed identity.', panel);
     for (const row of search.disagreements || []) element('p', `Unresolved search disagreement: ${JSON.stringify(row)}`, panel);
     for (const lead of search.label_leads || []) element('p', `Label-only lead (may be wrong): ${lead.canonical_name || lead.identity} · ${lead.id} · ${lead.edition || 'edition unknown'} · ${lead.file}`, panel);
-    for (const lead of search.candidates || []) element('p', `Scoped search lead, not confirmed identity: ${lead.canonical_name || lead.identity} · ${lead.id}`, panel);
+    for (const lead of search.candidates || []) {
+      element('p', `Scoped search lead, not confirmed identity: ${lead.canonical_name || lead.identity} · ${lead.id}`, panel);
+      for (const name of lead.naming_preview || []) element('p', `Catalogue naming preview only (no scanned source assigned): ${name.kind} · ${name.preview_name}`, panel);
+    }
     for (const support of search.review_support || []) element('p', `Catalogue field comparison: ${support.reference_id} · ${support.observation_source} · ${JSON.stringify(support.fields)} · ${support.source_url || 'no external source'} · ${support.reason} No new observation or decision authority.`, panel);
   }
   const catalogue = facts.audio_metadata?.authoritative ? facts.audio_metadata.facts : null;

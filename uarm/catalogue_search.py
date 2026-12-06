@@ -139,8 +139,15 @@ def report(archive, references=(), observations=(), correction=None):
                                       else fields[field], 'remaining': len(candidates)})
     status = ('conflict' if disagreements else 'no_gain' if not parsed else
               'missing_reference' if not candidates else 'search_leads')
+    def naming(row):
+        from .catalogue_names import preview
+        try:
+            return preview(row)
+        except ValueError:
+            return []  # Invalid descriptive names cannot disrupt a real cycle.
     def show(rows):
         return [{'id': text(row.get('id')), 'file': text(row.get('file')),
+                 'naming_preview': naming(row),
                  'canonical_name': text(row.get('descriptive_disc', {}).get('canonical_name')),
                  'edition': text(row.get('facts', {}).get('edition')),
                  'identity': text(row.get('facts', {}).get('series') or
