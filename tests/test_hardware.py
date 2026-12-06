@@ -2,6 +2,7 @@ import asyncio
 import json
 import stat
 import tempfile
+import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -377,6 +378,35 @@ class HardwareTests(unittest.TestCase):
         report, = (self.root / 'format-attempts').glob('*.json')
         self.assertEqual(json.loads(report.read_text())['reason'], reason)
         self.assertEqual(list((self.root / 'scans').glob('*/scan.txt'))[0].read_text(), 'TCOUNT:67\n')
+
+    def test_partial_real_capture_boundary_never_reaches_coordinator(self):
+        from uarm.extract import MakeMKV
+        executable = self.root / 'private' / 'bin' / 'makemkvcon'
+        executable.parent.mkdir(parents=True)
+        (executable.parent.parent / 'lib').mkdir()
+        executable.write_text('#!' + sys.executable + '\n'
+                              'print("TCOUNT:8")\n'
+                              'print(\'TINFO:0,9,0,"0:50:30"\')\n')
+        executable.chmod(0o700)
+        maker = MakeMKV(str(executable), enabled=True)
+        with Store(self.root / 'uarm.db') as store, \
+             patch('uarm.hardware.MakeMKV', return_value=maker), \
+             patch('uarm.hardware.subprocess.run', return_value=SimpleNamespace(returncode=0, stdout='ok')), \
+             patch('uarm.hardware.require_space'), \
+             patch('uarm.hardware.shutil.which', return_value='/test/tool'), \
+             patch('uarm.hardware.run_real') as coordinator:
+            with self.assertRaisesRegex(QualificationError, 'TCOUNT declares 8 titles but parsed 1'):
+                asyncio.run(rip_once(store, self.root, category='movie',
+                    drive='/dev/fixture', generic='/dev/fixture-generic', makemkv=str(executable),
+                    makemkv_settings=self.video_settings(), config=self.config,
+                    qualify=lambda *_: {'drive': '/dev/fixture', 'generic': '/dev/fixture-generic',
+                                        'disc_index': 0}))
+            coordinator.assert_not_called()
+            self.assertEqual(store.db.execute('SELECT count(*) FROM cycles').fetchone()[0], 0)
+            scans = list((self.root / 'scans').glob('*/scan.txt'))
+            self.assertEqual(len(scans), 1)
+            status = json.loads(scans[0].with_name('scan-status.json').read_text())
+            self.assertIs(status['inventory_usable'], False)
 
     def test_brief_device_owner_is_retried_but_persistent_or_other_failures_are_not(self):
         clock = [0.0]

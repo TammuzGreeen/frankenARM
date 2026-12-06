@@ -6,6 +6,7 @@ trusted supervisor must verify exclusive ownership before enabling hardware.
 import asyncio
 import collections
 import csv
+import errno
 import json
 import os
 import re
@@ -60,7 +61,8 @@ async def run_process(argv, *, cwd, env=None, timeout=7200, stall=600, on_line=N
             if not raw:
                 break
             if capture is not None:
-                capture.write(raw)
+                if capture.write(raw) != len(raw):
+                    raise OSError(errno.EIO, 'short transcript write')
                 capture.flush()
             line = raw.decode('utf-8', errors='replace').rstrip()[:8192]
             if len(lines) < 2000:
@@ -88,8 +90,11 @@ async def run_process(argv, *, cwd, env=None, timeout=7200, stall=600, on_line=N
         except ProcessLookupError:
             pass
         await proc.wait()
+        async def drain():
+            while await proc.stdout.read(65536):
+                pass
         try:
-            await asyncio.wait_for(proc.stdout.read(), timeout=2)
+            await asyncio.wait_for(drain(), timeout=2)
         except asyncio.TimeoutError:
             pass
         raise
@@ -347,23 +352,46 @@ class MakeMKV:
         self.require_device()
         work = Path(work)
         work.mkdir(parents=True, exist_ok=False)
-        home = self.private_home(work)
-        # The bounded diagnostic list is never the inventory. Preserve exact
-        # subprocess bytes even on failure/cancellation, then parse the file.
-        with (work / 'scan.txt').open('xb') as capture:
-            try:
-                await self.invoke(makemkv_scan_command(self.executable, disc_index,
-                                  cache=self.cache, min_length=self.min_length), cwd=work,
-                                  home=home, timeout=self.scan_timeout, stall=240,
-                                  capture=capture)
-            except (OSError, RuntimeError, ValueError) as exc:
-                raise IncompleteScanError(
-                    f'incomplete MakeMKV scan: capture failed ({exc}); raw scan retained') from exc
-            finally:
-                capture.flush()
+        from .runtime import durable_json, is_storage_error
+        transcript, status = work / 'scan.txt', work / 'scan-status.json'
+        try:
+            durable_json(status, {'status': 'capturing', 'inventory_usable': False})
+            home = self.private_home(work)
+            fd = os.open(transcript, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, 'wb', buffering=0) as capture:
+                try:
+                    await self.invoke(makemkv_scan_command(self.executable, disc_index,
+                        cache=self.cache, min_length=self.min_length), cwd=work,
+                        home=home, timeout=self.scan_timeout, stall=240, capture=capture)
+                except BaseException:
+                    try:
+                        os.fsync(capture.fileno())
+                    except OSError:
+                        pass  # Keep original error/cancellation and available bytes.
+                    raise
                 os.fsync(capture.fileno())
-        with (work / 'scan.txt').open(encoding='utf-8', errors='replace') as capture:
-            return parse_info(capture, require_complete=True)
+            with transcript.open(encoding='utf-8') as capture:
+                result = parse_info(capture, require_complete=True)
+            durable_json(status, {'status': 'complete', 'inventory_usable': True,
+                                 'title_count': len(result[1]),
+                                 'transcript_bytes': transcript.stat().st_size})
+            return result
+        except BaseException as exc:
+            reason = (str(exc) if isinstance(exc, IncompleteScanError) else
+                      f'incomplete MakeMKV scan: capture failed ({type(exc).__name__}: '
+                      f'{str(exc)[:300]}); raw scan retained')
+            try:
+                durable_json(status, {'status': 'incomplete', 'inventory_usable': False,
+                                     'reason': reason})
+            except OSError:
+                pass
+            if isinstance(exc, asyncio.CancelledError):
+                raise
+            if is_storage_error(exc):
+                raise OSError(exc.errno, reason) from exc
+            if not isinstance(exc, Exception):
+                raise
+            raise IncompleteScanError(reason + f'; retained capture: {transcript}') from exc
 
     async def extract(self, disc_index, source_id, cycle_id, folder, *, private_settings=None,
                        on_progress=None, expected_duration=None):

@@ -394,6 +394,9 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
                         'reason': str(exc)})
                     raise QualificationError(str(exc)) from exc
                 except (OSError, ValueError, RuntimeError) as exc:
+                    from .runtime import is_storage_error
+                    if is_storage_error(exc):
+                        raise  # Keep errno-based supervisor recovery, never retry away I/O failure.
                     attempts.append({'scan_reference':str(scan), 'error':type(exc).__name__})
                 if index < config.format_retries:
                     qualify(drive, generic)

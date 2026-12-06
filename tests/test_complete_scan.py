@@ -103,7 +103,7 @@ class CompleteScanTests(unittest.TestCase):
         ):
             with self.subTest(extra=extra):
                 with self.assertRaisesRegex(IncompleteScanError, 'no title selection'):
-                    parse_info(base + extra, require_complete=True)
+                    parse_info(base + extra + '\n', require_complete=True)
 
     def test_cancelled_capture_keeps_partial_raw_evidence(self):
         with tempfile.TemporaryDirectory(dir=STATE) as tmp:

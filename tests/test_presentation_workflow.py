@@ -82,7 +82,7 @@ class PresentationWorkflowTests(unittest.TestCase):
                       f'TINFO:{sid},16,0,"00000.mpls"', f'TINFO:{sid},26,0,"1,2,3"']
             if pair:
                 lines.append(f'MSG:100,0,0,"File 00000.mpls (angle {2-sid}) was added as title #{sid}"')
-        return '\n'.join(lines)
+        return '\n'.join(lines) + '\n'
 
     def reference(self, pair=True):
         recipe = {'schema_version':1, 'category':'tv',
@@ -297,7 +297,7 @@ class PresentationWorkflowTests(unittest.TestCase):
 
     def test_localized_playlist_scan_stays_ambiguous_despite_an_approved_plan(self):
         document = self.reference()
-        self.scan_text += '\nMSG:File 00000.mpls (Winkel 2) was added as title #0'
+        self.scan_text += 'MSG:File 00000.mpls (Winkel 2) was added as title #0\n'
         document['presentation_plan']['scan_sha256'] = hashlib.sha256(self.scan_text.encode()).hexdigest()
         _, _, evidence, _, state = self.process(self.save_reference(document))
         self.assertEqual(state, 'review')
