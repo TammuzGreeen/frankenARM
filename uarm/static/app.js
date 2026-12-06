@@ -200,6 +200,7 @@ async function detail(id, quiet = false) {
     panel.replaceChildren();
     element('h2', `Cycle ${id.slice(0, 12)} · ${job.evidence?.category_pending ? 'pending recognition' : job.category} · ${job.state}`, panel);
     const facts = job.evidence || {};
+    cycleRelease(job, panel);
     const layout = element('div', '', panel); layout.className = 'detained-editor';
     const photograph = element('aside', '', layout);
     const reviewPanel = element('div', '', layout);
@@ -335,11 +336,11 @@ function findings(job, parent) {
       input.value = value === undefined ? '' : shown(value);
       if (name === 'episodes') input.placeholder = 'for example 1-4 or 1, 2, 5';
       if (['season','disc','year','part'].includes(name)) { input.type = 'number'; input.min = '0'; }
-      input.addEventListener('input', () => { editing = true; draft[name] = input.value; });
+      input.addEventListener('input', () => { editing = true; form.dataset.unsaved = 'true'; draft[name] = input.value; });
       label.appendChild(input);
     }
   }
-  select.addEventListener('change', () => { editing = true; render(); }); render();
+  select.addEventListener('change', () => { editing = true; form.dataset.unsaved = 'true'; render(); }); render();
   element('button', 'Save correction', form).type = 'submit';
   const waiting = job.sources.filter(source => source.state === 'complete').length;
   const all = element('button', `Publish all ${waiting} tracks`, form); all.type = 'button';
@@ -380,6 +381,58 @@ function findings(job, parent) {
       notice('Correction saved. Publish each title from its review form.');
     } catch (error) { message.textContent = error.message; }
   });
+}
+function cycleRelease(job, panel) {
+  if (job.evidence?.simulated !== false || job.evidence?.execution_mode === 'benchmark' ||
+      !['review', 'done'].includes(job.state)) return;
+  const section = element('section', '', panel);
+  const button = element('button', 'Release and publish', section); button.type = 'button';
+  element('p', 'Publish completed files using saved human source corrections. Human episode/version assignments take precedence over recognition. Technical file checks still apply; deferred files are left untouched.', section);
+  const message = element('p', '', section); message.setAttribute('role', 'status');
+  const results = element('ul', '', section); results.setAttribute('aria-live', 'polite');
+  const latest = new Map();
+  for (const entry of job.evidence?.manual_history || []) latest.set(entry.source_id, entry);
+  let items = [...latest.values()].filter(entry => entry.intent === 'release_corrected').map(entry => ({
+    source_id: entry.source_id, id: entry.facts.request_id, state: 'requested'
+  }));
+  const check = element('button', 'Check publication results', section); check.type = 'button';
+  function show() {
+    results.replaceChildren();
+    for (const item of items) {
+      const state = item.state === 'completed' ? 'published' : item.state;
+      element('li', `Source ${item.source_id}: ${state}${item.reason || item.path ? ` — ${item.reason || item.path}` : ''}`, results);
+    }
+    check.hidden = !items.some(item => item.id);
+  }
+  async function update() {
+    check.disabled = true;
+    try {
+      items = await Promise.all(items.map(async item => {
+        if (!item.id) return item;
+        try {
+          const result = await api(`/api/manual/requests/${item.id}`);
+          return {...item, ...result};
+        } catch (error) { return {...item, state: 'status unavailable', reason: error.message}; }
+      }));
+      show();
+    } finally { check.disabled = false; }
+  }
+  button.addEventListener('click', async () => {
+    if (panel.querySelector('form[data-unsaved="true"]')) {
+      message.textContent = 'Save your corrections before releasing; unsaved form edits are not used.'; return;
+    }
+    button.disabled = true;
+    try {
+      const result = await api('/api/manual/release-corrected', {method: 'POST',
+        headers: {'Content-Type': 'application/json'}, body: JSON.stringify({cycle: job.id})});
+      items = result.items; show();
+      message.textContent = 'Host requests recorded. Queued is not published: check publication results for each file. To retry a failed file, save its corrected source assignment first.';
+    } catch (error) { message.textContent = error.message; }
+    finally { button.disabled = false; }
+  });
+  check.addEventListener('click', update);
+  show();
+  if (items.length) update();
 }
 function episodeList(text) {
   const result = [];
@@ -439,11 +492,11 @@ function review(job, row, wrap) {
       if (['season','episode','track','part','disc'].includes(name)) {
         input.type = 'number'; input.min = name === 'season' ? '0' : '1'; input.step = '1';
       }
-      input.addEventListener('input', () => { previewToken = null; draft[name] = input.value; }); label.appendChild(input);
+      input.addEventListener('input', () => { previewToken = null; form.dataset.unsaved = 'true'; draft[name] = input.value; }); label.appendChild(input);
     }
     message.textContent = '';
   }
-  select.addEventListener('change', render); render();
+  select.addEventListener('change', () => { form.dataset.unsaved = 'true'; render(); }); render();
   function payload() {
     const facts = {source_id: row.source_id};
     for (const input of fields.querySelectorAll('input')) {
@@ -476,6 +529,7 @@ function review(job, row, wrap) {
       for (const button of form.querySelectorAll('button')) button.disabled = true;
       const response = await api('/api/manual/action', {method:'POST',
         headers:{'Content-Type':'application/json'},body:JSON.stringify({...data,action})});
+      if (['correct', 'publish'].includes(action)) form.dataset.unsaved = 'false';
       message.textContent = response.id ? `Host request ${response.id} queued; check job history for completion.` : response.state;
       // Keep corrections mounted until the host confirms success; a queue
       // acknowledgement is not a successful media move.

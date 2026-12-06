@@ -890,6 +890,20 @@ class Handler(BaseHTTPRequestHandler):
                 loop.call_soon_threadsafe(task.cancel)
             self._send({'cancellation_requested': True}, 202)
             return
+        if self.path == '/api/manual/release-corrected':
+            from .manual import release_corrected
+            try:
+                if set(body) != {'cycle'} or not isinstance(body['cycle'], str):
+                    raise ValueError('cycle required; only saved human corrections are used')
+                with self.server.lock, self._store() as store:
+                    result = release_corrected(self.server.state_root, store, body['cycle'],
+                        actor=self.server.config.web_auth_user if self.server.password else 'local-operator')
+                self._send(result, 202)
+            except sqlite3.Error:
+                self._send({'error': 'state storage unavailable; check host results before retrying'}, 409)
+            except (KeyError, OSError, ValueError, TypeError) as exc:
+                self._send({'error': str(exc)[:180]}, 409)
+            return
         if self.path == '/api/manual/publish-all':
             from .manual import publish_all
             try:
@@ -935,6 +949,8 @@ class Handler(BaseHTTPRequestHandler):
                 if set(body) - {'cycle','source_id','action','category','facts'} or not {
                         'cycle','source_id','action'} <= set(body) or type(body['source_id']) is not int:
                     raise ValueError('cycle, source ID and explicit action required')
+                if body['action'] not in ('detain', 'correct', 'publish', 'delete'):
+                    raise ValueError('invalid per-file action')
                 with self._store() as store:
                     row = store.cycle(body['cycle'])
                     if row is None or json.loads(row['evidence']).get('simulated') is not False:

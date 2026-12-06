@@ -94,7 +94,9 @@ def _drop_group_other_write(path):
 
 
 def release(store, cycle, source, root, category, facts, *, simulation=False, dry_run=False,
-             manual_correction=False, manual_override=False, request_id=None):
+             manual_correction=False, manual_override=False, request_id=None, human_release=False):
+    if human_release and (not manual_correction or manual_override or simulation or not request_id):
+        raise ValueError('audited human release request required')
     row = store.source(cycle, source)
     if row is None or row['state'] in ('released', 'deleted', 'deleting') or (row['state'] != 'complete' and not manual_override):
         raise ValueError('only technically completed sources can be released')
@@ -105,6 +107,8 @@ def release(store, cycle, source, root, category, facts, *, simulation=False, dr
                                                       if simulation else ('review', 'done')):
         raise ValueError('cycle is not ready for release')
     cycle_evidence = json.loads(cycle_row['evidence'])
+    if human_release and source in cycle_evidence.get('source_plan', {}).get('deferred', []):
+        raise ValueError('deferred source left untouched')
     if cycle_evidence.get('execution_mode') == 'benchmark' and not dry_run:
         raise ValueError('benchmark media cannot be published')
     video_correction = (manual_correction and category in ('movie', 'tv') and
@@ -130,7 +134,8 @@ def release(store, cycle, source, root, category, facts, *, simulation=False, dr
                 not scan.is_dir() or not any((scan / name).is_file()
                                                  for name in ('scan.txt', 'toc.json'))):
             raise ValueError('physical scan evidence unavailable')
-        if category in ('movie', 'tv') and cycle_evidence.get('execution_mode') != 'benchmark':
+        if (not human_release and category in ('movie', 'tv') and
+                cycle_evidence.get('execution_mode') != 'benchmark'):
             from .presentations import require_release
             presentation = require_release(store, cycle, source, category, facts)
             if 'position' in presentation:
@@ -231,9 +236,14 @@ def release(store, cycle, source, root, category, facts, *, simulation=False, dr
                 manual_override and (not intent or intent['intent'] != 'publish')):
             raise ValueError('manual detention or publication intent prevents this release')
         if manual_correction and not simulation and (
-                not intent or intent['intent'] != ('publish' if manual_override else 'correct')):
+                not intent or intent['intent'] != (
+                    'release_corrected' if human_release else 'publish' if manual_override else 'correct')):
             raise ValueError('manual release intent unavailable')
-        if not simulation and category in ('movie','tv') and (
+        if human_release:
+            saved = json.loads(intent['facts'])
+            if saved.get('category') != category or saved.get('facts') != facts:
+                raise ValueError('human release differs from saved correction')
+        if not simulation and not human_release and category in ('movie','tv') and (
                 not manual_override or 'position' in facts):
             # Revalidate the whole required set under the same write lock used
             # by deletion preparation. A sibling cannot disappear via a stale
