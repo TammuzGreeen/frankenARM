@@ -392,5 +392,34 @@ class MarkerWriterTests(unittest.TestCase):
         self.scan()      # must not raise
 
 
+@unittest.skipUnless(shutil.which("docker"), "docker compose CLI unavailable")
+class MarkerYamlTests(unittest.TestCase):
+    def render(self, path):
+        done = subprocess.run(["docker", "compose", "-f", str(path), "config", "--format", "json"],
+                              capture_output=True, text=True, check=True)
+        return json.loads(done.stdout)
+
+    def test_no_cleanup_service_and_rest_unchanged(self):
+        live_path = MARKERS / "compose.paste-live-copy.yaml"
+        built = self.render(MARKERS / "compose.paste-markers.yaml")
+        live = self.render(live_path)
+        self.assertEqual(set(built["services"]), {"state-init", "uarm-puller"})
+        self.assertEqual(built["services"]["state-init"], live["services"]["state-init"])
+        puller, base = built["services"]["uarm-puller"], live["services"]["uarm-puller"]
+        for key in ("image", "user", "group_add", "network_mode", "read_only", "restart", "tmpfs"):
+            self.assertEqual(puller[key], base[key], key)
+        self.assertEqual(puller["network_mode"], "none")
+        self.assertEqual(set(built["volumes"]) - set(live["volumes"]), {"uarm_paste_markers"})
+        for name in live["volumes"]:
+            self.assertEqual(built["volumes"][name], live["volumes"][name], name)
+        self.assertEqual(set(v["target"] for v in puller["volumes"])
+                         - set(v["target"] for v in base["volumes"]), {"/markers"})
+        text, live_text = (MARKERS / "compose.paste-markers.yaml").read_text(), live_path.read_text()
+        start, end = live_text.index("x-host-settings:"), live_text.index("services:\n")
+        self.assertIn(live_text[start:end], text, "x-host-settings must be byte-identical")
+        self.assertNotIn("uarm-cleanup:", text.replace("uarm-cleanup: ", ""))
+        self.assertNotIn("PrivateTmp", (MARKERS / "uarm-marker-cleanup.service").read_text())
+
+
 if __name__ == "__main__":
     unittest.main()

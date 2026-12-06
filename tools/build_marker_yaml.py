@@ -14,6 +14,11 @@ live = (base / "compose.paste-live-copy.yaml").read_text()
 writer = (base / "marker_writer.py").read_text()
 out = Path(sys.argv[1]) if len(sys.argv) > 1 else base / "compose.paste-markers.yaml"
 
+# 0. drop the audit-only uarm-cleanup service (re-hashes every NAS copy hourly, deletes nothing)
+cut = live.index("  uarm-cleanup:\n")
+tail = live.index("volumes:\n  uarm_paste_source_9302c91:")
+assert cut < tail and live.count("  uarm-cleanup:\n") == 1
+live = live[:cut].rstrip("\n") + "\n\n" + live[tail:]
 # 1. embedded code: install the writer before the poll observer wraps scan_once
 needle = "          install_poll_observer(globals())\n"
 assert live.count(needle) == 1
@@ -37,7 +42,8 @@ live = live.rstrip("\n") + """
 """
 header = """\
 # MARKER CLEANUP (AILA-281): live copy + cleanup markers. NO cleanup container,
-# no SSH, no extra network, nothing else changes on TrueNAS.
+# no SSH, no extra network, nothing else changes on TrueNAS. The old audit-only
+# uarm-cleanup service is removed (it re-hashed every NAS copy each hour).
 # Identical to compose.paste-live-copy.yaml except: (1) after each poll the puller
 # re-hashes each NAS copy and writes a small JSON marker (path, size, sha256) to the
 # UARM export /srv/uarm/cleanup-markers (a SECOND NFS export, rw, only for this NAS);
