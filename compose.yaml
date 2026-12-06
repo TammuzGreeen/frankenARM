@@ -11,6 +11,8 @@ services:
       - path: .env
         required: false
     read_only: true
+    # SQLite spills large sorts to a temp file; the root filesystem is read-only.
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=64m"]
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     user: "${UARM_CONTAINER_UID:-1000}:${UARM_CONTAINER_GID:-1000}"

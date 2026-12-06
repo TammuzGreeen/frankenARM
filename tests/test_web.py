@@ -38,6 +38,30 @@ class WebTests(unittest.TestCase):
         self.assertEqual(response['category'], 'movie')
         self.assertEqual(response['evidence'][KEY]['recognition']['status'], 'unavailable')
 
+    def test_history_sort_never_includes_wide_evidence_rows(self):
+        """Sorting whole rows spills to a temp file, which fails on the read-only container."""
+        with Store(Path(self.tmp.name) / 'uarm.db') as store:
+            ids = [store.create(f'/dev/fixture{n}', 'movie') for n in range(3)]
+            for cycle in ids:
+                store.record(cycle, 'padding', 'x' * 300_000)
+        statements = []
+        original = Store.__init__
+
+        def traced(store, *args, **kwargs):
+            original(store, *args, **kwargs)
+            store.db.set_trace_callback(statements.append)
+        with patch.object(Store, '__init__', traced):
+            page = self.get('/api/history?limit=2&offset=1')
+            everything = self.get('/api/history')
+        self.assertEqual(len(page['items']), 2)
+        self.assertEqual([r['id'] for r in page['items']],
+                         [r['id'] for r in everything['items']][1:3])
+        self.assertEqual({r['id'] for r in everything['items']}, set(ids))
+        sorts = [s for s in statements if 'ORDER BY created_at' in s]
+        self.assertTrue(sorts)
+        for statement in sorts:
+            self.assertNotIn('*', statement)
+
     def test_masterlist_import_never_inherits_approval_or_scope(self):
         document = {'id': 'fixture', 'series': 'Star Trek: Voyager', 'season': 1,
                     'approved': True, 'provenance': 'operator-confirmed',
