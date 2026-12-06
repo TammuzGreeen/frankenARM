@@ -392,6 +392,72 @@ class MarkerWriterTests(unittest.TestCase):
         self.scan()      # must not raise
 
 
+def full_embedded_namespace():
+    """Run the complete embedded program up to (not including) main()."""
+    _ns, code = embedded_namespace()
+    cut = code.rindex("raise SystemExit(main())")
+    namespace = {"__name__": "embedded_full"}
+    exec(compile(code[:cut], "embedded-full", "exec"), namespace)
+    return namespace
+
+
+@unittest.skipUnless(shutil.which("docker") and (MARKERS / "compose.paste-markers.yaml").exists(),
+                     "docker compose CLI or built YAML unavailable")
+class PollLineTests(unittest.TestCase):
+    def setUp(self):
+        state = ROOT / "state"
+        state.mkdir(exist_ok=True)
+        self.tmp = tempfile.TemporaryDirectory(prefix="poll-line-", dir=state)
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.markers = self.root / "markers"
+        self.markers.mkdir()
+        os.environ["UARM_MARKER_DIR"] = str(self.markers)
+        self.addCleanup(os.environ.pop, "UARM_MARKER_DIR", None)
+        self.ns = full_embedded_namespace()
+        self.source, self.dest = self.root / "released", self.root / "nas"
+
+    def poll(self):
+        lines = []
+        with mock.patch("builtins.print", side_effect=lambda *a, **k: lines.append(" ".join(map(str, a)))):
+            self.ns["scan_once"](str(self.source), str(self.dest), str(self.root / "s" / "t.sqlite"),
+                                 min_age_seconds=0, now=T0)
+        return [line for line in lines if line.startswith("POLL ")], lines
+
+    def test_poll_line_with_empty_released_tree(self):
+        self.source.mkdir()
+        polls, lines = self.poll()
+        self.assertEqual(polls, ["POLL sequence=1 copied=0 markers_written=0 dry_run=0"])
+        polls, _ = self.poll()
+        self.assertEqual(polls, ["POLL sequence=2 copied=0 markers_written=0 dry_run=0"])
+        self.assertFalse([l for l in lines if "UNVERIFIABLE" in l])
+
+    def test_poll_line_without_released_directory_at_all(self):
+        polls, lines = self.poll()
+        self.assertEqual(len(polls), 1)
+
+    def test_poll_line_counts_copy_and_marker_then_goes_quiet(self):
+        source = self.source / REL
+        source.parent.mkdir(parents=True)
+        source.write_bytes(PAYLOAD)
+        os.utime(source, (T0 - 9999, T0 - 9999))
+        polls, _ = self.poll()
+        self.assertEqual(polls, ["POLL sequence=1 copied=1 markers_written=1 dry_run=0"])
+        polls, _ = self.poll()
+        self.assertEqual(polls, ["POLL sequence=2 copied=0 markers_written=0 dry_run=0"])
+        self.assertEqual(len(list(self.markers.iterdir())), 1)
+        source.unlink()                                        # source cleaned up by UARM
+        polls, lines = self.poll()
+        self.assertEqual(polls, ["POLL sequence=3 copied=0 markers_written=0 dry_run=0"])
+        self.assertFalse([l for l in lines if "UNVERIFIABLE" in l])
+
+    def test_yaml_has_no_voyager_observer(self):
+        text = (MARKERS / "compose.paste-markers.yaml").read_text()
+        for needle in ("install_poll_observer", "EPISODES", "voyager-copy-polls", "VOYAGER_POLL",
+                       "VOYAGER_UNVERIFIABLE", "CORE_SHA256"):
+            self.assertNotIn(needle, text)
+
+
 @unittest.skipUnless(shutil.which("docker"), "docker compose CLI unavailable")
 class MarkerYamlTests(unittest.TestCase):
     def render(self, path):

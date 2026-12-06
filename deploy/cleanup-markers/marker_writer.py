@@ -76,7 +76,8 @@ def install_marker_writer(namespace):
         if dry_run:
             return completed
         try:
-            write_markers(namespace, db_path, dest_root, marker_dir)
+            namespace["markers_written_last"] = len(
+                write_markers(namespace, db_path, dest_root, marker_dir))
         except (OSError, ValueError, sqlite3.Error) as problem:
             print(f"MARKER_ERROR {problem.__class__.__name__}: {problem}", flush=True)
         return completed

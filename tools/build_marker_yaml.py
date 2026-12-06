@@ -12,6 +12,7 @@ from pathlib import Path
 base = Path(__file__).resolve().parent.parent / "deploy/cleanup-markers"
 live = (base / "compose.paste-live-copy.yaml").read_text()
 writer = (base / "marker_writer.py").read_text()
+logger = (base / "poll_logger.py").read_text()
 out = Path(sys.argv[1]) if len(sys.argv) > 1 else base / "compose.paste-markers.yaml"
 
 # 0. drop the audit-only uarm-cleanup service (re-hashes every NAS copy hourly, deletes nothing)
@@ -19,11 +20,17 @@ cut = live.index("  uarm-cleanup:\n")
 tail = live.index("volumes:\n  uarm_paste_source_9302c91:")
 assert cut < tail and live.count("  uarm-cleanup:\n") == 1
 live = live[:cut].rstrip("\n") + "\n\n" + live[tail:]
-# 1. embedded code: install the writer before the poll observer wraps scan_once
-needle = "          install_poll_observer(globals())\n"
-assert live.count(needle) == 1
-block = textwrap.indent(writer.replace("$", "$$"), " " * 10)
-live = live.replace(needle, block + "\n          install_marker_writer(globals())\n" + needle)
+# 1. embedded code: drop the Voyager qualification observer; install marker writer + neutral poll line
+start = live.index('          """Poll receipts for the live-copy check')
+end_marker = "          install_poll_observer(globals())\n"
+assert live.count(end_marker) == 1 and start < live.index(end_marker)
+end = live.index(end_marker) + len(end_marker)
+writer_block = textwrap.indent(writer.replace("$", "$$"), " " * 10)
+logger_block = textwrap.indent(logger.replace("$", "$$"), " " * 10)
+live = (live[:start] + writer_block + "\n" + logger_block + "\n"
+        "          install_marker_writer(globals())\n"
+        "          install_poll_logger(globals())\n" + live[end:])
+assert "EPISODES" not in live and "voyager" not in live.lower().replace("star trek voyager", "")
 # 2. puller: marker mount + env
 needle = "      MIN_FILE_AGE_SECONDS: \"120\"\n      POLL_SECONDS: \"60\"\n"
 assert live.count(needle) == 1
