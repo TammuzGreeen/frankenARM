@@ -228,6 +228,7 @@ class VideoMetadataTests(unittest.TestCase):
         prior = self.store.create('/dev/previous', 'movie', original)
         self.store.state(prior, 'done')
         self.report(prior, observations)
+        self.store.record(prior, 'video_catalogue_search', {'label_leads': ['must not reach model']})
         cycle, _ = self.policy_cycle('movie', observations, True, True)
         self.store.record(cycle, 'manual_rerip', prior)
         calls = []
@@ -242,3 +243,76 @@ class VideoMetadataTests(unittest.TestCase):
         self.assertEqual(outcome['classification'], 'REMAIN_DETAINED')
         # Only the disclosed copy is filtered; the durable review archive stays.
         self.assertIn(KEY, json.loads(self.store.cycle(prior)['evidence']))
+
+    def test_search_leads_missing_reference_and_opaque_label_cannot_release_or_map(self):
+        from uarm.catalogue_search import KEY as SEARCH_KEY, record as record_search
+        references = [
+            {'id': 'voyager-s1d1', 'facts': {'series': 'Star Trek: Voyager',
+             'media_type': 'tv', 'season': 1, 'disc': 1}},
+            {'id': 'tos-s1d6', 'facts': {'series': 'Star Trek: The Original Series',
+             'media_type': 'tv', 'season': 1, 'disc': 6}}]
+        tos = [vision('engine_1', category='tv', series='Star Trek: The Original Series',
+                      season=1, disc=1)]
+        for observations, label, expected in (
+                ([], 'Star Trek Season 1: Disc 1', 'search_leads'),
+                (tos, 'Star Trek Season 1: Disc 1', 'missing_reference'),
+                (tos, 'EU_104279', 'no_gain'),
+                (tos, 'Borgia Season 3: Disc 1', 'conflict')):
+            with self.subTest(expected=expected):
+                cycle, path = self.policy_cycle('tv', observations, False, False)
+                baseline = asyncio.run(assess(self.store, cycle, publish_root=self.root / 'library',
+                                              masterlist=references))[0]
+                scope = json.loads(self.store.cycle(cycle)['evidence'])
+                archive = scan_report(cycle, self.inventory, {2: label},
+                                      scope['scan_reference'], scope['snapshot_reference'])
+                self.store.record(cycle, KEY, archive)
+                before = reconcile(observations, category='tv', disc_format='dvd',
+                                   masterlists=references)
+                record_search(self.store, cycle, references)
+                scope = json.loads(self.store.cycle(cycle)['evidence'])
+                self.assertEqual(scope[SEARCH_KEY]['status'], expected)
+                self.assertEqual(scope['recognition'], observations)
+                self.assertEqual(before, reconcile(scope['recognition'], category='tv',
+                                                  disc_format='dvd', masterlists=references))
+                outcome = asyncio.run(assess(self.store, cycle, publish_root=self.root / 'library',
+                                             masterlist=references))[0]
+                self.assertEqual(outcome['confidence'], before['confidence'])
+                self.assertEqual(outcome['classification'], 'REMAIN_DETAINED')
+                self.assertEqual(outcome, baseline)
+                self.assertTrue(path.exists())
+                self.assertFalse((self.root / 'library').exists())
+
+    def test_future_cycle_search_and_operator_correction_are_separate_from_identity(self):
+        from uarm.catalogue_search import KEY as SEARCH_KEY
+        from uarm.findings import correct, summary
+        references = [
+            {'id': 'voyager', 'facts': {'series': 'Star Trek: Voyager',
+             'media_type': 'tv', 'season': 1, 'disc': 1}},
+            {'id': 'tos', 'facts': {'series': 'Star Trek: The Original Series',
+             'media_type': 'tv', 'season': 1, 'disc': 6}}]
+        async def recognize(cycle):
+            scope = json.loads(self.store.cycle(cycle)['evidence'])
+            self.assertEqual(scope[SEARCH_KEY]['status'], 'search_leads')
+            return []
+        cycle, _ = asyncio.run(run_real(
+            self.store, self.root, 'tv', [Title(1, 7200)], FixtureExtractor(), recognize,
+            drive='/dev/fixture', disc_metadata={2: 'Star Trek Season 1: Disc 1'},
+            presentation_references=references))
+        correct(self.store, cycle, 'tv', {'series': 'Star Trek: The Original Series',
+                'season': 1, 'disc': 1}, actor='fixture', references=references)
+        scope = json.loads(self.store.cycle(cycle)['evidence'])
+        self.assertEqual(scope[SEARCH_KEY]['status'], 'missing_reference')
+        self.assertEqual(scope['recognition'], [])
+        self.assertEqual(self.store.cycle(cycle)['state'], 'review')
+        review = summary(self.store, self.store.cycle(cycle), self.root)
+        self.assertEqual(review['catalogue_search'], scope[SEARCH_KEY])
+        other = self.store.create('/dev/old-fixture', 'tv')
+        self.store.state(other, 'review')
+        correct(self.store, other, 'tv', {'series': 'Show'}, actor='fixture')
+        self.assertNotIn(SEARCH_KEY, json.loads(self.store.cycle(other)['evidence']))
+        from uarm.catalogue_search import record as record_search
+        self.store.record(cycle, 'scan_reference', 'different-scan')
+        record_search(self.store, cycle, references)
+        scope = json.loads(self.store.cycle(cycle)['evidence'])
+        self.assertEqual(scope[SEARCH_KEY]['status'], 'unavailable')
+        self.assertEqual(scope[SEARCH_KEY]['candidate_count'], 0)

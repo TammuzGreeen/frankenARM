@@ -106,6 +106,34 @@ class FindingsTests(unittest.TestCase):
         with Store(self.root / 'uarm.db') as store:
             self.assertNotIn('operator_findings', json.loads(store.cycle(self.cycle)['evidence']))
 
+    def test_future_catalogue_search_is_visible_and_rescoped_on_correction(self):
+        from uarm.catalogue_search import KEY, record
+        from uarm.masterlists import load
+        from uarm.video_metadata import KEY as ARCHIVE, scan_report
+        folder = self.root / 'masterlists'
+        folder.mkdir()
+        (folder / 'fixture.json').write_text(json.dumps({
+            'id': 'voyager-s1d1', 'facts': {'series': 'Star Trek: Voyager',
+            'media_type': 'tv', 'season': 1, 'disc': 1}}))
+        with Store(self.root / 'uarm.db') as store:
+            store.record(self.cycle, 'recognition', [])
+            store.record(self.cycle, ARCHIVE, scan_report(
+                self.cycle, [], {2: 'Star Trek Season 1: Disc 1', 32: 'STAR_TREK_S1D1'},
+                None, self.photo))
+            record(store, self.cycle, load(folder))
+        row = json.loads(self.get('/api/history'))['items'][0]
+        self.assertEqual(row['catalogue_search']['status'], 'search_leads')
+        self.assertEqual(row['catalogue_search']['candidate_count'], 1)
+        self.post({'cycle': self.cycle, 'category': 'tv',
+                   'facts': {'series': 'Star Trek: The Original Series', 'season': 1, 'disc': 1}})
+        row = json.loads(self.get('/api/history'))['items'][0]
+        self.assertEqual(row['catalogue_search']['status'], 'missing_reference')
+        self.assertEqual(row['catalogue_search']['candidate_count'], 0)
+        self.assertEqual(row['catalogue_search']['label_count'], 1)
+        self.assertEqual(row['engines'], [])
+        self.assertEqual(row['state'], 'review')
+        self.assertFalse((self.root / 'manual-requests').exists())
+
 
 if __name__ == '__main__':
     unittest.main()

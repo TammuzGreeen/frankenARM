@@ -109,6 +109,8 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
         from .video_metadata import KEY, scan_report, record_recognition
         store.record(cycle, KEY, scan_report(
             cycle, inventory, disc_metadata, scan_reference, snapshot_reference))
+        from .catalogue_search import record as record_search
+        record_search(store, cycle, presentation_references or ())
     recipe = None
     if plan:
         from .presentation_authoring import prepare
@@ -221,6 +223,7 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
             store.record(cycle, 'recognition', observations)
             if video:
                 record_recognition(store, cycle, observations)
+                record_search(store, cycle, presentation_references or ())
         except asyncio.CancelledError:
             if video:
                 record_recognition(store, cycle, interrupted=True)

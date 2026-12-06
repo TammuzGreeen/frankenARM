@@ -57,10 +57,11 @@ def summary(store, row, state_root):
             'recognition_error': str(evidence.get('recognition_error') or '')[:200],
             'corrected': evidence.get('operator_findings'), 'sources': sources,
             'catalogue': catalogue(evidence),
+            'catalogue_search': evidence.get('video_catalogue_search'),
             'problem': str(evidence.get('no_extraction_reason') or '')[:900]}
 
 
-def correct(store, cycle, category, facts, *, actor):
+def correct(store, cycle, category, facts, *, actor, references=()):
     """Record the operator's identification. Never publishes or moves media."""
     row = store.cycle(cycle) if isinstance(cycle, str) else None
     if not row:
@@ -87,4 +88,7 @@ def correct(store, cycle, category, facts, *, actor):
     record = {'category': category, 'facts': clean, 'actor': actor,
               'at': datetime.now(timezone.utc).isoformat()}
     store.record(cycle, 'operator_findings', record)
+    if 'video_catalogue_search' in json.loads(row['evidence']):
+        from .catalogue_search import record as record_search
+        record_search(store, cycle, references)
     return record

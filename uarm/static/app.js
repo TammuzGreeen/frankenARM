@@ -72,6 +72,7 @@ function cardSummary(row, node) {
   if (row.corrected) element('p', `Your correction: ${Object.entries(row.corrected.facts).map(([key, value]) => `${findingNames[key] || key} ${shown(value)}`).join(' · ') || row.corrected.category}`, text).className = 'good';
   if (row.catalogue) element('p', `MusicBrainz (authoritative): ${[row.catalogue.artist, row.catalogue.album, row.catalogue.year].filter(Boolean).join(' · ')}`, text).className = 'good';
   for (const engine of row.engines || []) element('p', engineLine(engine), text);
+  if (row.catalogue_search) element('p', `Catalogue search (not identity): ${row.catalogue_search.status} · ${row.catalogue_search.candidate_count} local leads`, text).className = 'muted';
   if (!(row.engines || []).length && !row.catalogue) element('p', row.simulated ? 'Synthetic cycle' : row.recognition_error || 'No engine findings recorded.', text).className = 'muted';
   if (row.problem) element('p', row.problem, text).className = 'bad';
 }
@@ -280,6 +281,20 @@ function findings(job, parent) {
   const corrected = facts.operator_findings;
   const section = element('div', '', parent); section.className = 'findings';
   element('h3', 'Engine findings', section);
+  const search = facts.video_catalogue_search;
+  if (search) {
+    const panel = element('details', '', section);
+    element('summary', `Disc-label catalogue search: ${search.status} (not confirmed identity)`, panel);
+    element('p', `${search.coverage} ${search.decision_effect}`, panel);
+    element('p', `Cycle ${search.cycle_id}; scan ${search.scan_reference || 'unavailable'}; snapshot ${search.snapshot_reference || 'unavailable'}. One disc evidence source.`, panel);
+    for (const label of search.labels || []) element('p', `CINFO:${label.attribute_code}: ${label.text || 'absent'} — ${JSON.stringify(label.fields)} — ${label.uncertainty}`, panel);
+    element('p', `Local references ${search.before_count} → label leads ${search.label_count} → independently scoped ${search.candidate_count}. Filters: ${JSON.stringify(search.filters)}`, panel);
+    element('p', `Independent scoping (not additional label support): ${JSON.stringify(search.independent_filters)}`, panel);
+    if (search.status === 'missing_reference') element('p', 'No matching local reference; not evidence against the independently observed identity.', panel);
+    for (const row of search.disagreements || []) element('p', `Unresolved search disagreement: ${JSON.stringify(row)}`, panel);
+    for (const lead of search.label_leads || []) element('p', `Label-only lead (may be wrong): ${lead.identity} · ${lead.id} · ${lead.file}`, panel);
+    for (const lead of search.candidates || []) element('p', `Scoped search lead, not corroboration: ${lead.identity} · ${lead.id}`, panel);
+  }
   const catalogue = facts.audio_metadata?.authoritative ? facts.audio_metadata.facts : null;
   if (catalogue) element('p', `MusicBrainz identifies this disc: ${[catalogue.artist, catalogue.album, catalogue.year].filter(Boolean).join(' · ')}. It outranks the vision engines.`, section).className = 'good';
   if (!engines.length) element('p', catalogue ? 'Vision engines were not needed.' : facts.recognition_error || 'No engine findings recorded.', section);

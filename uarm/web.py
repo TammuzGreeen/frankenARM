@@ -905,8 +905,16 @@ class Handler(BaseHTTPRequestHandler):
                 if set(body) != {'cycle', 'category', 'facts'}:
                     raise ValueError('cycle, category and facts required')
                 with self._store() as store:
+                    references = ()
+                    row = store.cycle(body['cycle'])
+                    if row and 'video_catalogue_search' in json.loads(row['evidence']):
+                        folder = self._masterlists()
+                        if folder is None:
+                            return
+                        references = load_references(folder)
                     record = correct(store, body['cycle'], body['category'], body['facts'],
-                        actor=self.server.config.web_auth_user if self.server.password else 'local-operator')
+                        actor=self.server.config.web_auth_user if self.server.password else 'local-operator',
+                        references=references)
                 self._send(record)
             except sqlite3.Error:
                 self._send({'error': 'state storage unavailable; correction not saved'}, 409)
