@@ -6,7 +6,6 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 from uarm.manual import apply, request
 from uarm.presentations import verify
@@ -90,9 +89,7 @@ class ManifestPositionTests(unittest.TestCase):
         return cycle, manifest
 
     def outcomes(self, cycle):
-        with patch('uarm.workflow.datetime') as clock:
-            clock.now.return_value.strftime.return_value = '2026-12-06'
-            return asyncio.run(assess(self.store, cycle, publish_root=self.root / 'released'))
+        return asyncio.run(assess(self.store, cycle, publish_root=self.root / 'released'))
 
     def assert_detained(self, cycle):
         self.assertEqual(verify(self.store, cycle)['status'], 'incomplete')
@@ -112,7 +109,7 @@ class ManifestPositionTests(unittest.TestCase):
         for outcome in outcomes:
             facts = outcome['facts']
             self.assertEqual(Path(outcome['published_path']).relative_to(self.root / 'released'),
-                             Path('tv') / '2026-12-06' / 'Star Trek TOS' / 'Season 01' /
+                             Path('tv') / 'Star Trek TOS' / 'Season 01' /
                              expected[facts['position'] - 1])
             self.assertTrue(Path(outcome['published_path']).is_file())
             self.assertEqual(outcome['confidence'], 'HIGH')

@@ -244,14 +244,14 @@ class LifecycleTests(unittest.TestCase):
             'Corrected')})
         return cycle,path
 
-    def test_high_publishes_dated_and_external_helper_can_move_it(self):
+    def test_high_publishes_undated_and_external_helper_can_move_it(self):
         cycle,path=self.cycle([obs('engine_1',category='movie',title='Film'),
                                obs('engine_2',category='movie',title='Film')])
         result=asyncio.run(assess(self.store,cycle,publish_root=self.released))[0]
         self.assertEqual(result['classification'],'AUTO_PUBLISH',result['blockers'])
         published=Path(result['published_path'])
-        self.assertRegex(published.parents[1].name, r'^\d{4}-\d{2}-\d{2}$')
-        self.assertEqual(published.parents[3].name,'released')
+        self.assertEqual(published.parents[1].name, 'movies')
+        self.assertEqual(published.parents[2].name,'released')
         self.assertFalse(path.exists())
         published.rename(self.root/'external-helper-moved.mkv')
         self.assertEqual(self.store.source(cycle,1)['state'],'released')

@@ -64,9 +64,8 @@ def main():
                     # Force a host-side collision: the correction must survive
                     # both the queue acknowledgement and the failed host move.
                     from uarm.workflow import destination
-                    from datetime import datetime, timezone
                     relative = destination('movie', {'title':'Human Corrected', 'source_id':1}, 1)
-                    collision = root/'released'/relative.parts[0]/datetime.now(timezone.utc).strftime('%Y-%m-%d')/Path(*relative.parts[1:])
+                    collision = root/'released'/relative
                     collision.parent.mkdir(parents=True)
                     collision.write_bytes(b'OTHER FIXTURE; MUST NOT OVERWRITE')
                     report = process_requests(root, root/'released')

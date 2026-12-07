@@ -67,7 +67,7 @@ four episode pairs/eight verified outputs. Its final basenames are:
 08 - Star Trek TOS - S01E04 - OriginalVFX.mkv
 ```
 
-The existing TV/date/series/season directories remain unchanged. Position is
+The TV/series/season directory layout is unaffected. Position is
 local to the exact-disc manifest, not a new box-wide episode numbering scheme.
 It changes neither extraction order nor Jellyfin display order. Jellyfin's
 handling of this prefix has not been qualified.
