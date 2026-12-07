@@ -1,0 +1,6 @@
+{
+ "photo": "987d15",
+ "condition": "main",
+ "done_reason": "aborted-loop",
+ "raw": "{\n\"category\": \"tv\",\n\"title\": \"Star Trek: Deep Space Nine\",\n\"series\": \"Star Trek: Deep Space Nine\",\n\"series_year\": 1993,\n\"season\": 2,\n\"disc\": 2,\n\"disc_total\": 5,\n\"disc_total_scope\": \"season\",\n\"episodes\": [5, 8],\n\"episode_titles\": [\"The Maquis\", \"Duet\"],\n\"episode_names\": {\"5\": \"The Maquis\", \"8\": \"Duet\"},\n\"extras\": [\"Commentary\", \"Behind the Scenes\"],\n\"artist\": \"CBS\",\n\"album\": \"Star Trek: Deep Space Nine\",\n\"author\": \"Various\",\n\"book\": \"Star Trek: Deep Space Nine\",\n\"narrator\": \"Various\",\n\"performer\": \"Various\",\n\"tracks\": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],\n\"track_titles\": {\"1\": \"The Maquis\", \"2\": \"Duet\", \"3\": \"The Maquis\", \"4\": \"Duet\", \"5\": \"The Maquis\", \"6\": \"Duet\", \"7\": \"The Maquis\", \"8\": \"Duet\", \"9\": \"The Maquis\", \"10\": \"Duet\", \"11\": \"The Maquis\", \"12\": \"Duet\"},\n\"part\": 2,\n\"year\": 1993,\n\"edition\": \"DVD\",\n\"edition_descriptors\": [\"Full Frame\", \"Stereo\"],\n\"visible_text\": \"Star Trek: Deep Space Nine, Disc 2, Episodes 5-8, PG, 12, 182 min., Full Frame, Stereo, 1993, 1993, 1993, 1993, 1993, 1993, 1993, 1993, 199"
+}

@@ -1,0 +1,6 @@
+{
+ "photo": "da5744",
+ "condition": "main",
+ "done_reason": "stop",
+ "raw": "{\n\"category\": \"music\",\n\"title\": \"Edition Bach Leipzig\",\n\"artist\": \"Max Pommer\",\n\"album\": \"Die Kunst Der Fuge BWV 1080\",\n\"year\": 1984,\n\"edition\": \"Digital Audio\",\n\"edition_descriptors\": [\"Compact Disc\", \"Digital Recording\"],\n\"visible_text\": \"CAPRICCIO DIGITAL EDITION BACH LEIPZIG DIE KUNST DER FUGE BWV 1080 The Art of the Fugue / L'art de la fugue Canon per augmentationem in contrario motu Canon per augmentationem in contrario motu Neues Bachisches Collegium Musicum Leipzig Max Pommer\",\n\"uncertainties\": [\"All rights reserved. Unauthorised reproduction is a violation of applicable laws.\", \"All Urheberrechte vorbehalten. Kein Verleih. Keine unerlaubte Vervielfältigung. Vermietung. Aufhörung. Sendung. Alle Urheberrechte vorbehalten. Kein Verleih. Keine unerlaubte Vervielfältigung. Vermietung. Aufhörung. Sendung.\"],\n\"ambiguous\": false\n}"
+}

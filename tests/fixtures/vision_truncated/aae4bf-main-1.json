@@ -1,0 +1,6 @@
+{
+ "photo": "aae4bf",
+ "condition": "main",
+ "done_reason": "stop",
+ "raw": "{\n\"category\": \"movie\",\n\"title\": \"Die Odyssee\",\n\"series\": \"N/A\",\n\"series_year\": 0,\n\"season\": 0,\n\"disc\": 1,\n\"disc_total\": 1,\n\"disc_total_scope\": \"release\",\n\"episodes\": [\n1\n],\n\"episode_titles\": [\n\"Die Odyssee\"\n],\n\"episode_names\": {\n\"1\": \"Die Odyssee\"\n},\n\"extras\": [\n],\n\"artist\": \"N/A\",\n\"album\": \"N/A\",\n\"author\": \"N/A\",\n\"book\": \"N/A\",\n\"narrator\": \"N/A\",\n\"performer\": \"N/A\",\n\"tracks\": [\n1\n],\n\"track_titles\": {\n\"1\": \"Die Odyssee\"\n},\n\"part\": 1,\n\"year\": 2010,\n\"edition\": \"N/A\",\n\"edition_descriptors\": [\n\"4K UltraHD\"\n],\n\"visible_text\": \"Die Odyssee\",\n\"uncertainties\": [\n],\n\"ambiguous\": false\n}"
+}

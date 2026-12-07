@@ -1,0 +1,6 @@
+{
+ "photo": "3e97cc",
+ "condition": "main",
+ "done_reason": "aborted-loop",
+ "raw": "{\n\"category\": \"tv\",\n\"title\": \"Star Trek: Voyager\",\n\"series\": \"Star Trek: Voyager\",\n\"series_year\": 1995,\n\"season\": 1,\n\"disc\": 1,\n\"disc_total\": 2,\n\"disc_total_scope\": \"season\",\n\"episodes\": [1, 2],\n\"episode_titles\": [\"1.1\", \"1.2\"],\n\"episode_names\": {\"1.1\": \"Caretaker\", \"1.2\": \"Projections\"},\n\"extras\": [\"1.1\", \"1.2\"],\n\"artist\": \"CBS\",\n\"album\": \"Star Trek: Voyager\",\n\"author\": \"Various\",\n\"book\": \"Star Trek: Voyager\",\n\"narrator\": \"Various\",\n\"performer\": \"Various\",\n\"tracks\": [1, 2],\n\"track_titles\": {\"1\": \"Caretaker\", \"2\": \"Projections\"},\n\"part\": 1,\n\"year\": 1995,\n\"edition\": \"DVD\",\n\"edition_descriptors\": [\"Star Trek: Voyager\", \"Star Trek: Voyager\", \"Star Trek: Voyager\", \"Star Trek: Voyager\", \"Star Trek: Voyager\", \"Star Trek: Voyager\", \"Star Trek: Voyager\", \"Star Trek: Voyager\", \"Star Trek:"
+}

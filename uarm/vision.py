@@ -104,6 +104,16 @@ def _drop_unprinted_titles(result):
                 result[field] = kept
 
 
+# The grammar forces the model to emit every key, so it fills unknown ones with
+# filler. Filler is absence of evidence, never a recognised value.
+PLACEHOLDERS = frozenset(('null', 'none', 'nil', 'n/a', 'na', 'n.a', 'unknown', 'undefined',
+                          'not available', 'not specified', 'unbekannt', '-', '--', '?', 'tbd'))
+
+
+def placeholder(value):
+    return isinstance(value, str) and value.strip().rstrip('.').casefold() in PLACEHOLDERS
+
+
 def validate(data):
     if not isinstance(data, dict):
         raise ValueError('vision response must be an object')
@@ -115,6 +125,8 @@ def validate(data):
         if field in ('season', 'disc', 'disc_total', 'part', 'year', 'series_year'):
             if type(value) is not int or not 0 <= value <= 9999:
                 raise ValueError(f'invalid {field}')
+            if value == 0:
+                continue  # A zero number is filler, not a disc, season or year.
         elif field in ('episodes', 'tracks'):
             if not isinstance(value, list) or len(value) > 200 or any(
                     type(v) is not int or v < 1 for v in value) or len(set(value)) != len(value):
@@ -147,6 +159,8 @@ def validate(data):
                 raise ValueError('invalid ambiguous')
         elif not isinstance(value, str) or len(value) > 200:
             raise ValueError(f'invalid {field}')
+        elif placeholder(value):
+            continue
         elif field == 'category' and value not in ('movie', 'tv', 'music', 'audiobook'):
             raise ValueError('invalid category')
         else:
@@ -154,6 +168,107 @@ def validate(data):
         result[field] = value
     _drop_unprinted_titles(result)
     return result
+
+
+# A truncated answer may only lend complete identity scalars from before the cut.
+# Lists, free text and audio/book fields are schema filler or the loop itself.
+PARTIAL_FIELDS = ('category', 'title', 'series', 'series_year', 'season', 'disc',
+                  'disc_total', 'disc_total_scope')
+_WHITESPACE = ' \t\r\n'
+
+
+def prefix_pairs(text):
+    """Top-level key/value pairs of a possibly cut-off JSON object.
+
+    A pair counts only when its value is closed and followed by ',' or '}'; the
+    final, possibly cut-off pair is never returned (a bare 2 at the end may be a
+    cut-off 21). Returns a list of (key, value).
+    """
+    decoder = json.JSONDecoder()
+    start = text.find('{')
+    if start < 0:
+        return []
+    i, pairs = start + 1, []
+    while True:
+        while i < len(text) and text[i] in _WHITESPACE + ',':
+            i += 1
+        if i >= len(text) or text[i] == '}':
+            return pairs
+        try:
+            key, i = decoder.raw_decode(text, i)
+            while i < len(text) and text[i] in _WHITESPACE:
+                i += 1
+            if not isinstance(key, str) or i >= len(text) or text[i] != ':':
+                return pairs
+            i += 1
+            while i < len(text) and text[i] in _WHITESPACE:
+                i += 1
+            value, i = decoder.raw_decode(text, i)
+        except ValueError:
+            return pairs
+        end = i
+        while end < len(text) and text[end] in _WHITESPACE:
+            end += 1
+        if end >= len(text) or text[end] not in ',}':
+            return pairs
+        pairs.append((key, value))
+
+
+_RANGE = re.compile(r'\b(?:episodes?|folgen?|eps?\.?)\s*(\d{1,3})\s*(?:-|\u2013|\u2014|to|bis)\s*(\d{1,3})\b',
+                    re.IGNORECASE)
+
+
+def printed_episode_range(text):
+    """The one 'EPISODES a-b' range printed in the text, else None (none or conflicting)."""
+    ranges = {(int(a), int(b)) for a, b in _RANGE.findall(text or '')}
+    return next(iter(ranges)) if len(ranges) == 1 and next(iter(ranges))[0] < next(iter(ranges))[1] else None
+
+
+def confirm_episodes(episodes, printed):
+    """Check salvaged episodes against the printed range; return the list or raise ValueError.
+
+    Two entries with a gap are ambiguous (range ends or two episodes) and a list
+    contradicting the cover is a guess; both are dropped. A range is expanded
+    only when the printed text confirms it.
+    """
+    window = printed_episode_range(printed)
+    if window is None:
+        raise ValueError('no printed episode range to confirm')
+    first, last = window
+    full = list(range(first, last + 1))
+    if last - first + 1 > BOUNDS['episodes']:
+        raise ValueError('printed episode range too large')
+    if episodes == full or (len(episodes) >= 2 and episodes[0] == first and episodes[-1] == last
+                            and set(episodes) <= set(full)):
+        return full
+    raise ValueError(f'episodes {episodes} contradict printed {first}-{last}')
+
+
+def salvage(raw, printed=''):
+    """Fields that may be trusted, with lower trust, from a truncated answer.
+
+    Returns {'fields': {...}, 'dropped': {key: reason}}. Never repairs or guesses.
+    `printed` is extra text read from the disc (OCR); the raw answer, including
+    its cut-off tail, is searched as well.
+    """
+    fields, dropped, seen = {}, {}, set()
+    for key, value in prefix_pairs(raw if isinstance(raw, str) else ''):
+        if key in seen:
+            dropped[key] = 'duplicate'
+            fields.pop(key, None)
+            continue
+        seen.add(key)
+        if key not in PARTIAL_FIELDS and key != 'episodes':
+            dropped[key] = 'not salvageable'
+            continue
+        try:
+            checked = validate({key: value})
+            if 'episodes' in checked:
+                checked = {'episodes': confirm_episodes(checked['episodes'], (raw or '') + '\n' + (printed or ''))}
+            fields.update(checked)
+        except ValueError as exc:
+            dropped[key] = str(exc)
+    return {'fields': fields, 'dropped': dropped}
 
 
 def recover(raw):
@@ -186,7 +301,8 @@ def recover(raw):
 
 
 def observe(endpoint, model, images, *, timeout=90, prompt_file=None, max_image_bytes=8 * 1024 * 1024,
-            options=None, keep_alive=0, evidence_text=None, ocr_only=False, prompt=None):
+            options=None, keep_alive=0, evidence_text=None, ocr_only=False, prompt=None,
+            salvage_partial=False):
     """One bounded request; never logs photos or credentials."""
     parsed = urlsplit(endpoint)
     if parsed.scheme != 'http' or parsed.username or parsed.password or parsed.path not in ('', '/') or (
@@ -244,8 +360,14 @@ def observe(endpoint, model, images, *, timeout=90, prompt_file=None, max_image_
     if len(raw) > 262144:
         raise ValueError('oversized model response')
     payload = json.loads(raw)
+    content = payload.get('message', {}).get('content')
     if payload.get('done') is not True or payload.get('done_reason') == 'length':
-        raise ValueError('incomplete vision response')
+        exc = ValueError('incomplete vision response')
+        exc.raw = content[:8000] if isinstance(content, str) else None  # Evidence for the cause.
+        if salvage_partial and not ocr_only and exc.raw:
+            # Observation stays an error: it can never corroborate or release on its own.
+            exc.partial = {**salvage(content, evidence_text or ''), 'done_reason': payload.get('done_reason')}
+        raise exc
     content = payload['message']['content']
     try:
         fields, parsing = ({}, 'raw-ocr') if ocr_only else recover(content)
