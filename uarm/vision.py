@@ -7,6 +7,7 @@ import base64
 import hashlib
 import ipaddress
 import json
+import re
 import time
 import urllib.error
 import urllib.request
@@ -77,6 +78,32 @@ PROMPT = PROMPT.replace('{visible_text}', str(EVIDENCE_LIMIT))
 UNCERTAINTY_LIMIT = 200
 
 
+def _title_key(text):
+    return ' ' + ' '.join(re.sub(r'[\W_]+', ' ', text.casefold()).split()) + ' '
+
+
+def _title_printed(title, haystack):
+    needle = _title_key(title)
+    return needle.strip() != '' and needle in haystack
+
+
+def _drop_unprinted_titles(result):
+    """Titles are optional; keep one only if the same answer's visible_text contains it."""
+    haystack = _title_key(result.get('visible_text', ''))
+    for field in ('episode_titles', 'extras'):
+        if field in result:
+            kept = [t for t in result[field] if _title_printed(t, haystack)]
+            result.pop(field)
+            if kept:
+                result[field] = kept
+    for field in ('episode_names', 'track_titles'):
+        if field in result:
+            kept = {k: t for k, t in result[field].items() if _title_printed(t, haystack)}
+            result.pop(field)
+            if kept:
+                result[field] = kept
+
+
 def validate(data):
     if not isinstance(data, dict):
         raise ValueError('vision response must be an object')
@@ -125,6 +152,7 @@ def validate(data):
         else:
             value = value.strip()
         result[field] = value
+    _drop_unprinted_titles(result)
     return result
 
 
