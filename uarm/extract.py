@@ -13,6 +13,7 @@ import re
 import shutil
 import signal
 import stat
+import subprocess
 import time
 from pathlib import Path
 
@@ -21,6 +22,14 @@ from .scan import IncompleteScanError, parse_info
 
 class ExtractionError(RuntimeError):
     pass
+
+
+class ProcessStalled(ExtractionError):
+    """A child went silent or outran its deadline."""
+
+
+class DriveFault(ExtractionError):
+    """The drive itself is failing: read nothing further from this disc."""
 
 
 def progress(line):
@@ -39,7 +48,7 @@ def progress(line):
 
 
 async def run_process(argv, *, cwd, env=None, timeout=7200, stall=600, on_line=None,
-                      capture=None):
+                      capture=None, on_abort=None):
     """Bound runtime and output silence; terminate the entire child process group."""
     if timeout <= 0 or stall <= 0:
         raise ValueError('positive timeouts required')
@@ -53,11 +62,11 @@ async def run_process(argv, *, cwd, env=None, timeout=7200, stall=600, on_line=N
         while True:
             remain = timeout - (time.monotonic() - started)
             if remain <= 0:
-                raise ExtractionError('process deadline exceeded')
+                raise ProcessStalled('process deadline exceeded')
             try:
                 raw = await asyncio.wait_for(proc.stdout.readline(), timeout=min(stall, remain))
             except asyncio.TimeoutError as exc:
-                raise ExtractionError('process stalled or deadline exceeded') from exc
+                raise ProcessStalled('process stalled or deadline exceeded') from exc
             if not raw:
                 break
             if capture is not None:
@@ -71,10 +80,17 @@ async def run_process(argv, *, cwd, env=None, timeout=7200, stall=600, on_line=N
                 on_line(line)
         remain = timeout - (time.monotonic() - started)
         if remain <= 0:
-            raise ExtractionError('process deadline exceeded')
+            raise ProcessStalled('process deadline exceeded')
         await asyncio.wait_for(proc.wait(), timeout=remain)
     except BaseException as exc:
         error = exc
+        if on_abort:
+            # Stop what the signals below cannot reach (the root-owned
+            # container), or the wait for its output lasts as long as it does.
+            try:
+                await asyncio.to_thread(on_abort)
+            except Exception:
+                pass  # Keep the original reason.
         try:
             os.killpg(proc.pid, signal.SIGTERM)
         except ProcessLookupError:
@@ -89,7 +105,12 @@ async def run_process(argv, *, cwd, env=None, timeout=7200, stall=600, on_line=N
             os.killpg(proc.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
-        await proc.wait()
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=8)
+        except asyncio.TimeoutError:
+            # Uninterruptible drive I/O or an unsignallable child: give up
+            # waiting so the cycle can end and warn the operator.
+            proc._transport.close()
         async def drain():
             while await proc.stdout.read(65536):
                 pass
@@ -197,7 +218,8 @@ def restrict_private_tree(root):
 class MakeMKV:
     def __init__(self, executable='makemkvcon', enabled=False, library_path=None,
                   settings_path=None, cache=1, min_length=0, scan_timeout=1200,
-                  extract_timeout=21600, home=None, container=None):
+                  extract_timeout=21600, home=None, container=None, device=None):
+        self.device = device
         self.executable, self.enabled = executable, enabled
         self.library_path = library_path
         self.settings_path = settings_path
@@ -273,12 +295,16 @@ class MakeMKV:
 
     async def invoke(self, argv, *, cwd, home, timeout, stall, on_line=None, capture=None):
         command, env = self.command(argv, cwd, home)
+        stop = {'on_abort': lambda: self.stop_owned_container(cwd)} if self.container else {}
         try:
-            return await run_process(command, cwd=cwd, env=env,
+            return await run_process(command, cwd=cwd, env=env, **stop,
                                      timeout=timeout, stall=stall, on_line=on_line, capture=capture)
         except BaseException:
             if self.container:
-                await asyncio.to_thread(self.stop_owned_container, cwd)
+                try:
+                    await asyncio.to_thread(self.stop_owned_container, cwd)
+                except (OSError, subprocess.SubprocessError):
+                    pass  # A hung container must not replace the original error.
             raise
         finally:
             if home:
@@ -292,7 +318,6 @@ class MakeMKV:
         text = cid.read_text().strip()
         if not re.fullmatch(r'[0-9a-f]{64}', text):
             return
-        import subprocess
         info = subprocess.run(['sudo', '-n', 'docker', 'inspect', '--format',
             '{{index .Config.Labels "org.uarm.rip.run"}}', text],
             capture_output=True, text=True, timeout=15, check=False)
@@ -411,6 +436,9 @@ class MakeMKV:
             if not line.startswith('PRG'):
                 (head if len(head) < 500 else tail).append(line)
                 self.last_transcript = head + list(tail)
+            if line.startswith('MSG:') and 'Scsi error - HARDWARE ERROR' in line:
+                reason = line[line.index('Scsi error - '):].split("'")[0][:120]
+                raise DriveFault(f'drive reported {reason}')
             event = progress(line)
             if event:
                 events.append(event)
@@ -425,20 +453,31 @@ class MakeMKV:
             if len(files) != 1:
                 raise ExtractionError(('MakeMKV produced no file' if not files else
                     f'MakeMKV produced {len(files)} files instead of one') + '; retained for review')
-            verified = await probe_media(files[0], 'video', expected_duration=expected_duration)
-            target = folder / f'DETAINED_{cycle_id}_source{source_id}.mkv'
-            if files[0] != target:
-                if target.exists() or target.is_symlink():
-                    raise ExtractionError('reserved output already exists')
-                files[0].rename(target)
-            # MakeMKV in the container writes with umask 000; never leave
-            # detained media writable by other users.
-            target.chmod(target.stat().st_mode & 0o755)
-            return target, {**verified, 'process_exit': result['process_exit'],
-                              'progress_events': len(events), 'source_id': source_id}
-        except BaseException:
+        except ExtractionError as exc:
             # Never delete scratch or partial MKVs on failure.
-            raise
+            raise drive_fault(exc, self.device) from exc
+        verified = await probe_media(files[0], 'video', expected_duration=expected_duration)
+        target = folder / f'DETAINED_{cycle_id}_source{source_id}.mkv'
+        if files[0] != target:
+            if target.exists() or target.is_symlink():
+                raise ExtractionError('reserved output already exists')
+            files[0].rename(target)
+        # MakeMKV in the container writes with umask 000; never leave
+        # detained media writable by other users.
+        target.chmod(target.stat().st_mode & 0o755)
+        return target, {**verified, 'process_exit': result['process_exit'],
+                          'progress_events': len(events), 'source_id': source_id}
+
+
+def drive_fault(exc, device):
+    """Tell a failing drive from a title that merely could not be saved."""
+    if isinstance(exc, DriveFault):
+        return exc
+    if isinstance(exc, ProcessStalled):
+        return DriveFault(f'drive stopped responding ({exc})')
+    if device and not Path(device).exists():
+        return DriveFault(f'optical drive disappeared during reading ({exc})')
+    return exc
 
 
 def parse_cd_discid(text):
@@ -479,8 +518,8 @@ def audio_inventory(toc):
 
 
 class AudioCD:
-    def __init__(self, device, enabled=False, *, discid='cd-discid', reader='cdparanoia', encoder='flac'):
-        self.device, self.enabled = device, enabled
+    def __init__(self, device, enabled=False, *, discid='cd-discid', reader='cdparanoia', encoder='flac', speed=0):
+        self.device, self.enabled, self.speed = device, enabled, speed
         self.discid, self.reader, self.encoder = discid, reader, encoder
 
     def require_device(self):
@@ -504,9 +543,16 @@ class AudioCD:
         wav = folder / f'DETAINED_{cycle_id}_source{track}.wav'
         out = folder / f'DETAINED_{cycle_id}_source{track}.flac'
         # Distinct command boundaries; WAV is retained until verified FLAC exists.
+        limit = ['-S', str(self.speed)] if self.speed else []
         try:
-            await run_process([self.reader, '-d', self.device, '--never-skip', str(track), str(wav)],
-                              cwd=folder, timeout=7200, stall=900)
+            # cdparanoia ends no output line while reading: allow a long
+            # track at least real time before calling the drive hung.
+            try:
+                await run_process([self.reader, '-d', self.device, *limit, '--never-skip',
+                                   str(track), str(wav)], cwd=folder, timeout=7200,
+                                  stall=max(900, (expected_duration or 0) + 300))
+            except ExtractionError as exc:
+                raise drive_fault(exc, self.device) from exc
             if not wav.is_file() or wav.stat().st_size <= 44:
                 raise ExtractionError('CDDA reader produced no usable WAV')
             await run_process([self.encoder, '-8', '--verify', '-o', str(out), str(wav)],
