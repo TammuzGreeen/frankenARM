@@ -130,6 +130,17 @@ def qualify_drive(drive, generic, *, root='/sys/class/block', dev_root='/dev',
     return {'drive': str(drive), 'generic': str(generic), 'disc_index': 0}
 
 
+def set_read_speed(drive, speed, *, runner=subprocess.run):
+    """Ask the drive to cap its read speed (CD multiples); refuse to read if it cannot."""
+    try:
+        result = runner(['eject', '-x', str(speed), str(drive)],
+                        capture_output=True, text=True, timeout=15, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise QualificationError('unable to set the configured read speed') from exc
+    if result.returncode != 0:
+        raise QualificationError('drive refused the configured read speed: ' + result.stderr[-160:])
+
+
 def eject_scsi(drive, generic, *, qualify=qualify_drive, runner=subprocess.run,
                reader=None, timeout=5, interval=.25):
     """Bounded non-forced SCSI eject; caller holds the UARM drive lease."""
@@ -370,7 +381,9 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
                                 extract_timeout=config.makemkv_extract_timeout,
                                 home=config.path('makemkv_home') or
                                 state_root / 'private' / 'makemkv-home',
-                                container=container)
+                                container=container, device=str(drive))
+            if config.video_read_speed:
+                set_read_speed(drive, config.video_read_speed)
             attempts = []
             disc_format = None
             problems = []
@@ -416,7 +429,8 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
                      'physical video format unresolved; no ripping attempted.']).strip())
         else:
             extractor = AudioCD(str(drive), enabled=True, discid=config.cd_disc_id,
-                                reader=config.cd_paranoia, encoder=config.flac)
+                                reader=config.cd_paranoia, encoder=config.flac,
+                                speed=config.cd_read_speed)
             scan = state_root / 'scans' / os.urandom(16).hex()
             scan.mkdir(parents=True, exist_ok=False)
             audio_toc = await extractor.toc(scan)
@@ -466,6 +480,7 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
         cycle, plan = await run_real(store, state_root, category, inventory, extractor,
                               recognize or (local_identity if photo else no_identity),
                               drive=str(drive), disc_index=qualified['disc_index'],
+                              read_deadline=scan_started + config.disc_read_timeout,
                                scan_reference=str(scan), snapshot_reference=str(photo) if photo else None,
                                 publish_root=None, photo_disc_confirmed=confirm_photo_disc,
                                 on_disc_reads_finished=on_disc_reads_finished or safe_eject,

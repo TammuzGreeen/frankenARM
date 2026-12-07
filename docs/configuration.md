@@ -72,6 +72,22 @@ deployment checkpoints do not override those production gates.
    validates Compose without starting any service. Set `UARM_WEB_HOST` to an
    explicit trusted interface for LAN access; Basic authentication is not TLS.
 
+## Disc safety
+
+A drive hardware error reported by MakeMKV, a reader that stops responding, or a
+drive that disappears ends all reading of that disc. So does
+`UARM_DISC_READ_TIMEOUT` (default 4 h, counted from the start of the scan).
+Remaining titles are marked failed without being read, one guarded eject is
+attempted (with `UARM_TRAY_AUTO=1`) and the dashboard's last-disc report starts
+with a warning. Titles already verified are kept. Medium errors (scratches) fail
+only their own title.
+
+`UARM_VIDEO_READ_SPEED` and `UARM_CD_READ_SPEED` optionally cap the read speed
+(default `0`: no cap). The video value is passed to `eject -x` in CD multiples;
+if the drive refuses it, the disc is not read. Firmware or MakeMKV may override
+an accepted value, so measure the effect on the actual drive. A cap lowers the
+risk of breaking a damaged disc; it does not make a cracked disc safe.
+
 ## Production host service
 
 Keep `compose.yaml` device-free. Install `deploy/production.env.example` as

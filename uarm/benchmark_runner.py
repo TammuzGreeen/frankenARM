@@ -277,6 +277,11 @@ def disc_outcome(sources, evidence):
     else:
         outcome = 'extracted'
         reason = ' '.join(evidence.get('scan_problems', []))
+    if evidence.get('drive_fault'):
+        tray = ('The disc was ejected.' if evidence.get('tray_open')
+                else 'Remove the disc by hand.')
+        reason = (f"WARNING: reading stopped to protect the disc: {evidence['drive_fault']}. {tray} "
+                  f'Check the disc for cracks and the drive before inserting another. {reason}')
     return {'outcome': outcome, 'reason': reason[:900], 'verified': verified, 'failed': failed,
             'published': states.count('released')}
 

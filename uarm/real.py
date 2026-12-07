@@ -9,6 +9,7 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
+from .extract import DriveFault
 from .scan import extraction_messages
 from .selection import select
 
@@ -55,13 +56,16 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
                        auto_association=False, detention_root=None,
                         category_future=None, presentation_references=None,
                         presentation_timeout=7200, presentation_threads=2,
-                         fallback_space=None, disc_format=None, disc_metadata=None):
+                         fallback_space=None, disc_format=None, disc_metadata=None,
+                         read_deadline=None):
     """Overlap recognition and extraction, but never auto-release real output.
 
     ``extractor`` is a previously qualified MakeMKV or AudioCD instance.
     ``recognize`` receives the cycle ID; observations never create an automatic
     episode-to-source mapping. Partial files remain in detention on every error.
     Passing ``fallback_space`` (production) enables ``technical_fallback``.
+    A ``DriveFault``, or reaching ``read_deadline`` (``time.monotonic``), ends
+    all reading of this disc; the remaining titles are marked failed unread.
     """
     if category not in ('movie', 'tv', 'music', 'audiobook'):
         raise ValueError('unsupported real category')
@@ -166,16 +170,26 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
         path = folder / f'DETAINED_{cycle}_source{source}{extension}'
         store.reserve(cycle, source, path)
         store.source_state(cycle, source, 'writing')
-        try:
+        async def read():
             if category in ('movie', 'tv'):
                 def progress(event):
                     store.record(cycle, f'progress_source_{source}', event)
-                actual, evidence = await extractor.extract(
+                return await extractor.extract(
                     disc_index, source, cycle, folder, on_progress=progress,
                     expected_duration=title.duration)
+            return await extractor.extract(
+                source, cycle, folder, expected_duration=title.duration)
+        try:
+            if read_deadline is None:
+                actual, evidence = await read()
             else:
-                actual, evidence = await extractor.extract(
-                    source, cycle, folder, expected_duration=title.duration)
+                limit = DriveFault('time limit for reading one disc reached')
+                if time.monotonic() >= read_deadline:
+                    raise limit
+                try:
+                    actual, evidence = await asyncio.wait_for(read(), read_deadline - time.monotonic())
+                except asyncio.TimeoutError as exc:
+                    raise limit from exc
             if Path(actual) != path or not path.is_file() or path.is_symlink() or path.stat().st_size == 0:
                 raise ValueError('unexpected, empty or unsafe detained output')
             if (evidence.get('process_exit') != 0 or evidence.get('verified') is not True
@@ -213,6 +227,8 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
                                                  if said.get('messages') else [])])
             store.source_state(cycle, source, 'failed', {'error': detail[:900],
                 **({'makemkv_log': said['log']} if said.get('log') else {})})
+            if isinstance(exc, DriveFault):
+                return str(exc)[:200]
 
     observations = None
     async def findings():
@@ -240,8 +256,19 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
     try:
         # One optical drive cannot safely serve simultaneous extraction commands.
         # Recognition remains independent and overlaps the drive operation.
+        fault = None
         for title in selected:
-            await write(title)
+            if fault is None:
+                fault = await write(title)
+                if fault:
+                    store.record(cycle, 'drive_fault', fault)
+                continue
+            source = title.source_id
+            extension = '.mkv' if video else '.flac'
+            store.reserve(cycle, source, detention / cycle / f'source-{source}' /
+                          f'DETAINED_{cycle}_source{source}{extension}')
+            store.source_state(cycle, source, 'failed',
+                               {'error': 'not read: disc stopped after a drive fault'})
         if on_disc_reads_finished is not None:
             try:
                 await on_disc_reads_finished(cycle)
