@@ -107,9 +107,16 @@ the host and asks for no password.
 Output:
 
 - `/srv/uarm/detained/` — everything not proven safe to publish.
-- `/srv/uarm/released/{movies,tv,music,audiobooks}/YYYY-MM-DD/` — published only
+- `/srv/uarm/released/{movies,tv,music,audiobooks}/` — published only
   with HIGH evidence (an authoritative audio catalogue match, or two-engine
   agreement) and complete technical evidence.
+
+Release paths are copied unchanged into the media library, so they carry no
+date folder. In names, `:` becomes ` - ` and repeated spaces are merged. A
+series, title, artist, album, book or version that differs from an earlier
+release only in case or punctuation reuses the earlier spelling. UARM cannot see
+the NAS library: pin the spelling of a folder created elsewhere in
+`uarm/library_names.json`, which takes precedence over release history.
 
 Open an entry under **Recent cycles** or **History** to see the disc photograph
 beside the engine findings, save a correction (this publishes nothing), and

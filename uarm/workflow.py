@@ -4,7 +4,6 @@ import hashlib
 import os
 import re
 import stat
-from datetime import datetime, timezone
 from pathlib import Path
 
 from .selection import select
@@ -13,10 +12,11 @@ from .selection import select
 def safe_name(value):
     if not isinstance(value, str) or not value.strip():
         raise ValueError('missing identity field')
-    cleaned = re.sub(r'[\\/\x00-\x1f<>:"|?*]+', ' ', value).strip(' .')
+    cleaned = re.sub(r'\s*:+\s*', ' - ', value.strip(' :'))
+    cleaned = ' '.join(re.sub(r'[\\/\x00-\x1f<>"|?*]+', ' ', cleaned).split()).strip(' .')
     if not cleaned or cleaned in ('.', '..'):
         raise ValueError('unsafe name')
-    return cleaned[:120]
+    return cleaned[:120].rstrip(' .')
 
 
 def edition(facts):
@@ -176,16 +176,14 @@ def release(store, cycle, source, root, category, facts, *, simulation=False, dr
             raise ValueError('detained output changed after verification')
         if category in ('music', 'audiobook') and facts.get('track') != source:
             raise ValueError('physical TOC track number differs from source')
-    relative = destination(category, facts, source)
+    from .library_names import established
+    relative = destination(category, established(store, category, facts), source)
     if not simulation and not manual_override and category in ('music', 'audiobook'):
         from .audio_tags import planned_tags
         planned_tags(category, facts)  # Reject incomplete metadata in the preview too.
     # The external publication helper may move the visible file immediately.
     # The immutable database path/history must not depend on it remaining here.
-    target = (root / relative.parts[0] / datetime.now(timezone.utc).strftime('%Y-%m-%d') /
-              Path(*relative.parts[1:]) if not simulation and
-              cycle_evidence.get('execution_mode') == 'production'
-              else root / relative)
+    target = root / relative
     if dry_run:
         if target.exists() or target.is_symlink():
             raise FileExistsError('publication destination already exists')

@@ -73,7 +73,7 @@ class PublicationTests(unittest.TestCase):
                 self.assertEqual(store.source(cycle, 2)['state'], 'released')
                 self.assertEqual(store.cycle(cycle)['state'], 'done')
                 self.assertTrue(Path(store.source(cycle, 2)['released_path']).is_file())
-                self.assertEqual(Path(store.source(cycle, 2)['released_path']).parents[3], root / 'released')
+                self.assertEqual(Path(store.source(cycle, 2)['released_path']).parents[2], root / 'released')
                 self.assertIn('policy_source_2', json.loads(store.cycle(cycle)['evidence']))
 
 

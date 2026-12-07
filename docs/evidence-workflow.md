@@ -40,8 +40,8 @@ more than 12 such titles, or too little free space for their reported sizes plus
 the reserve, none is extracted and the source plan states why.
 
 Normal production releases are stored below
-`/srv/uarm/released/{movies,tv,music,audiobooks}/YYYY-MM-DD/...`.
-Existing older releases remain in place. Final names are exclusively linked,
+`/srv/uarm/released/{movies,tv,music,audiobooks}/...` (no date folder; naming
+rules are in the README). Existing older, dated releases remain in place. Final names are exclusively linked,
 never replaced. Interrupted committed releases retain a pending link; recovery
 removes it only when the final path is confirmed to be the same inode. If an
 external publication helper may have moved the file, the pending link remains

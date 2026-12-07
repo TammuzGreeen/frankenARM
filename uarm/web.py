@@ -27,6 +27,7 @@ from .masterlists import load as load_references
 from .runtime import durable_json, runtime_dir
 from .store import Store
 from .version import consistent, software
+from .library_names import established
 from .workflow import SimulatedExtractor, destination, release, run_simulated
 
 
@@ -977,7 +978,7 @@ class Handler(BaseHTTPRequestHandler):
                             str(release(store, cycle, source, target_root, category, facts,
                                         simulation=simulation, dry_run=True, manual_correction=True))
                             if simulation or web_can_verify else
-                            str(destination(category, facts, source)))
+                            str(destination(category, established(store, category, facts), source)))
                     token = self.server.preview_token(cycle, source, category, facts,
                                                        [current['path'], current['state'], current['evidence']])
                     if self.path == '/api/release':
