@@ -456,7 +456,16 @@ class Handler(BaseHTTPRequestHandler):
                 except (OSError, ValueError):
                     photo = None
             waiting = host_state == 'waiting_for_optical_drive'
-            host = {'state': host_state, 'last_reported_at': monitor_status.get('at'),
+            heartbeat = monitor_status.get('heartbeat_at', monitor_status.get('at'))
+            heartbeat_current = (type(heartbeat) in (int, float) and
+                                 0 <= time.time() - heartbeat <= 30)
+            observed = monitor_status.get('at')
+            drive_ready = (host_state == 'ready_for_disc' and heartbeat_current and
+                           not monitor_status.get('activity') and type(observed) in (int, float) and
+                           0 <= time.time() - observed <= 30)
+            host = {'state': host_state, 'last_reported_at': heartbeat,
+                    'last_state_observed_at': observed, 'heartbeat_current': heartbeat_current,
+                    'drive_ready': drive_ready, 'activity': monitor_status.get('activity'),
                     'drive': None if waiting else monitor_status.get('drive'),
                     'generic': None if waiting else monitor_status.get('generic'),
                     'camera': monitor_status.get('camera'),
@@ -488,11 +497,7 @@ class Handler(BaseHTTPRequestHandler):
                 if isinstance(monitor_status.get('recovery'), list):
                     blockers.extend(message[:180] for message in monitor_status['recovery'][:12]
                                     if isinstance(message, str))
-            if host_state not in ('monitoring', 'ready_for_disc', 'calibrating_empty_tray',
-                                  'disc_detected_settling', 'scanning_and_recognizing',
-                                  'waiting_for_optical_drive', 'storage_unavailable') or (
-                    not isinstance(monitor_status.get('at'), (int, float)) or
-                    time.time() - monitor_status['at'] > 30):
+            if not heartbeat_current:
                 blockers.append('host hardware supervisor is not reporting a current heartbeat')
             with self._store() as store:
                 rows = self._history(store, 5, 0)
@@ -891,6 +896,20 @@ class Handler(BaseHTTPRequestHandler):
                 loop.call_soon_threadsafe(task.cancel)
             self._send({'cancellation_requested': True}, 202)
             return
+        if self.path == '/api/manual/release-corrected':
+            from .manual import release_corrected
+            try:
+                if set(body) != {'cycle'} or not isinstance(body['cycle'], str):
+                    raise ValueError('cycle required; only saved human corrections are used')
+                with self.server.lock, self._store() as store:
+                    result = release_corrected(self.server.state_root, store, body['cycle'],
+                        actor=self.server.config.web_auth_user if self.server.password else 'local-operator')
+                self._send(result, 202)
+            except sqlite3.Error:
+                self._send({'error': 'state storage unavailable; check host results before retrying'}, 409)
+            except (KeyError, OSError, ValueError, TypeError) as exc:
+                self._send({'error': str(exc)[:180]}, 409)
+            return
         if self.path == '/api/manual/publish-all':
             from .manual import publish_all
             try:
@@ -936,6 +955,8 @@ class Handler(BaseHTTPRequestHandler):
                 if set(body) - {'cycle','source_id','action','category','facts'} or not {
                         'cycle','source_id','action'} <= set(body) or type(body['source_id']) is not int:
                     raise ValueError('cycle, source ID and explicit action required')
+                if body['action'] not in ('detain', 'correct', 'publish', 'delete'):
+                    raise ValueError('invalid per-file action')
                 with self._store() as store:
                     row = store.cycle(body['cycle'])
                     if row is None or json.loads(row['evidence']).get('simulated') is not False:

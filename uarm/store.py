@@ -117,8 +117,8 @@ class Store:
                               (cycle, source)).fetchone()
         return dict(row) if row else None
 
-    def set_intent(self, cycle, source, intent, facts=None):
-        if intent not in ('detain', 'correct', 'publish', 'delete'):
+    def set_intent(self, cycle, source, intent, facts=None, *, expected_intent=None):
+        if intent not in ('detain', 'correct', 'publish', 'delete', 'release_corrected'):
             raise ValueError('invalid manual intent')
         with self.db:
             self.db.execute('BEGIN IMMEDIATE')
@@ -130,13 +130,20 @@ class Store:
             if intent != 'detain' and source_row['state'] in ('queued', 'writing'):
                 raise ValueError('media processing must finish before this action')
             previous = self.intent(cycle, source)
+            if expected_intent is not None and previous != expected_intent:
+                raise ValueError('saved human correction changed; refresh before releasing')
             if previous:
                 request_id = json.loads(previous['facts']).get('request_id')
                 if request_id:
                     request_file = self.path.parent / 'manual-requests' / (request_id + '.json')
-                    if intent != 'detain' and request_file.is_file() and json.loads(request_file.read_text()).get(
-                            'state') in ('requested', 'attempted'):
-                        raise ValueError('a host action is already pending; check its status first')
+                    if intent != 'detain' and request_file.is_file():
+                        pending = json.loads(request_file.read_text()).get('state')
+                        # The cycle-level human release can supersede an unstarted
+                        # Correct request. A running host action must finish first.
+                        supersede = (intent == 'release_corrected' and
+                                     previous['intent'] == 'correct' and pending == 'requested')
+                        if pending in ('requested', 'attempted') and not supersede:
+                            raise ValueError('a host action is already pending; check its status first')
             self.db.execute('INSERT INTO source_actions(cycle_id,source_id,intent,facts) '
                 'VALUES(?,?,?,?) ON CONFLICT(cycle_id,source_id) DO UPDATE SET '
                 'intent=excluded.intent,facts=excluded.facts,updated_at=CURRENT_TIMESTAMP',

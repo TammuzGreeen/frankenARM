@@ -12,8 +12,9 @@ from .findings import correct
 from .workflow import destination, release
 
 
-def request(root, store, cycle, source, action, category=None, facts=None, *, actor='local-operator'):
-    if action not in ('detain','correct','publish','delete') or not re.fullmatch('[0-9a-f]{32}', cycle):
+def request(root, store, cycle, source, action, category=None, facts=None, *, actor='local-operator',
+            expected_intent=None):
+    if action not in ('detain','correct','publish','delete','release_corrected') or not re.fullmatch('[0-9a-f]{32}', cycle):
         raise ValueError('invalid manual request')
     row = store.source(cycle, source)
     if not row or row['state'] in ('released', 'deleted', 'deleting'):
@@ -23,7 +24,7 @@ def request(root, store, cycle, source, action, category=None, facts=None, *, ac
         raise ValueError('benchmark media cannot be published')
     if action != 'detain' and row['state'] in ('queued','writing'):
         raise ValueError('media processing must finish before this action')
-    if action in ('correct','publish') and (
+    if action in ('correct','publish','release_corrected') and (
             category not in ('movie','tv','music','audiobook') or
             not isinstance(facts, dict) or facts.get('source_id') != source):
         raise ValueError('explicit category and source-bound identity required')
@@ -33,12 +34,63 @@ def request(root, store, cycle, source, action, category=None, facts=None, *, ac
     store.set_intent(cycle, source, action, {
         'request_id': identifier if action != 'detain' else None,
         'category':category, 'facts':facts or {}, 'actor':actor,
-        'outstanding_technical': json.loads(row['evidence']) if action == 'publish' else None})
+        'outstanding_technical': json.loads(row['evidence']) if action == 'publish' else None},
+        expected_intent=expected_intent)
     if action == 'detain':
         return {'state':'detained', 'cycle':cycle, 'source_id':source}
     folder = Path(root) / 'manual-requests'
     durable_json(folder / (identifier + '.json'), {'id':identifier, **payload})
     return {'state':'requested', 'id': identifier}
+
+
+def release_corrected(root, store, cycle, *, actor='local-operator'):
+    """Explicit human authority for saved source identities, never a technical override."""
+    row = store.cycle(cycle)
+    if not row or row['state'] not in ('review', 'done'):
+        raise ValueError('cycle is not ready for release')
+    scope = json.loads(row['evidence'])
+    if scope.get('simulated') is not False or scope.get('execution_mode') == 'benchmark':
+        raise ValueError('real detained cycle required')
+    items = []
+    for source in store.sources(cycle):
+        sid = source['source_id']
+        item = {'source_id': sid}
+        if sid in scope.get('source_plan', {}).get('deferred', []):
+            items.append({**item, 'state': 'skipped', 'reason': 'deferred source left untouched'})
+            continue
+        if source['state'] not in ('complete', 'released'):
+            items.append({**item, 'state': 'skipped', 'reason': 'source is not technically complete'})
+            continue
+        try:
+            intent = store.intent(cycle, sid)
+            if source['state'] == 'released' and (not intent or intent['intent'] != 'release_corrected'):
+                items.append({**item, 'state': 'completed', 'path': source['released_path']})
+                continue
+            if not intent or intent['intent'] not in ('correct', 'publish', 'release_corrected'):
+                raise ValueError('saved human source correction required; detention is not overridden')
+            saved = json.loads(intent['facts'])
+            if intent['intent'] == 'release_corrected':
+                previous = Path(root) / 'manual-requests' / (saved['request_id'] + '.json')
+                if previous.is_file() and not previous.is_symlink():
+                    result = json.loads(previous.read_text())
+                    # Repeat clicks observe the same action, including failures.
+                    # A new source correction is needed to change/retry it.
+                    items.append({**item, **{k: result[k] for k in
+                        ('id', 'state', 'reason', 'path') if k in result}})
+                    continue
+                raise ValueError('host request unavailable; inspect before retrying')
+            category, facts = saved['category'], saved['facts']
+            if facts.get('source_id') != sid:
+                raise ValueError('saved human correction is not source-bound')
+            destination(category, facts, sid)
+            if category in ('music', 'audiobook'):
+                planned_tags(category, facts)
+            result = request(root, store, cycle, sid, 'release_corrected', category, facts,
+                             actor=actor, expected_intent=intent)
+            items.append({**item, **result})
+        except (ValueError, KeyError, TypeError, OSError) as exc:
+            items.append({**item, 'state': 'blocked', 'reason': str(exc)[:180]})
+    return {'items': items}
 
 
 def publish_all(root, store, cycle, category, facts, *, actor='local-operator'):
@@ -90,15 +142,18 @@ def apply(root, store, entry, publish_root):
     if action == 'delete':
         from .deletion import delete
         return delete(store, entry)
-    if action == 'correct' and row['state'] != 'complete':
+    if action in ('correct', 'release_corrected') and row['state'] != 'complete':
         return {'state':'detained', 'reason':'technical verification incomplete; correction retained'}
     facts, category = entry['facts'], entry['category']
     target = release(store, cycle, source, publish_root, category, facts,
-        manual_correction=True, manual_override=action == 'publish', request_id=entry['id'])
+        manual_correction=True, manual_override=action == 'publish', request_id=entry['id'],
+        human_release=action == 'release_corrected')
     store.record(cycle, 'manual_release_' + str(source), {
         'action':action, 'path':str(target), 'category':category, 'facts':facts,
         'outstanding_technical': json.loads(row['evidence']) if action == 'publish' else None,
-        'request_id':entry['id'], 'actor':entry.get('actor')})
+        'request_id':entry['id'], 'actor':entry.get('actor'),
+        **({'identity_authority': 'saved-human-correction',
+            'presentation_manifest_bypassed': True} if action == 'release_corrected' else {})})
     return {'state':'completed', 'path':str(target)}
 
 
