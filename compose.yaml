@@ -1,0 +1,79 @@
+name: uarm-local
+services:
+  web:
+    build:
+      context: .
+      network: host
+    image: uarm-local:dev
+    network_mode: host
+    command: ["python", "-m", "uarm.web"]
+    env_file:
+      - path: .env
+        required: false
+    read_only: true
+    # SQLite spills large sorts to a temp file; the root filesystem is read-only.
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=64m"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    user: "${UARM_CONTAINER_UID:-1000}:${UARM_CONTAINER_GID:-1000}"
+    environment:
+      UARM_STATE: /state
+      UARM_HARDWARE_ENABLED: "0"
+    volumes:
+      - ${UARM_STATE:-./state}:/state
+    restart: unless-stopped
+    # Docker bridge on this host is unavailable; host networking is a workaround.
+    # Set UARM_WEB_HOST in .env to an explicit trusted interface for LAN access.
+    # No Docker socket or device is mounted.
+    # No ARM mounts, camera, optical or production media mapping.
+  engram:
+    profiles: [engram]
+    image: ghcr.io/jsakkos/engram:v0.44.0@sha256:6f9e2f42de4bfbaf9118e205ff71dffca18e906c8cb53fdeea96f60ed363d901
+    network_mode: host
+    # The upstream image's CMD hardcodes 0.0.0.0:8000 and ignores HOST/PORT.
+    command: ["uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "${UARM_ENGRAM_PORT:-18737}"]
+    environment:
+      PUID: "${UARM_CONTAINER_UID:-1000}"
+      PGID: "${UARM_CONTAINER_GID:-1000}"
+      MAKEMKV_SKIP_INSTALL: "1"
+      DEBUG: "false"
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, SETUID, SETGID]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 4g
+    cpus: 2
+    volumes:
+      - ${UARM_STATE:-./state}/engram/config:/config
+      - ${UARM_STATE:-./state}/engram/staging:/staging
+      - ${UARM_STATE:-./state}/engram/watch:/watch
+      - ${UARM_STATE:-./state}/engram/library/movies:/media/movies
+      - ${UARM_STATE:-./state}/engram/library/tv:/media/tv
+    restart: unless-stopped
+    # Deliberately no devices, UARM originals, ARM paths or shared photo mounts.
+    # Fingerprint contribution defaults ON upstream: disable in Engram settings
+    # before submitting any copied media; verify persisted value via API.
+  ollama-bridge:
+    profiles: [ollama-bridge]
+    build:
+      context: .
+      network: host
+    image: uarm-local:dev
+    command: ["python", "-m", "uarm.ollama_bridge"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    user: "${UARM_CONTAINER_UID:-1000}:${UARM_CONTAINER_GID:-1000}"
+    restart: unless-stopped
+    environment:
+      UARM_OLLAMA_UPSTREAM: ${UARM_OLLAMA_UPSTREAM:-}
+      UARM_OLLAMA_BRIDGE_PORT: ${UARM_OLLAMA_BRIDGE_PORT:-18738}
+      UARM_OLLAMA_BRIDGE_TIMEOUT: ${UARM_OLLAMA_BRIDGE_TIMEOUT:-1200}
+    ports:
+      - "127.0.0.1:${UARM_OLLAMA_BRIDGE_PORT:-18738}:${UARM_OLLAMA_BRIDGE_PORT:-18738}"
+    networks: [private-ollama]
+    # Only this new UARM service joins the existing Ollama network. No devices,
+    # state, credentials or unrelated service modifications.
+networks:
+  private-ollama:
+    external: true
+    name: ${UARM_OLLAMA_DOCKER_NETWORK:-uarm-ollama-not-configured}

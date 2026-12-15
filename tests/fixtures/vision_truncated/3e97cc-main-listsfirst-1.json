@@ -1,0 +1,6 @@
+{
+ "photo": "3e97cc",
+ "condition": "main-listsfirst",
+ "done_reason": "aborted-loop",
+ "raw": "{\n\"visible_text\": \"STAR TREK VOYAGER\",\n\"uncertainties\": [\"Disc 1: Episodes 1-4\"],\n\"episode_titles\": [\"Disc 1: Episodes 1-4\"],\n\"episode_names\": {\"1\": \"Disc 1: Episodes 1-4\"},\n\"extras\": [],\n\"episodes\": [1, 2, 3, 4],\n\"tracks\": [1, 2, 3, 4],\n\"category\": \"tv\",\n\"series\": \"Star Trek: Voyager\",\n\"series_year\": 1995,\n\"season\": 1,\n\"disc\": 1,\n\"disc_total\": 2,\n\"disc_total_scope\": \"season\",\n\"artist\": \"CBS\",\n\"album\": \"Star Trek: Voyager\",\n\"author\": \"Various\",\n\"book\": \"Star Trek: Voyager\",\n\"narrator\": \"Various\",\n\"performer\": \"Various\",\n\"track_titles\": {\"1\": \"Disc 1: Episodes 1-4\"},\n\"part\": 1,\n\"year\": 1995,\n\"edition\": \"DVD\",\n\"edition_descriptors\": [\"Disc 1: Episodes 1-4\", \"Star Trek: Voyager\", \"CBS\", \"Various\", \"Various\", \"Various\", \"Various\", \"Various\", \"Various\", \"Various\", \"Various\", \"Various\", \"Various\","
+}

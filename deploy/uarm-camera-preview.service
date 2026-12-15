@@ -1,0 +1,14 @@
+[Unit]
+Description=UARM shared native MJPEG camera
+
+[Service]
+Type=simple
+WorkingDirectory=%h/projects/UARM/state/deployed
+Environment=PYTHONPATH=%h/projects/UARM/state/.camera-deps:%h/projects/UARM/state/deployed
+ExecStart=/usr/bin/python3 -m uarm.live_camera --socket %h/projects/UARM/state/camera-preview.sock --camera /dev/video0
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=10
+
+[Install]
+WantedBy=default.target

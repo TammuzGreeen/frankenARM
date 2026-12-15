@@ -1,0 +1,18 @@
+[Unit]
+Description=UARM autonomous optical-drive supervisor
+After=uarm-camera-preview.service
+Wants=uarm-camera-preview.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/projects/UARM/state/deployed
+Environment=PYTHONPATH=%h/projects/UARM/state/.camera-deps:%h/projects/UARM/state/deployed
+EnvironmentFile=%h/projects/UARM/state/production.env
+ExecStart=/usr/bin/python3 -m uarm.benchmark_runner start
+UMask=0022
+Restart=on-failure
+RestartSec=30
+TimeoutStopSec=40
+
+[Install]
+WantedBy=default.target

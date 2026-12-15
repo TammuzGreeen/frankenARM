@@ -1,0 +1,11 @@
+# Applied on top of ../compose.yaml by deploy/deploy.sh: web and the model relay.
+services:
+  ollama-bridge:
+    image: uarm-web:${UARM_BUILD_COMMIT:?use deploy/deploy.sh}
+  web:
+    image: uarm-web:${UARM_BUILD_COMMIT:?use deploy/deploy.sh}
+    environment:
+      UARM_WEB_HOST: ${UARM_WEB_HOST:?set in state/production.env}
+      UARM_OLLAMA_URL: ${UARM_OLLAMA_URL:?set in state/production.env}
+      UARM_RECOGNITION_PROFILE: ${UARM_RECOGNITION_PROFILE:?set in state/production.env}
+      UARM_ENGRAM_ENABLED: "0"
