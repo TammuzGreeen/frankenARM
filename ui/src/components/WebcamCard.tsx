@@ -12,6 +12,9 @@ export function WebcamCard({ streamAvailable, captureActive }: { streamAvailable
   const [loaded, setLoaded] = useState(false)
   const [failed, setFailed] = useState(false)
   const [src, setSrc] = useState<string | null>(null)
+  const [hasFrozenFrame, setHasFrozenFrame] = useState(false)
+  const image = useRef<HTMLImageElement>(null)
+  const frozen = useRef<HTMLCanvasElement>(null)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const wanted = streamAvailable && !captureActive && !paused
 
@@ -20,6 +23,7 @@ export function WebcamCard({ streamAvailable, captureActive }: { streamAvailable
     if (!wanted) { setSrc(null); setLoaded(false); return }
     const connect = () => {
       setFailed(false)
+      setLoaded(false)
       setSrc(`/api/camera/live?t=${Date.now()}`)
       timer.current = setTimeout(connect, RECONNECT_MS)
     }
@@ -37,12 +41,27 @@ export function WebcamCard({ streamAvailable, captureActive }: { streamAvailable
   }
   const live = view === 'live' || view === 'loading' || view === 'error'
 
+  const togglePaused = () => {
+    if (!paused) setHasFrozenFrame(false)
+    if (!paused && frozen.current && image.current?.naturalWidth) {
+      // Copy before removing src: pausing must both freeze the visible frame and
+      // disconnect the browser preview without touching host camera acquisition.
+      frozen.current.width = image.current.naturalWidth
+      frozen.current.height = image.current.naturalHeight
+      frozen.current.getContext('2d')?.drawImage(image.current, 0, 0)
+      setHasFrozenFrame(true)
+    }
+    setPaused(p => !p)
+  }
+
   return (
     <Card>
       <div className="relative aspect-video w-full bg-page">
-        {src && <img src={src} alt="Live camera view of the drive tray" onLoad={() => setLoaded(true)} onError={() => setFailed(true)}
+        {src && <img key={src} ref={image} src={src} alt="Live camera view of the drive tray" onLoad={() => setLoaded(true)} onError={() => { setLoaded(false); setFailed(true) }}
           className="absolute inset-0 size-full object-contain" />}
-        {message[view] && (
+        <canvas ref={frozen} aria-label="Paused camera frame" role="img" hidden={!paused || !hasFrozenFrame}
+          className="absolute inset-0 size-full object-contain" />
+        {message[view] && !(paused && hasFrozenFrame) && (
           <div className="absolute inset-0 grid place-items-center gap-1 text-center text-[13px] text-fg-muted" role="status">
             <div className="grid justify-items-center gap-2">{view === 'unavailable' ? <VideoOff size={22} /> : <Video size={22} />}{message[view]}</div>
           </div>
@@ -50,7 +69,7 @@ export function WebcamCard({ streamAvailable, captureActive }: { streamAvailable
       </div>
       <div className="flex items-center justify-between bg-surface px-4 py-2">
         <span className="flex items-center gap-2 text-[14px] text-fg-2"><Video size={16} />{paused ? 'Camera paused' : 'Live camera'}</span>
-        <button type="button" onClick={() => setPaused(p => !p)} aria-label={paused ? 'Resume camera preview' : 'Pause camera preview'}
+        <button type="button" onClick={togglePaused} aria-label={paused ? 'Resume camera preview' : 'Pause camera preview'}
           className="grid size-11 place-items-center rounded-btn text-fg-2 hover:bg-interactive">
           {paused ? <Play size={18} /> : <Pause size={18} />}
         </button>
