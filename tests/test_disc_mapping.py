@@ -10,13 +10,15 @@ from uarm.masterlists import load
 from uarm.store import Store
 
 ROOT = Path(__file__).resolve().parents[1]
+STATE = ROOT / 'state'
+STATE.mkdir(exist_ok=True)
 LABELS = {'2': 'Star Trek Season 1: Disc 4', '32': 'STAR_TREK_S1D4'}
 
 
 def titles(lists):
     rows = []
     for index, (playlist, minutes) in enumerate(lists):
-        rows.append({'source_id': index, 'attributes': {'9': f'0:{minutes}:30', '16': playlist}})
+        rows.append({'source_id': index, 'attributes': {'9': f'0:{minutes:02d}:30', '16': playlist}})
     return rows
 
 
@@ -121,6 +123,20 @@ class DiscMappingTests(unittest.TestCase):
         self.assertEqual((result['status'], result['rows']), ('ambiguous_reference', []))
         self.assertEqual(len(result['candidates']), 2)
 
+    def test_special_requires_explicit_unique_scanned_reference(self):
+        for selector, expected in ((None, []), ('missing.mpls', []), ('00009.mpls', [8])):
+            ref = s1d4_fixture()
+            ref['descriptive_disc']['catalogue_items'][-1]['playlist'] = selector
+            result = propose(evidence(), [ref])
+            self.assertEqual(result['extra_rows'][0]['sources'], expected)
+            self.assertEqual(len(result['scanned_playlists']), 6)
+        ref['descriptive_disc']['catalogue_items'].append(
+            {'kind': 'Extras', 'title': 'Another special', 'playlist': '00009.mpls'})
+        self.assertEqual([r['sources'] for r in propose(evidence(), [ref])['extra_rows']], [[], []])
+        ref['descriptive_disc']['catalogue_items'].pop()
+        ambiguous = evidence([*MAIN, ('00009.mpls', 2)])
+        self.assertEqual(propose(ambiguous, [ref])['extra_rows'][0]['sources'], [])
+
     def test_invalid_angle_rule_is_ignored(self):
         ref = s1d4_fixture()
         ref['descriptive_disc']['angle_versions'] = ['enhanced', 'bogus']
@@ -135,7 +151,7 @@ class DiscMappingTests(unittest.TestCase):
 
 class ConfirmTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = tempfile.TemporaryDirectory(dir=STATE)
         self.store = Store(Path(self.tmp.name) / 'uarm.db').__enter__()
         self.cycle = self.store.create('/dev/sr0', 'movie', evidence())
         self.store.state(self.cycle, 'review')
@@ -177,6 +193,10 @@ class ConfirmTests(unittest.TestCase):
             {**self.body, 'season': 0},
             {**self.body, 'extra': 1},
             {**self.body, 'assignments': []},
+            {**self.body, 'assignments': [{'kind': 'extra', 'sources': [99], 'title': 'Special'}]},
+            {**self.body, 'assignments': [{'kind': 'extra', 'sources': [8], 'title': 'Special', 'number': 1}]},
+            {**self.body, 'assignments': [*self.body['assignments'],
+                                        {'kind': 'extra', 'sources': [0, 1], 'title': 'Special'}]},
         ]
         for body in bad:
             with self.subTest(body=body), self.assertRaises(ValueError):
@@ -230,7 +250,7 @@ class ConfirmTests(unittest.TestCase):
 
 class CategoryRefinementTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = tempfile.TemporaryDirectory(dir=STATE)
         self.store = Store(Path(self.tmp.name) / 'uarm.db').__enter__()
 
     def tearDown(self):

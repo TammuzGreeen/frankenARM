@@ -3,6 +3,7 @@ import base64
 import hashlib
 import json
 import os
+import subprocess
 import tempfile
 import threading
 import time
@@ -128,6 +129,49 @@ class WebTests(unittest.TestCase):
         imported = self.post('/api/masterlists/import', {'text': yaml_text, 'format': 'yaml'})
         self.assertEqual(imported['publication_status'], 'unverified; no publication authority')
         self.assertIn('yaml-fixture', [r['id'] for r in self.get('/api/masterlists')['items']])
+
+    def test_confirm_click_saves_episodes_and_special_end_to_end(self):
+        """Synthetic import -> HTTP proposal -> actual UI submit -> HTTP -> DB."""
+        for disc, (explicit, select) in enumerate(((True, False), (False, True), (False, False)), 4):
+            with self.subTest(explicit=explicit, select=select):
+                document = {'id': f'fixture-special-{disc}', 'facts': {
+                    'media_type': 'tv', 'series': 'Star Trek', 'season': 1,
+                    'disc': disc}, 'provenance': ['test-only'],
+                    'episode_names': {'14': 'Balance of Terror', '15': 'Shore Leave'},
+                    'descriptive_disc': {'playlist_map': {'00000.mpls': 15, '00001.mpls': 14},
+                        'catalogue_items': [{'kind': 'Extras', 'title': 'Special',
+                                             **({'playlist': '00009.mpls'} if explicit else {})}]}}
+                self.post('/api/masterlists/import', {'document': document})
+                titles = [{'source_id': i, 'attributes': {'9': '0:50:30', '16': f'0000{i // 2}.mpls'}}
+                          for i in range(4)]
+                titles += [{'source_id': 4, 'attributes': {'9': '0:02:30', '16': '00009.mpls'}}]
+                with Store(Path(self.tmp.name) / 'uarm.db') as store:
+                    cycle = store.create('/dev/fixture', 'movie', {'simulated': False,
+                        'video_metadata_observations': {'scan': {'titles': titles}},
+                        'video_catalogue_search': {'parsed': {'identity': 'Star Trek',
+                            'season': 1, 'disc': disc}}})
+                    store.state(cycle, 'review')
+                run = subprocess.run(['node', str(STATE.parent / 'tests/test_disc_mapping_ui.js'),
+                    '--api', self.base, cycle, '[4]' if explicit else '',
+                    '[4]' if select else ''], capture_output=True, text=True, timeout=20)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                displayed = json.loads(run.stdout)['assignments']
+                assigned = explicit or select
+                self.assertEqual([a['number'] for a in displayed], [15, 14] + ([None] if assigned else []))
+                with Store(Path(self.tmp.name) / 'uarm.db') as store:
+                    row = store.cycle(cycle)
+                    saved = json.loads(row['evidence'])
+                    mapping = saved['operator_mapping']
+                    self.assertEqual([a['sources'] for a in mapping['assignments']],
+                                     [[0, 1], [2, 3]] + ([[4]] if assigned else []))
+                    if assigned:
+                        self.assertEqual(mapping['assignments'][-1]['title'], 'Special')
+                        self.assertEqual(mapping['assignments'][-1]['kind'], 'extra')
+                    self.assertEqual(saved['operator_findings']['facts']['episodes'], [14, 15])
+                    self.assertFalse(mapping['authoritative_for_publication'])
+                    self.assertEqual(store.sources(cycle), [])
+                    self.assertEqual(row['state'], 'review')
+                    self.assertNotIn('presentation_manifest', saved)
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(dir=STATE)

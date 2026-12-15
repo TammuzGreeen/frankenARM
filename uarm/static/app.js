@@ -411,10 +411,9 @@ async function discMapping(job, parent) {
       inputs[key] = input; item.appendChild(input);
     }
     element('p', proposal.note || '', form).className = proposal.status === 'proposed' ? 'muted' : 'bad';
-    if (proposal.extras?.length) element('p', `Catalogue also lists extras (not assigned to any title): ${proposal.extras.join(' · ')}`, form).className = 'muted';
     if (proposal.source) element('p', `Proposal from ${proposal.source.kind} ${proposal.source.reference_id}${proposal.source.url ? ' · ' + proposal.source.url : ''}. Not verified against this disc.`, form).className = 'muted';
     const confirmed = job.evidence.operator_mapping;
-    const rows = proposal.rows.length ? proposal.rows : (confirmed?.assignments || proposal.playlists.map(p => ({...p, title: '', number: null, versions: {}})));
+    const rows = proposal.rows.length ? proposal.rows : (confirmed?.assignments?.filter(a => a.kind !== 'extra') || proposal.playlists.map(p => ({...p, title: '', number: null, versions: {}})));
     const lines = [];
     for (const row of rows) {
       const line = element('div', '', form);
@@ -432,6 +431,19 @@ async function discMapping(job, parent) {
       }
       lines.push({row, title, number, versions});
     }
+    const extras = [];
+    for (const row of (confirmed?.assignments?.filter(a => a.kind === 'extra') || proposal.extra_rows || [])) {
+      const line = element('label', `Special / extra: ${row.title}`, form);
+      const source = document.createElement('select'); source.title = `Source for ${row.title}`;
+      element('option', 'Unassigned — select a scanned source', source).value = '';
+      for (const scanned of proposal.scanned_playlists || []) {
+        element('option', `${scanned.playlist} · sources ${scanned.sources.join('/')} · ${Math.round(scanned.duration_seconds / 60)} min`, source).value = JSON.stringify(scanned.sources);
+      }
+      source.value = row.sources.length ? JSON.stringify(row.sources) : '';
+      line.appendChild(source);
+      extras.push({row, source});
+    }
+    if (extras.length) element('p', 'Unassigned specials are not saved. Select their source to include them in this confirmation.', form).className = 'muted';
     const button = element('button', confirmed ? 'Confirm again' : 'Confirm episodes', form); button.type = 'submit';
     const message = element('p', confirmed ? `Confirmed ${new Date(confirmed.at).toLocaleString()}. Episode numbers are needed before a title can be published.` : 'Saving does not publish anything. Angle labels are not verified against footage.', form);
     message.setAttribute('role', 'status');
@@ -441,6 +453,9 @@ async function discMapping(job, parent) {
         const assignments = lines.filter(l => l.title.value.trim()).map(l => ({sources: l.row.sources,
           title: l.title.value.trim(), number: l.number.value ? Number(l.number.value) : null,
           versions: Object.fromEntries(Object.entries(l.versions).map(([source, select]) => [source, select.value]))}));
+        for (const {row, source} of extras) if (source.value) assignments.push({
+          kind: 'extra', sources: JSON.parse(source.value), title: row.title, number: null, versions: {},
+        });
         await api('/api/disc-mapping/confirm', {method: 'POST', headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({cycle: job.id, series: inputs.series.value.trim(), season: Number(inputs.season.value),
             disc: Number(inputs.disc.value), assignments})});
