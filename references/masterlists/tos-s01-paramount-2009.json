@@ -356,7 +356,11 @@
         },
         "runtime_note": "Catalogue runtimes (US 2009 listing, unverified) are all different and match the four scanned playlist durations, which suggests playlist order is not episode order on this disc either. Hint only; the operator confirms each row."
       },
-      "runtime_hint_source": "https://m.blu-ray.com/movies/Star-Trek-The-Original-Series-Season-1-Blu-ray/4189 via AILA-369 Researcher; search-snippet runtimes, unverified"
+      "runtime_hint_source": "https://m.blu-ray.com/movies/Star-Trek-The-Original-Series-Season-1-Blu-ray/4189 via AILA-369 Researcher; search-snippet runtimes, unverified",
+      "playlist_map": {
+        "00000.mpls": 16
+      },
+      "playlist_map_source": "Engram job 19 (0.726, 6/10 chunks) + manual confirmation by Linus, AILA-380"
     },
     {
       "id": "s1d5",

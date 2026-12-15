@@ -50,10 +50,23 @@ class ReconciledCatalogueTests(unittest.TestCase):
         self.assertEqual(s1d1['descriptive_disc']['playlist_map'],
                          {'00000.mpls': 3, '00001.mpls': 1, '00002.mpls': 4, '00003.mpls': 2})
         self.assertEqual([ref['id'] for ref in self.refs if 'playlist_map' in ref['descriptive_disc']],
-                         ['tos_s01_paramount_2009_catalogue/s1d1'])  # only where evidence exists
+                         ['tos_s01_paramount_2009_catalogue/s1d1',
+                          'tos_s01_paramount_2009_catalogue/s1d4'])  # only where evidence exists
         menagerie = next(ref for ref in self.refs if ref['id'].endswith('/s1d3'))
         self.assertEqual(menagerie['episode_names']['11'], 'The Menagerie, Part I')
         self.assertEqual(menagerie['episode_names']['12'], 'The Menagerie, Part II')
+
+    def test_s1d4_proposal_maps_only_the_confirmed_galileo_seven_playlist(self):
+        s1d4 = next(ref for ref in self.refs if ref['id'].endswith('/s1d4'))
+        disc = s1d4['descriptive_disc']
+        self.assertEqual(disc['playlist_map'], {'00000.mpls': 16})  # 00000 -> E16
+        self.assertEqual(s1d4['episode_names']['16'], 'The Galileo Seven')
+        for playlist in ('00001.mpls', '00002.mpls', '00003.mpls'):
+            self.assertNotIn(playlist, disc['playlist_map'])  # no Engram result yet
+        self.assertIn('AILA-380', disc['playlist_map_source'])
+        self.assertIn('manual confirmation by Linus', disc['playlist_map_source'])
+        self.assertFalse(s1d4['trusted'])  # descriptive prior only, nothing published
+        self.assertEqual(s1d4['sources'], {})
 
     def test_vfx_rule_and_owned_pressing_are_descriptive_priors_only(self):
         for ref in self.refs:
