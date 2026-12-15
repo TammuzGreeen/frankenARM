@@ -40,7 +40,10 @@ export function CurrentJobCard({ status, job, overview, onChanged }: {
   const [notice, setNotice] = useState<{ text: string; bad?: boolean } | null>(null)
   const [publishing, setPublishing] = useState(false)
   const [lastJob, setLastJob] = useState<string | null>(null)
-  if (job?.id !== lastJob) { setLastJob(job?.id ?? null); setOpen(false); setNotice(null); setPublishing(false) }
+  // Compare the same sentinel we store: undefined !== null would repeatedly
+  // reset state before the first poll (and whenever the drive has no job).
+  const jobId = job?.id ?? null
+  if (jobId !== lastJob) { setLastJob(jobId); setOpen(false); setNotice(null); setPublishing(false) }
 
   const who = job ? identity(job) : { title: emptyMessage(status), subtitle: '' }
   const finished = job !== null && !job.active
