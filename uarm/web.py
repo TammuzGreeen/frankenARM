@@ -276,6 +276,31 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _serve_ui(self, path):
+        """Built v0.4 UI (uarm/static/ui); the legacy console at / stays untouched."""
+        root = (Path(__file__).parent / 'static' / 'ui').resolve()
+        rel = path.removeprefix('/ui').lstrip('/')
+        static = rel.startswith('assets/') or rel in ('manifest.webmanifest', 'icon.svg')
+        target = (root / rel).resolve() if static else root / 'index.html'
+        if root not in target.parents or not target.is_file():
+            self._send({'error': 'ui not built'}, 404)
+            return
+        data = target.read_bytes()
+        kind = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
+                '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml',
+                '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2'}.get(
+                    target.suffix, 'application/octet-stream')
+        self.send_response(200)
+        self.send_header('Content-Type', kind)
+        self.send_header('Cache-Control', 'no-store' if not static or not rel.startswith('assets/')
+                         else 'public, max-age=31536000, immutable')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('Content-Security-Policy',
+                         "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:")
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     def do_GET(self):
         if not self._authorized():
             return
@@ -385,6 +410,14 @@ class Handler(BaseHTTPRequestHandler):
                         self._send({'error': 'host preview unavailable'}, 503)
                     except OSError:
                         pass
+            return
+        if route.path == '/api/ui/overview':
+            from .ui_api import overview
+            with self._store() as store:
+                self._send(overview(store))
+            return
+        if route.path == '/ui' or route.path.startswith('/ui/'):
+            self._serve_ui(route.path)
             return
         if route.path == '/':
             data = (Path(__file__).parent / 'static' / 'index.html').read_bytes()

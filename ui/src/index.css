@@ -1,0 +1,33 @@
+@import 'tailwindcss';
+@import '@fontsource-variable/geist';
+@import '@fontsource-variable/geist-mono';
+
+/* Semantic design tokens (UARM v0.4, dark). Components use these names only. */
+@theme {
+  --font-sans: 'Geist Variable', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'Geist Mono Variable', ui-monospace, monospace;
+  --color-page: #09090b;
+  --color-app: #121214;
+  --color-surface: #232325;
+  --color-interactive: #242426;
+  --color-border: #353538;
+  --color-border-strong: #454548;
+  --color-fg: #f4f4f5;
+  --color-fg-2: #b4b4ba;
+  --color-fg-muted: #71717a;
+  --color-track: #303035;
+  --color-progress: #60a5fa;
+  --color-ok: #4ade80;
+  --color-wait: #eab308;
+  --color-err: #ef4444;
+  --color-publish: #15803d;
+  --radius-card: 14px;
+  --radius-btn: 10px;
+}
+
+html, body { background: var(--color-page); color: var(--color-fg); font-family: var(--font-sans); font-size: 15px; }
+body { margin: 0; -webkit-font-smoothing: antialiased; overflow-wrap: anywhere; }
+:focus-visible { outline: 2px solid var(--color-progress); outline-offset: 2px; }
+.tnum { font-variant-numeric: tabular-nums; }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+@keyframes indet { 0% { transform: translateX(-100%); } 100% { transform: translateX(350%); } }
