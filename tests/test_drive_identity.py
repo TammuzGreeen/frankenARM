@@ -32,8 +32,8 @@ class FakeDrive:
         self.name = name
         self.device = self.usb / ('scsi-' + name)
         self.device.mkdir(exist_ok=True)
-        (self.device / 'vendor').write_text('ASUS    \n')
-        (self.device / 'model').write_text('BW-16D1HT\n')
+        (self.device / 'vendor').write_text('HL-DT-ST\n')
+        (self.device / 'model').write_text('BD-RE BU40N\n')
         link = self.device / 'generic'
         link.unlink(missing_ok=True)
         link.symlink_to(self.devroot / generic)
@@ -44,7 +44,7 @@ class FakeDrive:
 
     def listing(self):
         return ('MSG:1005,0,1,"MakeMKV started","%1 started","MakeMKV"\n'
-                f'DRV:0,2,999,12,"BD-RE ASUS BW-16D1HT 3.01 {self.reported}",'
+                f'DRV:0,2,999,12,"BD-RE BU40N 1.05 {self.reported}",'
                 f'"A \\"QUOTED\\", DISC","{self.devroot / self.name}"\n'
                 'DRV:1,256,999,0,"","",""\nTCOUNT:0\n')
 
@@ -102,7 +102,7 @@ class DriveIdentityTests(unittest.TestCase):
 
     def test_missing_unparsable_or_ambiguous_entry_is_refused(self):
         node = self.drive.pair()[0]
-        entry = f'DRV:0,2,999,12,"BD-RE ASUS BW-16D1HT 3.01 {SERIAL}","","{node}"\n'
+        entry = f'DRV:0,2,999,12,"BD-RE BU40N 1.05 {SERIAL}","","{node}"\n'
         for output in ('', 'TCOUNT:0\n', entry.replace(node, node + '9'),
                        entry.replace('999,', ''), entry.rstrip()[:-1], entry * 2,
                        f'DRV:0,2,999,12,"","","{node}"\n'):
@@ -188,7 +188,7 @@ class DriveIdentityTests(unittest.TestCase):
     def test_wrong_model_or_generic_node_is_not_probed(self):
         (self.drive.device / 'model').write_text('OTHER\n')
         self.refused('differs from approved')
-        (self.drive.device / 'model').write_text('BW-16D1HT\n')
+        (self.drive.device / 'model').write_text('BD-RE BU40N\n')
         (self.drive.devroot / 'sg0').unlink()
         self.refused('identity unavailable')
         self.assertEqual(self.drive.commands, [])

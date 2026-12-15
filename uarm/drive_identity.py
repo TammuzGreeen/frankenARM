@@ -15,6 +15,10 @@ _DRV = re.compile(r'DRV:\d+,\d+,\d+,\d+,' + ','.join([_QUOTED] * 3))
 _confirmed = {}
 
 
+# sysfs (vendor, model) of the approved mechanism; the firmware serial still decides.
+APPROVED_MODEL = ('HL-DT-ST', 'BD-RE BU40N')
+
+
 class DriveIdentityError(ValueError):
     pass
 
@@ -94,7 +98,7 @@ def resolve(serial, *, install=None, image=None, state=None, sysroot=Path('/sys/
         generic = (drive / 'device' / 'generic').resolve(strict=True)
         node = devroot / drive.name
         generic_node = devroot / generic.name
-        if (vendor != 'ASUS' or model != 'BW-16D1HT' or
+        if ((vendor, model) != APPROVED_MODEL or
                 not re.fullmatch(r'sg[0-9]+', generic.name) or
                 generic_node.parent != devroot or not node.exists() or
                 not generic_node.exists()):

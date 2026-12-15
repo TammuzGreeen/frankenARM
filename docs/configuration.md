@@ -104,8 +104,14 @@ retries. Every status report names the running commit, recognition profile and
 whether Engram is enabled.
 When the approved optical drive is disconnected the host service stays alive,
 reports **Waiting for optical drive**, and retries without manual activation.
-`UARM_DRIVE_SERIAL` pins the historically observed ASUS BW-16D1HT firmware
-serial `KLUK3TA3337`. The drive's JMicron JMS578 USB bridge reports the
+`UARM_DRIVE_SERIAL` pins the firmware serial of the approved drive, an
+HL-DT-ST BD-RE BU40N (firmware 1.05), which replaced the failed ASUS BW-16D1HT.
+Read the serial from the `DRV:` line of `makemkvcon -r info disc:9999`
+(last word of the drive name) and set it; the old ASUS serial no longer matches.
+The BU40N cannot close its tray by command (`CDROMCLOSETRAY` and SCSI
+START STOP UNIT load are rejected); when the guarded close fails the monitor
+reports `tray_manual_close` and waits for the operator to push the tray in.
+The older drive's JMicron JMS578 USB bridge reported the
 placeholder `0123456789ABCDEF` to udev and does not pass SCSI VPD pages
 `0x80`/`0x83` through, so the serial is read from the drive list of
 `makemkvcon -r info disc:9999`, run in the device-limited

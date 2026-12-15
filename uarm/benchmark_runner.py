@@ -19,7 +19,7 @@ from .hardware import (DriveLease, checked_snapshot, eject_scsi, qualify_drive, 
                        rip_once)
 from .masterlists import load as load_masterlists
 from .runtime import InsertionGate, durable_json, free_space_report, is_storage_error, runtime_dir
-from .tray import LinuxTrayReader
+from .tray import LinuxTrayReader, TrayTransitionError
 from .version import software
 from .recognition import two_engines, uses_configured_engines
 from .vision import two_local
@@ -667,7 +667,14 @@ async def run_forever(*, makemkv, makemkv_settings, ollama, models, engram,
                     report_status({'state': 'tray_closing',
                         'photo': monitor.gate.photo.name, 'tray_action': 'close',
                         'operator_action': 'tray closing; waiting for the disc to spin up'})
-                    action = await asyncio.to_thread(LinuxTrayReader(drive).command, 'close')
+                    try:
+                        action = await asyncio.to_thread(LinuxTrayReader(drive).command, 'close')
+                    except (TrayTransitionError, OSError):
+                        # Slim drives (e.g. BU40N) cannot close the tray by command.
+                        report_status({'state': 'tray_manual_close',
+                            'photo': monitor.gate.photo.name,
+                            'operator_action': 'tray did not close automatically; push the tray closed by hand'})
+                        continue
                     durable_json(state / 'tray-last-action.json', {**action, 'at': time.time(),
                         'photo': monitor.gate.photo.name, 'drive': drive})
                     report_status({'state': 'tray_closing',

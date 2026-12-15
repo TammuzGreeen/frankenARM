@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from uarm.benchmark_runner import run_forever, wait_for_readiness
 from uarm.config import load
+from uarm.tray import TrayTransitionError
 
 
 STATE = Path(__file__).resolve().parents[1] / 'state'
@@ -75,7 +76,14 @@ class SupervisorIntegrationTests(unittest.TestCase):
     def test_audio_disc_starts_vision_only_when_the_rip_asks_for_it(self):
         self.run_one_cycle(fail=False, media=100, extra={'UARM_METADATA_PROVIDER': 'musicbrainz'})
 
-    def run_one_cycle(self, *, fail, eject_error=None, media=101, extra=None):
+    def test_tray_that_cannot_close_waits_for_a_manual_close_and_continues(self):
+        seen = {}
+        self.run_one_cycle(fail=False, close_error=TrayTransitionError('close', 2, 2), seen=seen)
+        self.assertEqual(seen['after_failed_close']['state'], 'tray_manual_close')
+        self.assertIn('by hand', seen['after_failed_close']['operator_action'])
+
+    def run_one_cycle(self, *, fail, eject_error=None, media=101, extra=None,
+                      close_error=None, seen=None):
         with tempfile.TemporaryDirectory(dir=STATE) as temporary:
             root = Path(temporary)
             (root / 'snapshots').mkdir()
@@ -107,6 +115,8 @@ class SupervisorIntegrationTests(unittest.TestCase):
 
                 def command(self, action):
                     events.append(action)
+                    if close_error:
+                        raise close_error
                     return {'action': action, 'observed_status': 1}
 
             class Monitor:
@@ -124,6 +134,9 @@ class SupervisorIntegrationTests(unittest.TestCase):
                     if self.steps == 3:
                         return 'disc_photo_captured'
                     if self.steps == 4:
+                        if close_error:  # The operator pushes the tray in by hand.
+                            seen['after_failed_close'] = json.loads(
+                                (root / 'runtime' / 'monitor-status.json').read_text())
                         return await self.process(photo)
                     if self.steps == 5:
                         completed.update(json.loads(
