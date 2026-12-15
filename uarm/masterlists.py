@@ -166,6 +166,36 @@ def import_helper(repository, folder):
     return imports
 
 
+def import_document(document, folder, name=None):
+    """The reviewed masterlist import (web and operator tool): validate, never overwrite.
+
+    The stored document keeps its original provenance losslessly. The import-
+    file prefix is an explicit unverified policy gate, not approval.
+    """
+    import uuid
+    from .runtime import durable_json
+    folder = Path(folder)
+    if folder.is_symlink():
+        raise ValueError('unsafe masterlist root')
+    if not isinstance(document, dict):
+        raise ValueError('masterlist must be an object')
+    name = name or 'import-' + uuid.uuid4().hex + '.json'
+    if not re.fullmatch(r'import-[a-z0-9][a-z0-9-]{0,80}\.json', name):
+        raise ValueError('invalid import file name')
+    refs = expand(document, 'web-import')
+    if not refs or len(refs) > 100:
+        raise ValueError('empty or oversized masterlist')
+    folder.mkdir(parents=True, exist_ok=True)
+    existing = {ref['id'] for ref in load(folder)}
+    if any(ref['id'] in existing for ref in refs):
+        raise ValueError('masterlist ID already exists; no overwrite')
+    target = folder / name
+    if target.exists() or target.is_symlink():
+        raise ValueError('masterlist file already exists; no overwrite')
+    durable_json(target, dict(document))
+    return {'file': name, 'references': len(refs)}
+
+
 def compare(reference, observations):
     """Descriptive match only: broad franchise ≠ independent series proof."""
     facts = reference.get('facts', {})

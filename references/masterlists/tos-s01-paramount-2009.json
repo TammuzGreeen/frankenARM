@@ -5,7 +5,9 @@
   "season": 1,
   "edition": "Paramount 2009 seven-disc Season 1 Blu-ray; ISBN 9781415748060",
   "edition_name": "External catalogue edition; physical pressing not established",
-  "title_aliases": ["Star Trek TOS"],
+  "title_aliases": [
+    "Star Trek TOS"
+  ],
   "approved": false,
   "reference_origin": {
     "kind": "external-catalogue",
@@ -13,64 +15,574 @@
     "url": "https://aadl.org/catalog/record/10289134",
     "accessed": "2026-12-06",
     "independence": "external-to-uarm",
-    "fields": ["series", "season", "disc", "edition", "media_type"],
+    "fields": [
+      "series",
+      "season",
+      "disc",
+      "edition",
+      "media_type"
+    ],
     "description": "Ann Arbor District Library bibliographic record: Season 1, Paramount 2009, seven Blu-ray discs, ISBN and per-disc contents. Not derived from a UARM scan.",
     "limitations": "Does not identify the user's 20-disc box pressing, optical volume labels, source IDs, angle/VFX identities or current-disc contents."
   },
   "provenance": [
     "Bibliographic catalogue facts transcribed from AADL record 10289134 on 2026-12-06.",
     "TOS S1D1 through TOS S1D7 are generated canonical review names requested by the operator, not observed optical labels or independent observations.",
-    "Disc positions and contents below are external catalogue inventory, not current-scan source-to-episode assignments."
+    "Disc positions and contents below are external catalogue inventory, not current-scan source-to-episode assignments.",
+    "AILA-370 (2026-12-15): episode numbers added in original NBC aired order from https://en.wikipedia.org/wiki/Star_Trek:_The_Original_Series_season_1; they are descriptive catalogue numbers, not a scanned-source assignment.",
+    "AILA-370: linked as candidate inventory for the owned edition tos_de_2019_ean_5053083086268; per-disc owned-pressing evidence is recorded separately under owned_pressing.",
+    "AILA-370: angle_versions carries the operator-confirmed VFX order rule as a proposal prior only."
   ],
   "discs": [
     {
-      "id": "s1d1", "number": 1, "canonical_name": "TOS S1D1",
+      "id": "s1d1",
+      "number": 1,
+      "canonical_name": "TOS S1D1",
       "edition": "Paramount 2009 Season 1 Blu-ray; ISBN 9781415748060",
       "catalogue_source": "https://aadl.org/catalog/record/10289134",
-      "observed_volume_labels": [],
-      "catalogue_contents": ["The Man Trap", "Charlie X", "Where No Man Has Gone Before", "The Naked Time"]
+      "observed_volume_labels": [
+        "STAR_TREK_S1D1"
+      ],
+      "catalogue_contents": [
+        "The Man Trap",
+        "Charlie X",
+        "Where No Man Has Gone Before",
+        "The Naked Time"
+      ],
+      "episodes": [
+        {
+          "number": 1,
+          "title": "The Man Trap"
+        },
+        {
+          "number": 2,
+          "title": "Charlie X"
+        },
+        {
+          "number": 3,
+          "title": "Where No Man Has Gone Before"
+        },
+        {
+          "number": 4,
+          "title": "The Naked Time"
+        }
+      ],
+      "catalogue_items": [
+        {
+          "kind": "episode",
+          "title": "The Man Trap"
+        },
+        {
+          "kind": "episode",
+          "title": "Charlie X"
+        },
+        {
+          "kind": "episode",
+          "title": "Where No Man Has Gone Before"
+        },
+        {
+          "kind": "episode",
+          "title": "The Naked Time"
+        },
+        {
+          "kind": "Extras",
+          "title": "Special Features"
+        }
+      ],
+      "angle_versions": [
+        "enhanced",
+        "original"
+      ],
+      "vfx_order_rule_ref": "vfx_order_rule",
+      "owned_pressing": {
+        "edition_id": "tos_de_2019_ean_5053083086268",
+        "status": "physically_corroborated_inventory",
+        "optical_labels": [
+          {
+            "value": "STAR_TREK_S1D1",
+            "attribute": "CINFO:32",
+            "cycle": "9280aafa39c7479298eb224e88fcdafc"
+          }
+        ],
+        "printed_artwork": {
+          "source": "operator (Linus), AILA-293 comment 01a24b91-927c-78e5-9a98-fd297ed480a0",
+          "printed_identifier": "EU 117796 BLB1 V2",
+          "classification_code": "VFD 12507",
+          "printed_inventory": [
+            "The Man Trap",
+            "Charlie X",
+            "Where No Man Has Gone Before",
+            "The Naked Time",
+            "Special Features"
+          ]
+        },
+        "playlist_order_note": "S1D1 title cards showed playlists 00000-00003 hold E03, E01, E04, E02: playlist order is not episode order."
+      },
+      "playlist_map": {
+        "00000.mpls": 3,
+        "00001.mpls": 1,
+        "00002.mpls": 4,
+        "00003.mpls": 2
+      },
+      "playlist_map_source": "Title cards of the retained S1D1 outputs, cycle 9280aafa39c7479298eb224e88fcdafc (AILA-293 comment 01a24c2e-b312-73db-9dac-540f27e6b4d4): playlists 00000-00003 hold E03, E01, E04, E02. Proposal prior only."
     },
     {
-      "id": "s1d2", "number": 2, "canonical_name": "TOS S1D2",
+      "id": "s1d2",
+      "number": 2,
+      "canonical_name": "TOS S1D2",
       "edition": "Paramount 2009 Season 1 Blu-ray; ISBN 9781415748060",
       "catalogue_source": "https://aadl.org/catalog/record/10289134",
       "observed_volume_labels": [],
-      "catalogue_contents": ["The Enemy Within", "Mudd's Women", "What Are Little Girls Made Of?", "Miri", "Dagger of the Mind"]
+      "catalogue_contents": [
+        "The Enemy Within",
+        "Mudd's Women",
+        "What Are Little Girls Made Of?",
+        "Miri",
+        "Dagger of the Mind"
+      ],
+      "episodes": [
+        {
+          "number": 5,
+          "title": "The Enemy Within"
+        },
+        {
+          "number": 6,
+          "title": "Mudd's Women"
+        },
+        {
+          "number": 7,
+          "title": "What Are Little Girls Made Of?"
+        },
+        {
+          "number": 8,
+          "title": "Miri"
+        },
+        {
+          "number": 9,
+          "title": "Dagger of the Mind"
+        }
+      ],
+      "catalogue_items": [
+        {
+          "kind": "episode",
+          "title": "The Enemy Within"
+        },
+        {
+          "kind": "episode",
+          "title": "Mudd's Women"
+        },
+        {
+          "kind": "episode",
+          "title": "What Are Little Girls Made Of?"
+        },
+        {
+          "kind": "episode",
+          "title": "Miri"
+        },
+        {
+          "kind": "episode",
+          "title": "Dagger of the Mind"
+        }
+      ],
+      "angle_versions": [
+        "enhanced",
+        "original"
+      ],
+      "vfx_order_rule_ref": "vfx_order_rule",
+      "owned_pressing": {
+        "edition_id": "tos_de_2019_ean_5053083086268",
+        "status": "candidate_unapproved",
+        "note": "Inventory taken from this external catalogue; not yet observed on the owned pressing."
+      }
     },
     {
-      "id": "s1d3", "number": 3, "canonical_name": "TOS S1D3",
+      "id": "s1d3",
+      "number": 3,
+      "canonical_name": "TOS S1D3",
       "edition": "Paramount 2009 Season 1 Blu-ray; ISBN 9781415748060",
       "catalogue_source": "https://aadl.org/catalog/record/10289134",
       "observed_volume_labels": [],
-      "catalogue_contents": ["The Corbomite Maneuver", "The Menagerie, Parts 1-2", "The Conscience of the King"]
+      "catalogue_contents": [
+        "The Corbomite Maneuver",
+        "The Menagerie, Parts 1-2",
+        "The Conscience of the King"
+      ],
+      "episodes": [
+        {
+          "number": 10,
+          "title": "The Corbomite Maneuver"
+        },
+        {
+          "number": 11,
+          "title": "The Menagerie, Part I"
+        },
+        {
+          "number": 12,
+          "title": "The Menagerie, Part II"
+        },
+        {
+          "number": 13,
+          "title": "The Conscience of the King"
+        }
+      ],
+      "catalogue_items": [
+        {
+          "kind": "episode",
+          "title": "The Corbomite Maneuver"
+        },
+        {
+          "kind": "episode",
+          "title": "The Menagerie, Part I"
+        },
+        {
+          "kind": "episode",
+          "title": "The Menagerie, Part II"
+        },
+        {
+          "kind": "episode",
+          "title": "The Conscience of the King"
+        }
+      ],
+      "angle_versions": [
+        "enhanced",
+        "original"
+      ],
+      "vfx_order_rule_ref": "vfx_order_rule",
+      "owned_pressing": {
+        "edition_id": "tos_de_2019_ean_5053083086268",
+        "status": "candidate_unapproved",
+        "note": "Inventory taken from this external catalogue; not yet observed on the owned pressing."
+      }
     },
     {
-      "id": "s1d4", "number": 4, "canonical_name": "TOS S1D4",
+      "id": "s1d4",
+      "number": 4,
+      "canonical_name": "TOS S1D4",
       "edition": "Paramount 2009 Season 1 Blu-ray; ISBN 9781415748060",
       "catalogue_source": "https://aadl.org/catalog/record/10289134",
-      "observed_volume_labels": [],
-      "catalogue_contents": ["Balance of Terror", "Shore Leave", "The Galileo Seven", "The Squire of Gothos"]
+      "observed_volume_labels": [
+        "STAR_TREK_S1D4"
+      ],
+      "catalogue_contents": [
+        "Balance of Terror",
+        "Shore Leave",
+        "The Galileo Seven",
+        "The Squire of Gothos"
+      ],
+      "episodes": [
+        {
+          "number": 14,
+          "title": "Balance of Terror",
+          "runtime_hint": "0:50:32"
+        },
+        {
+          "number": 15,
+          "title": "Shore Leave",
+          "runtime_hint": "0:50:31"
+        },
+        {
+          "number": 16,
+          "title": "The Galileo Seven",
+          "runtime_hint": "0:50:30"
+        },
+        {
+          "number": 17,
+          "title": "The Squire of Gothos",
+          "runtime_hint": "0:50:41"
+        }
+      ],
+      "catalogue_items": [
+        {
+          "kind": "episode",
+          "title": "Balance of Terror"
+        },
+        {
+          "kind": "episode",
+          "title": "Shore Leave"
+        },
+        {
+          "kind": "episode",
+          "title": "The Galileo Seven"
+        },
+        {
+          "kind": "episode",
+          "title": "The Squire of Gothos"
+        },
+        {
+          "kind": "Extras",
+          "title": "Special Features"
+        }
+      ],
+      "angle_versions": [
+        "enhanced",
+        "original"
+      ],
+      "vfx_order_rule_ref": "vfx_order_rule",
+      "owned_pressing": {
+        "edition_id": "tos_de_2019_ean_5053083086268",
+        "status": "optical_label_observed",
+        "optical_labels": [
+          {
+            "value": "STAR_TREK_S1D4",
+            "attribute": "CINFO:32",
+            "cycle": "69e0b02ae0e643c3b2501b2f0755b894"
+          },
+          {
+            "value": "Star Trek Season 1: Disc 4",
+            "attribute": "CINFO:2",
+            "cycle": "69e0b02ae0e643c3b2501b2f0755b894"
+          }
+        ],
+        "printed_artwork": {
+          "source": "machine vision read of the disc photo, cycle 69e0b02ae0e643c3b2501b2f0755b894 (OCR-level text, not operator-confirmed)",
+          "classification_code": "VFD 12634",
+          "printed_inventory": [
+            "Balance of Terror",
+            "Shore Leave",
+            "The Galileo Seven",
+            "The Squire of Gothos",
+            "Special Features"
+          ]
+        },
+        "scan_structure": {
+          "cycle": "69e0b02ae0e643c3b2501b2f0755b894",
+          "main_playlists": {
+            "00000.mpls": "0:50:30",
+            "00001.mpls": "0:50:32",
+            "00002.mpls": "0:50:41",
+            "00003.mpls": "0:50:31"
+          },
+          "angles_per_playlist": 2
+        },
+        "runtime_note": "Catalogue runtimes (US 2009 listing, unverified) are all different and match the four scanned playlist durations, which suggests playlist order is not episode order on this disc either. Hint only; the operator confirms each row."
+      },
+      "runtime_hint_source": "https://m.blu-ray.com/movies/Star-Trek-The-Original-Series-Season-1-Blu-ray/4189 via AILA-369 Researcher; search-snippet runtimes, unverified"
     },
     {
-      "id": "s1d5", "number": 5, "canonical_name": "TOS S1D5",
+      "id": "s1d5",
+      "number": 5,
+      "canonical_name": "TOS S1D5",
       "edition": "Paramount 2009 Season 1 Blu-ray; ISBN 9781415748060",
       "catalogue_source": "https://aadl.org/catalog/record/10289134",
       "observed_volume_labels": [],
-      "catalogue_contents": ["Arena", "Tomorrow Is Yesterday", "Court Martial", "The Return of the Archons"]
+      "catalogue_contents": [
+        "Arena",
+        "Tomorrow Is Yesterday",
+        "Court Martial",
+        "The Return of the Archons"
+      ],
+      "episodes": [
+        {
+          "number": 18,
+          "title": "Arena"
+        },
+        {
+          "number": 19,
+          "title": "Tomorrow Is Yesterday"
+        },
+        {
+          "number": 20,
+          "title": "Court Martial"
+        },
+        {
+          "number": 21,
+          "title": "The Return of the Archons"
+        }
+      ],
+      "catalogue_items": [
+        {
+          "kind": "episode",
+          "title": "Arena"
+        },
+        {
+          "kind": "episode",
+          "title": "Tomorrow Is Yesterday"
+        },
+        {
+          "kind": "episode",
+          "title": "Court Martial"
+        },
+        {
+          "kind": "episode",
+          "title": "The Return of the Archons"
+        }
+      ],
+      "angle_versions": [
+        "enhanced",
+        "original"
+      ],
+      "vfx_order_rule_ref": "vfx_order_rule",
+      "owned_pressing": {
+        "edition_id": "tos_de_2019_ean_5053083086268",
+        "status": "candidate_unapproved",
+        "note": "Inventory taken from this external catalogue; not yet observed on the owned pressing."
+      }
     },
     {
-      "id": "s1d6", "number": 6, "canonical_name": "TOS S1D6",
+      "id": "s1d6",
+      "number": 6,
+      "canonical_name": "TOS S1D6",
       "edition": "Paramount 2009 Season 1 Blu-ray; ISBN 9781415748060",
       "catalogue_source": "https://aadl.org/catalog/record/10289134",
       "observed_volume_labels": [],
-      "catalogue_contents": ["Space Seed", "A Taste of Armageddon", "This Side of Paradise", "The Devil in the Dark"]
+      "catalogue_contents": [
+        "Space Seed",
+        "A Taste of Armageddon",
+        "This Side of Paradise",
+        "The Devil in the Dark"
+      ],
+      "episodes": [
+        {
+          "number": 22,
+          "title": "Space Seed"
+        },
+        {
+          "number": 23,
+          "title": "A Taste of Armageddon"
+        },
+        {
+          "number": 24,
+          "title": "This Side of Paradise"
+        },
+        {
+          "number": 25,
+          "title": "The Devil in the Dark"
+        }
+      ],
+      "catalogue_items": [
+        {
+          "kind": "episode",
+          "title": "Space Seed"
+        },
+        {
+          "kind": "episode",
+          "title": "A Taste of Armageddon"
+        },
+        {
+          "kind": "episode",
+          "title": "This Side of Paradise"
+        },
+        {
+          "kind": "episode",
+          "title": "The Devil in the Dark"
+        }
+      ],
+      "angle_versions": [
+        "enhanced",
+        "original"
+      ],
+      "vfx_order_rule_ref": "vfx_order_rule",
+      "owned_pressing": {
+        "edition_id": "tos_de_2019_ean_5053083086268",
+        "status": "candidate_unapproved",
+        "note": "Inventory taken from this external catalogue; not yet observed on the owned pressing."
+      }
     },
     {
-      "id": "s1d7", "number": 7, "canonical_name": "TOS S1D7",
+      "id": "s1d7",
+      "number": 7,
+      "canonical_name": "TOS S1D7",
       "edition": "Paramount 2009 Season 1 Blu-ray; ISBN 9781415748060",
       "catalogue_source": "https://aadl.org/catalog/record/10289134",
       "observed_volume_labels": [],
-      "catalogue_contents": ["Errand of Mercy", "The Alternative Factor", "The City on the Edge of Forever", "Operation: Annihilate!"]
+      "catalogue_contents": [
+        "Errand of Mercy",
+        "The Alternative Factor",
+        "The City on the Edge of Forever",
+        "Operation: Annihilate!"
+      ],
+      "episodes": [
+        {
+          "number": 26,
+          "title": "Errand of Mercy"
+        },
+        {
+          "number": 27,
+          "title": "The Alternative Factor"
+        },
+        {
+          "number": 28,
+          "title": "The City on the Edge of Forever"
+        },
+        {
+          "number": 29,
+          "title": "Operation: Annihilate!"
+        }
+      ],
+      "catalogue_items": [
+        {
+          "kind": "episode",
+          "title": "Errand of Mercy"
+        },
+        {
+          "kind": "episode",
+          "title": "The Alternative Factor"
+        },
+        {
+          "kind": "episode",
+          "title": "The City on the Edge of Forever"
+        },
+        {
+          "kind": "episode",
+          "title": "Operation: Annihilate!"
+        }
+      ],
+      "angle_versions": [
+        "enhanced",
+        "original"
+      ],
+      "vfx_order_rule_ref": "vfx_order_rule",
+      "owned_pressing": {
+        "edition_id": "tos_de_2019_ean_5053083086268",
+        "status": "candidate_unapproved",
+        "note": "Inventory taken from this external catalogue; not yet observed on the owned pressing."
+      }
     }
-  ]
+  ],
+  "numbering": "aired-NBC",
+  "numbering_source": {
+    "url": "https://en.wikipedia.org/wiki/Star_Trek:_The_Original_Series_season_1",
+    "accessed": "2026-12-15",
+    "decision": "Operator decision on AILA-293 (comment 01a24b91-927c-78e5-9a98-fd297ed480a0): original NBC aired order."
+  },
+  "owned_edition": {
+    "id": "tos_de_2019_ean_5053083086268",
+    "ean": "5053083086268",
+    "packaging_code": "DE141971BSVR1",
+    "released": "2019-12-05",
+    "distributor": "Universal Pictures Germany",
+    "media": {
+      "blu_rays": 20,
+      "seasons": 3,
+      "regular_episodes": 79,
+      "season_disc_counts": {
+        "1": 7,
+        "2": 7,
+        "3": 6
+      }
+    },
+    "source": "Operator-supplied box observation (Linus), AILA-293 comment 01a24b94-bc5b-7e0f-8376-d2cf78df8176; edition record tos_de_2019_ean_5053083086268.edition.json schema 0.2-draft (AILA-293 comment 01a24c2b-41b6-710a-beb0-4a79301057bc).",
+    "relationship": "This external catalogue is the candidate disc inventory for the owned German 20-disc box. Same disc count per season (7 + 7 + 6 = 20) and 79 regular episodes; same_edition is not established. Each disc records its own owned-pressing evidence separately.",
+    "same_edition": false,
+    "authorizes_publication": false
+  },
+  "vfx_order_rule": {
+    "applies_to": "all regular-episode discs of seasons 1-3 of tos_de_2019_ean_5053083086268",
+    "rule": "Within each episode playlist, the first version (angle 1) is EnhancedVFX and the second (angle 2) is OriginalVFX.",
+    "angle_versions": [
+      "enhanced",
+      "original"
+    ],
+    "status": "operator_confirmed_prior",
+    "source": {
+      "by": "Linus (operator)",
+      "comments": [
+        "AILA-293 01a24be9-1b6a-7235-b4a3-27edd7dbcfc3",
+        "AILA-293 01a24c2a-6c33-7b16-a44f-3b05197d2609"
+      ],
+      "quote": "first is alwas enhanced vfx, second original; use this as reference for the whole three season masterlist"
+    },
+    "use": "Prefills the angle labels of an operator confirmation proposal only. Not a footage comparison, not a source mapping and not publication authority; the operator confirms every label.",
+    "authorizes_publication": false
+  }
 }
