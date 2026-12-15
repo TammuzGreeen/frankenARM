@@ -5,3 +5,4 @@ tests
 docs
 __pycache__
 *.pyc
+ui/node_modules

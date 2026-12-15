@@ -189,6 +189,7 @@ class SupervisorIntegrationTests(unittest.TestCase):
             self.assertEqual(status['mode'], 'production')
             self.assertEqual(status['state'], 'completed_or_blocked')
             self.assertEqual(status['outcome'], 'nothing_extracted')
+            self.assertEqual(status['rip_phase'], 'failed')  # explicit, not inferred by the UI
             self.assertIn('Title #1 was skipped', status['error'])
             last = json.loads((root / 'runtime' / 'last-disc.json').read_text())
             self.assertEqual((last['outcome'], last['cycle']), ('nothing_extracted', status['cycle']))

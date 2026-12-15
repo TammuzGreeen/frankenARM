@@ -5,3 +5,7 @@ __pycache__/
 .pytest_cache/
 .env
 *.pyc
+
+# v0.4 UI: sources in ui/, built into the package by the Docker node stage
+ui/node_modules/
+uarm/static/ui/

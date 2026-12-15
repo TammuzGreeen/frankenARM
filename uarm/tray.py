@@ -32,8 +32,12 @@ class LinuxTrayReader:
         finally:
             os.close(fd)
 
-    def command(self, action, *, timeout=4, interval=.25, spin_up=45):
-        """One checked ioctl, then confirm movement after closing command fd."""
+    def command(self, action, *, timeout=4, interval=.25, spin_up=45, unconditional=False):
+        """One checked ioctl, then confirm movement after closing command fd.
+
+        `unconditional` skips the disc-ready precondition for 'open' only: it is the
+        operator pressing the eject button, whatever the drive is doing.
+        """
         if action not in ('close', 'open'):
             raise ValueError('invalid tray action')
         if timeout <= 0 or interval <= 0:
@@ -41,7 +45,7 @@ class LinuxTrayReader:
         current = self()
         if action == 'close' and current != 2:
             raise ValueError('tray is not confirmed open')
-        if action == 'open' and current != 4:
+        if action == 'open' and current != 4 and not unconditional:
             raise ValueError('disc is not confirmed ready for eject')
         fd = os.open(self.device, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
         try:
