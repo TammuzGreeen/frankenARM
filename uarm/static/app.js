@@ -419,6 +419,9 @@ async function discMapping(job, parent) {
     for (const row of rows) {
       const line = element('div', '', form);
       element('span', `${row.playlist} · sources ${row.sources.join('/')} · ${Math.round((row.duration_seconds || 0) / 60)} min  `, line);
+      if (proposal.order_basis === 'positional_guess') {
+        element('strong', 'Guessed episode order — check this playlist against the disc before confirming.', line).className = 'bad';
+      }
       const title = document.createElement('input'); title.placeholder = 'Episode title'; title.value = row.title || ''; line.appendChild(title);
       const number = document.createElement('input'); number.type = 'number'; number.min = '1'; number.placeholder = 'Episode no.'; number.value = row.number ?? ''; line.appendChild(number);
       const versions = {};

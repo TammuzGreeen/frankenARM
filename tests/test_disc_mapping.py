@@ -59,6 +59,7 @@ class DiscMappingTests(unittest.TestCase):
         result = propose(evidence(), self.refs)
         self.assertEqual(result['status'], 'proposed')
         self.assertFalse(result['authoritative'])
+        self.assertEqual(result['order_basis'], 'positional_guess')
         self.assertEqual([r['title'] for r in result['rows']],
                          ['Balance of Terror', 'Shore Leave', 'The Galileo Seven', 'The Squire of Gothos'])
         self.assertEqual({v for r in result['rows'] for v in r['versions'].values()}, {'unverified'})
@@ -73,6 +74,36 @@ class DiscMappingTests(unittest.TestCase):
                         {'series': 'Star Trek', 'season': 1, 'disc': 4})
         self.assertEqual(typed['status'], 'proposed')
         self.assertEqual(propose(evidence(), [])['status'], 'no_reference')
+
+    def test_s1d1_non_positional_map_uses_episode_numbers(self):
+        ref = s1d4_fixture(
+            facts={'series': 'Star Trek', 'season': 1, 'disc': 1},
+            episode_names={'1': 'The Man Trap', '2': 'Charlie X',
+                           '3': 'Where No Man Has Gone Before', '4': 'The Naked Time'})
+        ref['descriptive_disc']['playlist_map'] = {
+            '00000.mpls': 3, '00001.mpls': 1, '00002.mpls': 4, '00003.mpls': 2}
+        result = propose(evidence(), [ref], {'disc': 1})
+        self.assertEqual(result['order_basis'], 'reference_map')
+        self.assertEqual([r['number'] for r in result['rows']], [3, 1, 4, 2])
+        self.assertEqual([r['title'] for r in result['rows']],
+                         ['Where No Man Has Gone Before', 'The Man Trap', 'The Naked Time', 'Charlie X'])
+        self.assertEqual([r['sources'] for r in result['rows']], [[0, 1], [2, 3], [4, 5], [6, 7]])
+        self.assertEqual(result['rows'][0]['versions'], {'0': 'enhanced', '1': 'original'})
+        self.assertNotIn('guess', result['note'])
+
+    def test_invalid_or_incomplete_maps_fall_back_to_positional_guess(self):
+        valid = {'00000.mpls': 14, '00001.mpls': 15, '00002.mpls': 16, '00003.mpls': 17}
+        for mapping in (None, {}, [], {'00000.mpls': 14},
+                        {**valid, '00003.mpls': 999}, {**valid, '00003.mpls': 14},
+                        {**valid, '00000.mpls': '14'}, {**valid, '00000.mpls': True},
+                        {**valid, '00000.mpls': []}):
+            with self.subTest(mapping=mapping):
+                ref = s1d4_fixture(episode_names={str(n): f'Episode {n}' for n in range(14, 18)})
+                ref['descriptive_disc']['playlist_map'] = mapping
+                result = propose(evidence(), [ref])
+                self.assertEqual(result['order_basis'], 'positional_guess')
+                self.assertEqual([r['number'] for r in result['rows']], [14, 15, 16, 17])
+                self.assertIn('guess', result['note'])
 
     def test_single_match_is_fully_prefilled_with_angle_rule_and_special(self):
         result = propose(evidence(), [s1d4_fixture(), *self.refs[:3]])
@@ -172,6 +203,21 @@ class ConfirmTests(unittest.TestCase):
         confirm(self.store, self.cycle, body, self.refs, actor='tester')
         saved = json.loads(self.store.cycle(self.cycle)['evidence'])
         self.assertNotIn('episodes', saved['operator_findings']['facts'])
+
+    def test_one_click_preserves_non_positional_reference_assignments(self):
+        ref = s1d4_fixture(episode_names={str(n): f'Episode {n}' for n in range(14, 18)})
+        ref['descriptive_disc']['playlist_map'] = {
+            '00000.mpls': 16, '00001.mpls': 14, '00002.mpls': 17, '00003.mpls': 15}
+        proposal = propose(evidence(), [ref])
+        body = {**proposal['disc'],
+                'assignments': [{k: r[k] for k in ('sources', 'title', 'number', 'versions')}
+                                for r in proposal['rows']]}
+        confirm(self.store, self.cycle, body, [ref], actor='tester')
+        saved = json.loads(self.store.cycle(self.cycle)['evidence'])
+        self.assertEqual([a['number'] for a in saved['operator_mapping']['assignments']], [16, 14, 17, 15])
+        self.assertEqual(saved['operator_mapping']['assignments'][0]['title'], 'Episode 16')
+        self.assertFalse(saved['operator_mapping']['authoritative_for_publication'])
+        self.assertEqual(self.store.sources(self.cycle), [])
 
     def test_simulated_and_active_cycles_refuse(self):
         sim = self.store.create('simulated-drive', 'movie', {'simulated': True})

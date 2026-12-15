@@ -1,9 +1,9 @@
 """Operator-confirmed disc contents: a proposal from a catalogue, never an automatic mapping.
 
 A proposal pairs each main playlist (one episode; its angles are version
-variants of that playlist, not separate episodes) with the catalogue's episode
-order for the identified disc. Playlist order is a guess, so nothing is
-recorded until the operator confirms or corrects it. The confirmation is a
+variants of that playlist, not separate episodes) with the catalogue's explicit
+playlist map, or its episode order as a labelled guess. Nothing is recorded
+until the operator confirms or corrects it. The confirmation is a
 human statement; it does not publish, bypass technical checks or create a
 presentation-manifest authority.
 
@@ -15,6 +15,9 @@ confirm); none or several leave the manual path.
 A reference may declare ``descriptive_disc.angle_versions`` (for example
 ``["enhanced", "original"]``): the label of the first, second, ... angle of
 every playlist. Without it every angle stays "unverified".
+``descriptive_disc.playlist_map`` maps playlist filenames to integer episode
+numbers in ``episode_names``. Only a complete, one-to-one map is used; otherwise
+the positional proposal remains explicitly labelled as a guess.
 """
 import json
 import re
@@ -88,7 +91,7 @@ def from_masterlist(disc, references):
             labels = descriptive.get('angle_versions')
             entries.append({'reference_id': text(ref.get('id')), 'file': text(ref.get('file')),
                 'kind': text(origin.get('kind')) or 'local-reference', 'url': text(origin.get('url')),
-                'episodes': episodes[:MAX_ROWS],
+                'episodes': episodes[:MAX_ROWS], 'playlist_map': descriptive.get('playlist_map'),
                 'extras': [text(item.get('title')) for item in items if item.get('kind') == 'Extras'][:MAX_ROWS],
                 'angle_versions': [v for v in labels if v in VERSIONS] if isinstance(labels, list) and
                                   all(v in VERSIONS for v in labels) else []})
@@ -125,12 +128,24 @@ def propose(evidence, references=(), typed=None):
     def angles(sources):
         return {str(source): (entry['angle_versions'][i] if i < len(entry['angle_versions']) else 'unverified')
                 for i, source in enumerate(sources)}
+    playlist_map = entry.get('playlist_map')
+    episodes_by_number = {e['number']: e for e in entry['episodes'] if e['number'] is not None}
+    mapped_numbers = ([playlist_map.get(p['playlist']) for p in lists]
+                      if isinstance(playlist_map, dict) else [])
+    complete_map = (bool(lists) and len(mapped_numbers) == len(lists) and
+                    all(type(n) is int and n in episodes_by_number for n in mapped_numbers) and
+                    len(set(mapped_numbers)) == len(lists))
+    ordered = ([episodes_by_number[n] for n in mapped_numbers] if complete_map else entry['episodes'])
+    result['order_basis'] = 'reference_map' if complete_map else 'positional_guess'
     result['rows'] = [{'playlist': p['playlist'], 'sources': p['sources'],
                        'duration_seconds': p['duration_seconds'], 'position': e['position'],
                        'number': e['number'], 'title': e['title'], 'versions': angles(p['sources'])}
-                      for p, e in zip(lists, entry['episodes'])]
+                      for p, e in zip(lists, ordered)]
     return {**result, 'status': 'proposed',
-            'note': 'Playlist order is a guess: runtimes may not match the catalogue. '
+            'note': ('Playlist assignments follow the reference map. '
+                     if complete_map else
+                     'Playlist order is a guess: no complete valid reference map is available; '
+                     'runtimes may not match the catalogue. ') +
                     'Check every row against the disc before confirming.' +
                     (' Angle labels follow the reference\'s angle rule; no footage was compared.'
                      if entry['angle_versions'] else '')}
