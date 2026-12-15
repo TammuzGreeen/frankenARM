@@ -1,0 +1,193 @@
+"""Operator-confirmed disc contents: a proposal from a catalogue, never an automatic mapping.
+
+A proposal pairs each main playlist (one episode; its angles are version
+variants of that playlist, not separate episodes) with the catalogue's episode
+order for the identified disc. Playlist order is a guess, so nothing is
+recorded until the operator confirms or corrects it. The confirmation is a
+human statement; it does not publish, bypass technical checks or create a
+presentation-manifest authority.
+
+Proposal sources are plain functions ``(disc, references) -> [entry, ...]``
+listed in PROVIDERS. A future reference-file importer only has to add one.
+Exactly one matching entry gives a fully prefilled proposal (one click to
+confirm); none or several leave the manual path.
+
+A reference may declare ``descriptive_disc.angle_versions`` (for example
+``["enhanced", "original"]``): the label of the first, second, ... angle of
+every playlist. Without it every angle stays "unverified".
+"""
+import json
+import re
+from datetime import datetime, timezone
+
+from .catalogue_search import compatible, text
+
+MIN_SECONDS, MAX_SECONDS = 900, 7200
+VERSIONS = ('unverified', 'enhanced', 'original')
+MAX_ROWS = 100
+
+
+def seconds(value):
+    match = re.fullmatch(r'(\d+):([0-5]\d):([0-5]\d)', value) if isinstance(value, str) else None
+    return int(match[1]) * 3600 + int(match[2]) * 60 + int(match[3]) if match else None
+
+
+def playlists(evidence):
+    """Main-length titles grouped by playlist, in disc order. Angles share a playlist."""
+    archive = evidence.get('video_metadata_observations') or {}
+    groups = {}
+    for title in (archive.get('scan') or {}).get('titles') or []:
+        attributes = title.get('attributes') or {}
+        length = seconds(attributes.get('9'))
+        if length is None or not MIN_SECONDS <= length <= MAX_SECONDS or type(title.get('source_id')) is not int:
+            continue
+        key = attributes.get('16') or f"title-{title['source_id']}"
+        group = groups.setdefault(key, {'playlist': text(key), 'duration_seconds': length, 'sources': []})
+        group['sources'].append(title['source_id'])
+    rows = sorted(groups.values(), key=lambda g: min(g['sources']))
+    for row in rows:
+        row['sources'].sort()
+    return rows[:MAX_ROWS]
+
+
+def disc_identity(evidence, typed=None):
+    """What disc this is: operator-typed values beat the label, which beats vision."""
+    parsed = (evidence.get('video_catalogue_search') or {}).get('parsed') or {}
+    saved = (evidence.get('operator_findings') or {}).get('facts') or {}
+    result = {'series': parsed.get('identity'), 'season': parsed.get('season'), 'disc': parsed.get('disc')}
+    for layer in (saved, typed or {}):
+        for key in result:
+            if layer.get(key) not in (None, ''):
+                result[key] = layer[key]
+    return result
+
+
+def from_masterlist(disc, references):
+    """Episode order from local references' disc contents (descriptive, not authoritative)."""
+    entries = []
+    for ref in references:
+        facts = ref.get('facts') or {}
+        if (not isinstance(disc.get('series'), str) or not facts.get('series') or
+                not compatible(disc['series'], facts['series']) or
+                facts.get('season') != disc.get('season') or facts.get('disc') != disc.get('disc')):
+            continue
+        descriptive = ref.get('descriptive_disc') or {}
+        names = ref.get('episode_names') or {}
+        episodes = [{'position': i, 'number': int(n), 'title': text(t)}
+                    for i, (n, t) in enumerate(sorted(names.items(), key=lambda kv: int(kv[0])), 1)]
+        items = descriptive.get('catalogue_items') or [
+            {'kind': descriptive.get('catalogue_contents_kind', 'unclassified'), 'title': t}
+            for t in descriptive.get('catalogue_contents') or []]
+        items = [item for item in items if isinstance(item, dict)]
+        if not episodes:
+            episodes = [{'position': i, 'number': None, 'title': text(item.get('title'))}
+                        for i, item in enumerate(
+                            (item for item in items if item.get('kind') in ('episode', 'unclassified')), 1)]
+        if episodes:
+            origin = ref.get('reference_origin') if isinstance(ref.get('reference_origin'), dict) else {}
+            labels = descriptive.get('angle_versions')
+            entries.append({'reference_id': text(ref.get('id')), 'file': text(ref.get('file')),
+                'kind': text(origin.get('kind')) or 'local-reference', 'url': text(origin.get('url')),
+                'episodes': episodes[:MAX_ROWS],
+                'extras': [text(item.get('title')) for item in items if item.get('kind') == 'Extras'][:MAX_ROWS],
+                'angle_versions': [v for v in labels if v in VERSIONS] if isinstance(labels, list) and
+                                  all(v in VERSIONS for v in labels) else []})
+    return entries
+
+
+PROVIDERS = (from_masterlist,)
+
+
+def propose(evidence, references=(), typed=None):
+    disc = disc_identity(evidence, typed)
+    lists = playlists(evidence)
+    result = {'schema': 1, 'authoritative': False, 'disc': disc, 'playlists': lists,
+              'versions': list(VERSIONS), 'rows': [], 'source': None,
+              'confirmed': evidence.get('operator_mapping')}
+    if not (isinstance(disc['series'], str) and type(disc['season']) is int and type(disc['disc']) is int):
+        return {**result, 'status': 'disc_unknown',
+                'note': 'Type the series, season and disc to look up the disc contents.'}
+    entries = [e for provider in PROVIDERS for e in provider(disc, list(references)[:10000])]
+    if not entries:
+        return {**result, 'status': 'no_reference',
+                'note': 'No catalogue lists this disc; assign the playlists by hand.'}
+    if len(entries) > 1:
+        return {**result, 'status': 'ambiguous_reference', 'candidates': [
+                    {k: e[k] for k in ('reference_id', 'file', 'kind')} for e in entries[:10]],
+                'note': f'{len(entries)} catalogue entries match this disc; nothing is prefilled.'}
+    entry = entries[0]
+    result['source'] = {k: entry[k] for k in ('reference_id', 'file', 'kind', 'url')}
+    result['episodes'], result['extras'] = entry['episodes'], entry['extras']
+    if len(lists) != len(entry['episodes']):
+        return {**result, 'status': 'count_mismatch',
+                'note': f"{len(lists)} main playlists but the catalogue lists {len(entry['episodes'])} "
+                        'items; assign by hand.'}
+    def angles(sources):
+        return {str(source): (entry['angle_versions'][i] if i < len(entry['angle_versions']) else 'unverified')
+                for i, source in enumerate(sources)}
+    result['rows'] = [{'playlist': p['playlist'], 'sources': p['sources'],
+                       'duration_seconds': p['duration_seconds'], 'position': e['position'],
+                       'number': e['number'], 'title': e['title'], 'versions': angles(p['sources'])}
+                      for p, e in zip(lists, entry['episodes'])]
+    return {**result, 'status': 'proposed',
+            'note': 'Playlist order is a guess: runtimes may not match the catalogue. '
+                    'Check every row against the disc before confirming.' +
+                    (' Angle labels follow the reference\'s angle rule; no footage was compared.'
+                     if entry['angle_versions'] else '')}
+
+
+def confirm(store, cycle, body, references=(), *, actor):
+    """Save the operator's disc identity and per-playlist assignment in one action."""
+    from .findings import correct
+    row = store.cycle(cycle) if isinstance(cycle, str) else None
+    if not row:
+        raise ValueError('cycle not found')
+    evidence = json.loads(row['evidence'])
+    if evidence.get('simulated') is not False or evidence.get('execution_mode') == 'benchmark':
+        raise ValueError('real detained cycle required')
+    if not isinstance(body, dict) or set(body) - {'series', 'season', 'disc', 'assignments'}:
+        raise ValueError('series, season, disc and assignments only')
+    disc = {key: body.get(key) for key in ('series', 'season', 'disc')}
+    if (not isinstance(disc['series'], str) or not disc['series'].strip() or len(disc['series']) > 200 or
+            any(type(disc[k]) is not int or not 1 <= disc[k] <= 99 for k in ('season', 'disc'))):
+        raise ValueError('series, season and disc are required')
+    disc['series'] = disc['series'].strip()
+    known = {tuple(g['sources']): g for g in playlists(evidence)}
+    assignments = body.get('assignments')
+    if not isinstance(assignments, list) or not 0 < len(assignments) <= MAX_ROWS:
+        raise ValueError('at least one playlist assignment required')
+    clean, used_sources, used_episodes = [], set(), set()
+    for item in assignments:
+        if (not isinstance(item, dict) or set(item) - {'sources', 'title', 'number', 'versions'} or
+                not isinstance(item.get('sources'), list) or tuple(item['sources']) not in known):
+            raise ValueError('assignment must name the sources of a main playlist of this disc')
+        title = item.get('title')
+        number = item.get('number')
+        versions = item.get('versions', {})
+        if (not isinstance(title, str) or not title.strip() or len(title) > 200 or text(title) != title or
+                (number is not None and (type(number) is not int or not 1 <= number <= 999)) or
+                not isinstance(versions, dict) or set(versions) - {str(x) for x in item['sources']} or
+                any(v not in VERSIONS for v in versions.values())):
+            raise ValueError('invalid assignment title, number or angle version')
+        sources = tuple(item['sources'])
+        if used_sources & set(sources) or (number is not None and number in used_episodes):
+            raise ValueError('a playlist or episode is assigned twice')
+        used_sources.update(sources)
+        if number is not None:
+            used_episodes.add(number)
+        clean.append({'playlist': known[sources]['playlist'], 'sources': list(sources),
+                      'title': title.strip(), 'number': number,
+                      'versions': {str(x): versions.get(str(x), 'unverified') for x in sources}})
+    # The disc identity goes through the existing correction, so history and the
+    # catalogue search both see it; episodes are saved only when every number is known.
+    facts = dict(disc)
+    if len(used_episodes) == len(clean):
+        facts['episodes'] = sorted(used_episodes)
+    saved = correct(store, cycle, 'tv', facts, actor=actor, references=references)
+    mapping = {'basis': 'operator-confirmed', 'authoritative_for_publication': False,
+               'actor': actor, 'at': datetime.now(timezone.utc).isoformat(), 'disc': disc,
+               'assignments': clean, 'source': (propose(evidence, references, disc).get('source')),
+               'note': 'Human statement. Version labels other than unverified are the operator\'s; '
+                       'no frame or footage evidence was compared.'}
+    store.record(cycle, 'operator_mapping', mapping)
+    return {'findings': saved, 'mapping': mapping}

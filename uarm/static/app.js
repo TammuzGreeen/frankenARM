@@ -385,6 +385,71 @@ function findings(job, parent) {
       notice('Correction saved. Publish each title from its review form.');
     } catch (error) { message.textContent = error.message; }
   });
+  discMapping(job, section);
+}
+// Proposal from the catalogue's episode order; nothing is saved until one confirmation.
+async function discMapping(job, parent) {
+  if (job.evidence?.simulated !== false || !job.evidence?.video_metadata_observations) return;
+  const box = element('details', '', parent);
+  element('summary', job.evidence.operator_mapping ? 'Disc contents (confirmed by you)' : 'Disc contents: confirm episodes', box);
+  const body = element('div', '', box);
+  const typed = {series: '', season: '', disc: ''};
+  async function load() {
+    body.replaceChildren();
+    const query = new URLSearchParams({cycle: job.id});
+    for (const [key, value] of Object.entries(typed)) if (value) query.set(key, value);
+    let proposal;
+    try { proposal = await api('/api/disc-mapping?' + query); }
+    catch (error) { element('p', error.message, body).className = 'bad'; return; }
+    const form = element('form', '', body);
+    const disc = proposal.disc || {};
+    const inputs = {};
+    for (const [key, label] of [['series', 'Series'], ['season', 'Season'], ['disc', 'Disc']]) {
+      const item = element('label', label, form); const input = document.createElement('input');
+      input.autocomplete = 'off'; input.value = typed[key] || (disc[key] ?? ''); if (key !== 'series') { input.type = 'number'; input.min = '1'; }
+      input.addEventListener('change', () => { typed[key] = input.value.trim(); load(); });
+      inputs[key] = input; item.appendChild(input);
+    }
+    element('p', proposal.note || '', form).className = proposal.status === 'proposed' ? 'muted' : 'bad';
+    if (proposal.extras?.length) element('p', `Catalogue also lists extras (not assigned to any title): ${proposal.extras.join(' · ')}`, form).className = 'muted';
+    if (proposal.source) element('p', `Proposal from ${proposal.source.kind} ${proposal.source.reference_id}${proposal.source.url ? ' · ' + proposal.source.url : ''}. Not verified against this disc.`, form).className = 'muted';
+    const confirmed = job.evidence.operator_mapping;
+    const rows = proposal.rows.length ? proposal.rows : (confirmed?.assignments || proposal.playlists.map(p => ({...p, title: '', number: null, versions: {}})));
+    const lines = [];
+    for (const row of rows) {
+      const line = element('div', '', form);
+      element('span', `${row.playlist} · sources ${row.sources.join('/')} · ${Math.round((row.duration_seconds || 0) / 60)} min  `, line);
+      const title = document.createElement('input'); title.placeholder = 'Episode title'; title.value = row.title || ''; line.appendChild(title);
+      const number = document.createElement('input'); number.type = 'number'; number.min = '1'; number.placeholder = 'Episode no.'; number.value = row.number ?? ''; line.appendChild(number);
+      const versions = {};
+      for (const source of row.sources) {
+        const version = document.createElement('select'); version.title = `Angle ${source}`;
+        for (const value of proposal.versions) element('option', value, version).value = value;
+        version.value = row.versions?.[String(source)] || 'unverified'; line.appendChild(version); versions[source] = version;
+      }
+      lines.push({row, title, number, versions});
+    }
+    const button = element('button', confirmed ? 'Confirm again' : 'Confirm episodes', form); button.type = 'submit';
+    const message = element('p', confirmed ? `Confirmed ${new Date(confirmed.at).toLocaleString()}. Episode numbers are needed before a title can be published.` : 'Saving does not publish anything. Angle labels are not verified against footage.', form);
+    message.setAttribute('role', 'status');
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      try {
+        const assignments = lines.filter(l => l.title.value.trim()).map(l => ({sources: l.row.sources,
+          title: l.title.value.trim(), number: l.number.value ? Number(l.number.value) : null,
+          versions: Object.fromEntries(Object.entries(l.versions).map(([source, select]) => [source, select.value]))}));
+        await api('/api/disc-mapping/confirm', {method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({cycle: job.id, series: inputs.series.value.trim(), season: Number(inputs.season.value),
+            disc: Number(inputs.disc.value), assignments})});
+        editing = false; await detail(job.id, true); refresh();
+        notice('Disc contents confirmed. Publish each title from its review form.');
+      } catch (error) { message.textContent = error.message; message.className = 'bad'; }
+    });
+  }
+  let started = false;
+  const start = () => { if (!started) { started = true; load(); } };
+  box.addEventListener('toggle', () => { if (box.open) start(); });
+  if (!job.evidence.operator_mapping) { box.open = true; start(); }
 }
 function cycleRelease(job, panel) {
   if (job.evidence?.simulated !== false || job.evidence?.execution_mode === 'benchmark' ||
@@ -471,6 +536,13 @@ function review(job, row, wrap) {
   const last = history.at(-1);
   const newer = corrected && (!last || corrected.at > last.at);
   Object.assign(suggested, newer ? {} : corrected?.facts, last?.facts?.facts, newer ? corrected.facts : {});
+  const assigned = (job.evidence?.operator_mapping?.assignments || []).find(item => item.sources.includes(row.source_id));
+  if (assigned && !last) {
+    suggested.series ??= job.evidence.operator_mapping.disc.series; suggested.season ??= job.evidence.operator_mapping.disc.season;
+    if (assigned.number) suggested.episode = assigned.number;
+    const label = assigned.versions?.[String(row.source_id)];
+    if (label && label !== 'unverified') suggested.version = label;
+  }
   const message = element('p', '', form);
   const preview = element('button', 'Preview filename', form); preview.type = 'button';
   const submit = element('button', 'Queue verified host release', form); submit.type = 'submit';

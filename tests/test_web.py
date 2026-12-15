@@ -80,6 +80,34 @@ class WebTests(unittest.TestCase):
             self.post('/api/masterlists/import', {'document': document})
         self.assertEqual(error.exception.code, 400); error.exception.close()
 
+    def test_disc_mapping_proposal_and_one_click_confirmation(self):
+        document = {'id': 'fixture-s1d4', 'facts': {'media_type': 'tv', 'series': 'Star Trek: The Original Series',
+                    'season': 1, 'disc': 4}, 'provenance': ['test-only'],
+                    'descriptive_disc': {'canonical_name': 'TOS S1D4', 'angle_versions': ['enhanced', 'original'],
+                                         'catalogue_contents': ['Balance of Terror', 'Shore Leave']}}
+        self.post('/api/masterlists/import', {'document': document})
+        titles = [{'source_id': i, 'attributes': {'9': '0:50:30', '16': f'0000{i // 2}.mpls'}} for i in range(4)]
+        with Store(Path(self.tmp.name) / 'uarm.db') as store:
+            cycle = store.create('/dev/sr0', 'movie', {'simulated': False, 'video_metadata_observations': {
+                'scan': {'titles': titles}}, 'video_catalogue_search': {'parsed': {
+                    'identity': 'Star Trek', 'season': 1, 'disc': 4}}})
+            store.state(cycle, 'review')
+        proposal = self.get('/api/disc-mapping?cycle=' + cycle)
+        self.assertEqual(proposal['status'], 'proposed')
+        self.assertEqual(proposal['rows'][1]['versions'], {'2': 'enhanced', '3': 'original'})
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self.get('/api/disc-mapping?cycle=' + '0' * 32)
+        self.assertEqual(error.exception.code, 404); error.exception.close()
+        body = {'cycle': cycle, 'series': 'Star Trek: The Original Series', 'season': 1, 'disc': 4,
+                'assignments': [{'sources': r['sources'], 'title': r['title'], 'number': None,
+                                 'versions': r['versions']} for r in proposal['rows']]}
+        result = self.post('/api/disc-mapping/confirm', body)
+        self.assertFalse(result['mapping']['authoritative_for_publication'])
+        self.assertEqual(self.get('/api/disc-mapping?cycle=' + cycle)['confirmed']['actor'], 'local-operator')
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self.post('/api/disc-mapping/confirm', {**body, 'assignments': [{'sources': [9], 'title': 'x'}]})
+        self.assertEqual(error.exception.code, 409); error.exception.close()
+
     def test_masterlist_export_and_local_discdb_status(self):
         document = {'id': 'fixture', 'facts': {'media_type': 'tv', 'series': 'Fixture',
                     'season': 1, 'disc': 2}, 'sources': {'0': {'source_id': 0, 'episode': 1}},

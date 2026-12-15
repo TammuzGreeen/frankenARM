@@ -551,6 +551,33 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, OSError):
                 self._send({'error':'request unreadable'}, 500)
             return
+        if route.path == '/api/disc-mapping':
+            from .disc_mapping import propose
+            args = parse_qs(route.query)
+            cycle = args.get('cycle', [''])[0]
+            typed = {}
+            try:
+                for key in ('season', 'disc'):
+                    if args.get(key, [''])[0]:
+                        typed[key] = int(args[key][0])
+                if args.get('series', [''])[0]:
+                    typed['series'] = args['series'][0][:200]
+            except ValueError:
+                self._send({'error': 'season and disc must be numbers'}, 400)
+                return
+            folder = self._masterlists()
+            if folder is None:
+                return
+            try:
+                with self._store() as store:
+                    row = store.cycle(cycle) if re.fullmatch(r'[0-9a-f]{32}', cycle) else None
+                    if row is None:
+                        self._send({'error': 'cycle not found'}, 404)
+                        return
+                    self._send(propose(json.loads(row['evidence']), load_references(folder), typed))
+            except (OSError, ValueError, sqlite3.Error):
+                self._send({'error': 'disc mapping unavailable'}, 409)
+            return
         if route.path == '/api/masterlists':
             folder = self._masterlists()
             if folder is None:
@@ -947,6 +974,24 @@ class Handler(BaseHTTPRequestHandler):
             except sqlite3.Error:
                 self._send({'error': 'state storage unavailable; correction not saved'}, 409)
             except (KeyError, ValueError, TypeError) as exc:
+                self._send({'error': str(exc)[:180]}, 409)
+            return
+        if self.path == '/api/disc-mapping/confirm':
+            from .disc_mapping import confirm
+            try:
+                if set(body) - {'cycle', 'series', 'season', 'disc', 'assignments'} or 'cycle' not in body:
+                    raise ValueError('cycle, disc and assignments required')
+                folder = self._masterlists()
+                if folder is None:
+                    return
+                with self._store() as store:
+                    result = confirm(store, body['cycle'],
+                        {k: v for k, v in body.items() if k != 'cycle'}, load_references(folder),
+                        actor=self.server.config.web_auth_user if self.server.password else 'local-operator')
+                self._send(result)
+            except sqlite3.Error:
+                self._send({'error': 'state storage unavailable; confirmation not saved'}, 409)
+            except (KeyError, OSError, ValueError, TypeError) as exc:
                 self._send({'error': str(exc)[:180]}, 409)
             return
         if self.path == '/api/manual/action':

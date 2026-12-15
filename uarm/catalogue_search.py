@@ -97,12 +97,26 @@ def report(archive, references=(), observations=(), correction=None):
     if isinstance(correction, dict) and isinstance(correction.get('facts'), dict):
         independent.append(('operator', {**correction['facts'],
                                          'category': correction.get('category')}))
+    # An explicit label numbering (Season N: Disc M, or S<N>D<M>) is printed by the
+    # disc itself, so it outranks a vision engine's season/disc reading, which is
+    # the known weak point (a swapped 'season 4, disc 1' for a 'Season 1: Disc 4').
+    explicit = bool(parsed) and 'season' in parsed and 'disc' in parsed and any(
+        'season' in label['fields'] and 'disc' in label['fields'] for label in labels)
+    precedence = []
+    def settle(field, row):
+        if explicit and field in ('season', 'disc'):
+            precedence.append({**row, 'field': field, 'label_value': parsed[field],
+                               'reason': 'explicit label numbering outranks the vision reading'})
+            return True
+        return False
     for index, (source, fields) in enumerate(independent):
         for other_source, other in independent[index + 1:]:
             for field in ('series', 'title', 'season', 'disc', 'category'):
                 if fields.get(field) is not None and other.get(field) is not None and (
                         not compatible(fields[field], other[field]) if field in ('series', 'title')
                         else fields[field] != other[field]):
+                    if settle(field, {'sources': [source, other_source]}):
+                        continue
                     disagreements.append({'field': field, 'sources': [source, other_source],
                                           'reason': 'independent observations disagree'})
     for source, fields in independent:
@@ -113,8 +127,11 @@ def report(archive, references=(), observations=(), correction=None):
             if field in parsed and observed is not None and (
                     not compatible(parsed[field], observed) if field == 'identity' else
                     parsed[field] != observed):
-                disagreements.append({'field': field, 'source': source,
-                                      'observed': text(observed) if isinstance(observed, str) else observed,
+                row = {'source': source,
+                       'observed': text(observed) if isinstance(observed, str) else observed}
+                if settle(field, row):
+                    continue
+                disagreements.append({'field': field, **row,
                                       'reason': 'label disagrees with independent observation'})
     candidates, steps = refs, []
     for field, value in parsed.items():
@@ -128,6 +145,8 @@ def report(archive, references=(), observations=(), correction=None):
         for field in ('series', 'title', 'season', 'disc', 'category'):
             if fields.get(field) is None:
                 continue
+            if explicit and field in ('season', 'disc'):
+                continue  # The label already scoped these; the vision value lost.
             def matches(ref):
                 facts = ref.get('facts', {})
                 actual = facts.get('media_type' if field == 'category' else field)
@@ -191,6 +210,7 @@ def report(archive, references=(), observations=(), correction=None):
             'snapshot_reference': archive.get('recognition', {}).get('snapshot_reference'),
             'source_count': 1, 'authoritative': False, 'status': status,
             'labels': labels, 'parsed': parsed, 'disagreements': disagreements,
+            'label_precedence': precedence[:20],
             'before_count': len(refs), 'label_count': len(leads), 'candidate_count': len(candidates),
             'display_limit': 100, 'reference_limit': 10000,
             'filters': steps, 'label_leads': show(leads) if parsed else [],
@@ -219,3 +239,36 @@ def record(store, cycle, references=()):
         return
     store.record(cycle, KEY, report(archive, references, scope.get('recognition', []),
                                    scope.get('operator_findings')))
+
+
+def recognized_season(report_row, observations=()):
+    """A season printed on the disc, or read by a vision engine that sees TV."""
+    parsed = report_row.get('parsed') if isinstance(report_row, dict) else None
+    if isinstance(parsed, dict) and type(parsed.get('season')) is int and parsed['season'] > 0:
+        return parsed['season'], 'disc label'
+    for row in observations if isinstance(observations, list) else []:
+        fields = row.get('fields') if isinstance(row, dict) else None
+        if (isinstance(fields, dict) and fields.get('category') == 'tv' and
+                type(fields.get('season')) is int and fields['season'] > 0):
+            return fields['season'], str(row.get('engine') or 'vision engine')[:40]
+    return None, None
+
+
+def refine_category(store, cycle):
+    """A recognised season means TV, even when the operator started the cycle as movie.
+
+    Only movie -> tv, only while extraction runs, and never when the operator
+    has already stated the category.
+    """
+    import json
+    row = store.cycle(cycle)
+    scope = json.loads(row['evidence'])
+    if row['category'] != 'movie' or row['state'] != 'extracting' or scope.get('operator_findings'):
+        return None
+    season, basis = recognized_season(scope.get(KEY) or {}, scope.get('recognition', []))
+    if season is None:
+        return None
+    store.technical_category(cycle, 'tv')
+    store.record(cycle, 'category_refinement', {'from': 'movie', 'to': 'tv', 'season': season,
+                                                'basis': basis, 'authoritative': False})
+    return 'tv'

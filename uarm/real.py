@@ -240,6 +240,11 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
             if video:
                 record_recognition(store, cycle, observations)
                 record_search(store, cycle, presentation_references or ())
+                try:
+                    from .catalogue_search import refine_category
+                    refine_category(store, cycle)
+                except (ValueError, KeyError, TypeError) as exc:
+                    store.record(cycle, 'category_refinement_error', type(exc).__name__)
         except asyncio.CancelledError:
             if video:
                 record_recognition(store, cycle, interrupted=True)
