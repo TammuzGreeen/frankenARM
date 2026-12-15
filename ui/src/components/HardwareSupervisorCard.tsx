@@ -2,7 +2,7 @@ import { Activity, HardDrive } from 'lucide-react'
 import type { Status } from '../lib/types'
 import { Card, Light, Pre, Row, TechnicalDetails } from './ui'
 
-const gb = (bytes: number | null) => (bytes === null || bytes === undefined ? 'Unknown' : `${(bytes / 1e9).toFixed(1)} GB`)
+const gb = (bytes: number | null | undefined) => (typeof bytes !== 'number' ? 'Unknown' : `${(bytes / 1e9).toFixed(1)} GB`)
 const SUPERVISOR_STATE: Record<string, string> = {
   monitoring: 'Monitoring', ready_for_disc: 'Ready for disc', scanning_and_recognizing: 'Scanning', calibrating_empty_tray: 'Calibrating',
   awaiting_empty_tray_reset: 'Awaiting tray reset', disc_detected_settling: 'Disc detected', disc_photo_captured: 'Disc captured',
@@ -22,7 +22,7 @@ export function HardwareSupervisorCard({ status }: { status: Status | null }) {
         <div className="mt-2 divide-y divide-border/0">
           <Row label="Optical drive" value={host.drive ?? 'Not reported'} />
           <Row label="Camera" value={host.camera ? 'Connected' : 'Not reported'} />
-          <Row label="Free storage" value={<span className="tnum">{gb(host.free_bytes)}</span>} />
+          <Row label="Free storage" value={<span className="tnum">{gb(host.free_bytes?.release)}</span>} />
         </div>
       </div>
       <div className="mt-3 border-t border-border px-4 pb-3 pt-4">
@@ -42,6 +42,7 @@ export function HardwareSupervisorCard({ status }: { status: Status | null }) {
       <TechnicalDetails>
         <div className="grid gap-2">
           <Row label="Web / supervisor / camera" value={`${version(status.deployment.web)} · ${version(status.deployment.supervisor)} · ${version(status.deployment.camera)}`} />
+          <Row label="Free: detention / state" value={`${gb(host.free_bytes?.detention)} / ${gb(host.free_bytes?.state)}`} />
           <Row label="Recognition profile" value={status.deployment.recognition_profile ?? 'unknown'} />
           <Row label="Vision" value={status.vision} />
           <Row label="Audio" value={status.audio} />

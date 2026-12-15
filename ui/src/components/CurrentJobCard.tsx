@@ -64,8 +64,13 @@ export function CurrentJobCard({ status, job, overview, onChanged }: {
     if (!job || publishing) return
     setPublishing(true)
     try {
-      await api('/api/manual/publish-all', { json: { cycle: job.id, category: job.category, facts: job.facts } })
-      setNotice({ text: 'Publication requested; waiting for the host to confirm.' }); onChanged()
+      const result = job.publish_route === 'publish-all'
+        ? await api<{ queued: unknown[]; refused: { source_id: number; reason: string }[] }>('/api/manual/publish-all',
+            { json: { cycle: job.id, category: job.category, facts: job.facts } })
+        : await api<{ items: { source_id: number; state: string; reason?: string }[] }>('/api/manual/release-corrected', { json: { cycle: job.id } })
+      const problems = 'refused' in result ? result.refused.map(r => `Track ${r.source_id}: ${r.reason}`)
+        : result.items.filter(i => i.state === 'failed' || i.state === 'refused').map(i => `Title ${i.source_id}: ${i.reason ?? i.state}`)
+      setNotice({ text: `Publication requested; waiting for the host to verify.${problems.length ? ' ' + problems.join('; ') : ''}`, bad: problems.length > 0 }); onChanged()
     } catch (e) { setPublishing(false); setNotice({ text: e instanceof Error ? e.message : String(e), bad: true }) }
   }
 
@@ -91,7 +96,7 @@ export function CurrentJobCard({ status, job, overview, onChanged }: {
               <>
                 <Button className="flex-1" onClick={() => setOpen(o => !o)} aria-expanded={open} aria-controls={`job-details-${job.id}`}>Corrections</Button>
                 <Button variant="primary" className="flex-1" disabled={!job.publish_candidate || publishing} onClick={() => void publish()}
-                  title={job.publish_candidate ? undefined : 'Save corrected identity after extraction completes to publish'}>
+                  title={job.publish_candidate ? undefined : 'Needs a finished extraction and a saved human identity (movies and TV: assign each title under Settings › History)'}>
                   <Upload size={16} />{publishing ? 'Publishing…' : 'Publish'}</Button>
               </>
             ) : (

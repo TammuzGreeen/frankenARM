@@ -10,7 +10,7 @@ export interface HostSupervisor {
   activity: string | null
   drive: string | null
   camera: string | null
-  free_bytes: number | null
+  free_bytes: { detention?: number | null; release?: number | null; state?: number | null } | null
   makemkv: string
   engram: unknown
 }
@@ -42,6 +42,8 @@ export interface Status {
   camera_stream_available: boolean
   physical_active: boolean
   physical_error: string
+  tray?: unknown
+  simulations_active?: number
   last_disc: { outcome: string; reason?: string; at?: number } | null
 }
 
@@ -73,6 +75,7 @@ export interface Job {
   progress: { percent: number | null; done: number; total: number | null }
   published: boolean
   publish_candidate: boolean
+  publish_route: 'publish-all' | 'release-corrected'
 }
 
 export interface Overview {

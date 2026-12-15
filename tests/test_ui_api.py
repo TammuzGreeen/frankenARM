@@ -40,8 +40,22 @@ class UiOverviewTests(unittest.TestCase):
         self.assertFalse(overview(self.store)['job']['publish_candidate'])
         self.store.record(cycle, 'operator_findings', {'category': 'tv', 'facts': {'series': 'S', 'season': 1}})
         job = overview(self.store)['job']
-        self.assertTrue(job['publish_candidate'])
+        # video needs a saved human assignment per finished title, not just a disc identity
+        self.assertFalse(job['publish_candidate'])
+        self.assertEqual(job['publish_route'], 'release-corrected')
         self.assertEqual(job['facts'], {'series': 'S', 'season': 1})
+        self.store.set_intent(cycle, 1, 'correct', {'category': 'tv', 'facts': {'source_id': 1}})
+        self.assertTrue(overview(self.store)['job']['publish_candidate'])
+
+    def test_audio_publish_needs_only_saved_disc_identity_and_named_cycle(self):
+        cycle = self.store.create('/dev/x', 'music', {'simulated': False, 'source_plan': {'selected': [1]}})
+        self.store.reserve(cycle, 1, f'/tmp/{cycle}-1.flac')
+        self.store.source_state(cycle, 1, 'complete')
+        self.store.state(cycle, 'review')
+        self.store.record(cycle, 'operator_findings', {'category': 'music', 'facts': {'artist': 'A', 'album': 'B'}})
+        self.store.create('/dev/y', 'movie')
+        job = overview(self.store, cycle)['job']
+        self.assertEqual((job['id'], job['publish_route'], job['publish_candidate']), (cycle, 'publish-all', True))
 
     def test_recognition_placeholders_are_not_identity(self):
         cycle = self.store.create('/dev/x', 'unknown', {'recognition': [

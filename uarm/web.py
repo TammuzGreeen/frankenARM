@@ -414,7 +414,11 @@ class Handler(BaseHTTPRequestHandler):
         if route.path == '/api/ui/overview':
             from .ui_api import overview
             with self._store() as store:
-                self._send(overview(store))
+                chosen = parse_qs(route.query).get('cycle', [None])[0]
+                if chosen is not None and not re.fullmatch(r'[0-9a-f]{32}', chosen):
+                    self._send({'error': 'invalid cycle'}, 400)
+                    return
+                self._send(overview(store, chosen))
             return
         if route.path == '/ui' or route.path.startswith('/ui/'):
             self._serve_ui(route.path)

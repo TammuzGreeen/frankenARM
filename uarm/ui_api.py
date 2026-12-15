@@ -36,9 +36,12 @@ def _percent(evidence, source, state):
     return float(value) if type(value) in (int, float) else None
 
 
-def current_job(store):
-    """The newest cycle as the dashboard shows it, or None."""
-    found = store.db.execute('SELECT id FROM cycles ORDER BY created_at DESC,id DESC LIMIT 1').fetchone()
+def current_job(store, cycle=None):
+    """The newest cycle (or the named one) as the UI shows it, or None."""
+    if cycle is not None:
+        found = store.db.execute('SELECT id FROM cycles WHERE id=?', (cycle,)).fetchone()
+    else:
+        found = store.db.execute('SELECT id FROM cycles ORDER BY created_at DESC,id DESC LIMIT 1').fetchone()
     if not found:
         return None
     row = store.cycle(found[0])
@@ -66,6 +69,13 @@ def current_job(store):
     real = evidence.get('simulated') is False
     complete = [s for s in sources if s['state'] in ('complete', 'released')]
     published = bool(counted) and all(s['state'] == 'released' for s in counted)
+    audio = category in ('music', 'audiobook')
+    if audio:
+        saved = origin == 'operator'
+    else:  # video releases need a saved human assignment for every finished title
+        saved = bool(complete) and all(
+            (store.intent(row['id'], s['id']) or {}).get('intent') in ('correct', 'publish', 'release_corrected')
+            for s in complete if s['state'] == 'complete')
     return {'id': row['id'], 'state': row['state'], 'active': row['state'] in ACTIVE,
             'created_at': row['created_at'], 'category': category,
             'category_pending': evidence.get('category_pending') is True,
@@ -75,11 +85,12 @@ def current_job(store):
             'problem': str(evidence.get('no_extraction_reason') or '')[:900],
             'sources': sources, 'progress': {'percent': percent, 'done': done, 'total': total},
             'published': published,
+            'publish_route': 'publish-all' if audio else 'release-corrected',
             # Hint only: the backend re-validates on every publish request.
             'publish_candidate': real and row['state'] in ('review', 'done') and bool(complete)
-                                 and origin == 'operator' and not published}
+                                 and saved and not published}
 
 
-def overview(store):
-    return {'job': current_job(store), 'categories': list(CATEGORIES),
+def overview(store, cycle=None):
+    return {'job': current_job(store, cycle), 'categories': list(CATEGORIES),
             'fields': {name: list(fields) for name, fields in FIELDS.items()}}

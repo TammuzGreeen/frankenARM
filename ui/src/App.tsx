@@ -25,7 +25,7 @@ export function App() {
       <AppHeader settingsOpen={settings} onToggle={() => setSettings(s => !s)} />
       <StatusRow system={systemLight(status, statusPoll.reachable)}
         drive={driveLight(status, job)} />
-      {settings ? <SettingsView status={status} /> : (
+      {settings ? <SettingsView status={status} onChanged={reload} /> : (
         <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
           <div className="grid gap-4">
             <WebcamCard streamAvailable={status?.camera_stream_available ?? false} captureActive={status?.physical_active ?? false} />

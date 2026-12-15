@@ -13,7 +13,7 @@ const job = (state: string, extra: Partial<Job> = {}): Job => ({
   id: 'a', state, active: ['captured', 'scanning', 'extracting', 'recognizing'].includes(state), created_at: '',
   category: 'tv', category_pending: false, identity_origin: null, facts: {}, editable_fields: [], photo: null,
   simulated: false, engines: [], recognition_error: '', problem: '', sources: [],
-  progress: { percent: null, done: 0, total: null }, published: false, publish_candidate: false, ...extra,
+  progress: { percent: null, done: 0, total: null }, published: false, publish_candidate: false, publish_route: 'release-corrected', ...extra,
 })
 
 describe('drive readiness state machine', () => {
