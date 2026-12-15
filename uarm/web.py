@@ -411,6 +411,16 @@ class Handler(BaseHTTPRequestHandler):
                     except OSError:
                         pass
             return
+        if route.path.startswith('/api/drive/eject/'):
+            from .eject import status as eject_status
+            identifier = route.path.removeprefix('/api/drive/eject/')
+            try:
+                if not re.fullmatch(r'[0-9a-f]{32}', identifier):
+                    raise KeyError(identifier)
+                self._send(eject_status(self.server.state_root, identifier))
+            except (KeyError, OSError, ValueError):
+                self._send({'error': 'eject request unavailable'}, 404)
+            return
         if route.path == '/api/ui/overview':
             from .ui_api import overview
             with self._store() as store:
@@ -503,6 +513,7 @@ class Handler(BaseHTTPRequestHandler):
             host = {'state': host_state, 'last_reported_at': heartbeat,
                     'last_state_observed_at': observed, 'heartbeat_current': heartbeat_current,
                     'drive_ready': drive_ready, 'activity': monitor_status.get('activity'),
+                    'rip_phase': monitor_status.get('rip_phase'),
                     'drive': None if waiting else monitor_status.get('drive'),
                     'generic': None if waiting else monitor_status.get('generic'),
                     'camera': monitor_status.get('camera'),
@@ -921,6 +932,14 @@ class Handler(BaseHTTPRequestHandler):
             finally:
                 with self.server.lock:
                     self.server.active.discard('capture')
+            return
+        if self.path == '/api/drive/eject':
+            from .eject import request as eject_request
+            try:
+                self._send(eject_request(self.server.state_root,
+                    actor=self.server.config.web_auth_user if self.server.password else 'local-operator'), 202)
+            except OSError:
+                self._send({'error': 'eject request could not be recorded'}, 409)
             return
         if self.path == '/api/physical/cancel':
             with self.server.lock:

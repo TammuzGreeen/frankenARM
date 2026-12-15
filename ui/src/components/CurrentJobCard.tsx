@@ -48,13 +48,16 @@ export function CurrentJobCard({ status, job, overview, onChanged }: {
 
   const confirmEject = async () => {
     setEject(false)
+    // Same as a hand on the eject button: the host opens the tray at once, with no job handshake.
     try {
-      if (status?.physical_active) {
-        await api('/api/physical/cancel', { json: {} })
-        setNotice({ text: 'Interrupt requested. The tray must be opened manually; wait for the readiness light to confirm.' })
-      } else {
-        // No tray actuator exists on this drive and no backend interrupt for supervisor-run jobs.
-        setNotice({ text: 'Nothing was sent to the drive. Open the tray manually; the readiness light shows when it is safe to continue.' })
+      const sent = await api<{ id: string }>('/api/drive/eject', { json: {} })
+      setNotice({ text: 'Eject requested; waiting for the host to confirm the tray opened.' })
+      for (let i = 0; i < 20; i++) {
+        await new Promise(r => setTimeout(r, 1000))
+        const r = await api<{ state: string; reason?: string }>(`/api/drive/eject/${sent.id}`)
+        if (r.state === 'opened') { setNotice({ text: 'Tray opened.' }); break }
+        if (r.state === 'failed' || r.state === 'expired') { setNotice({ text: `Tray did not open: ${r.reason ?? r.state}. Open it by hand.`, bad: true }); break }
+        if (i === 19) setNotice({ text: 'No confirmation from the host yet; check the tray and the supervisor.', bad: true })
       }
       onChanged()
     } catch (e) { setNotice({ text: e instanceof Error ? e.message : String(e), bad: true }) }
@@ -110,7 +113,7 @@ export function CurrentJobCard({ status, job, overview, onChanged }: {
       {job && open && overview && <JobDetails job={job} overview={overview} onChanged={onChanged} />}
       <Dialog open={eject} onClose={() => setEject(false)}
         title={job?.active ? 'Interrupt and eject?' : 'Eject disc?'}
-        description={job?.active ? 'This will interrupt the current job and prepare the disc for removal.' : 'This drive cannot open its tray by itself; you will need to open it manually.'}>
+        description={job?.active ? 'This will interrupt the current job and prepare the disc for removal.' : 'This opens the tray now, exactly like pressing the eject button.'}>
         <Button onClick={() => setEject(false)}>Cancel</Button>
         <Button variant="danger" onClick={() => void confirmEject()}>Eject</Button>
       </Dialog>

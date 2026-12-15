@@ -466,7 +466,7 @@ async def run_forever(*, makemkv, makemkv_settings, ollama, models, engram,
                     'supervisor_pid': os.getpid(), 'state': 'scan_and_recognition'}
         durable_json(pending_path, pending)
         report_status({'state': 'scanning_and_recognizing', 'run_id': insertion_id,
-                       'photo': photo.name})
+                       'photo': photo.name, 'rip_phase': 'processing'})
         second = photo.with_name(photo.stem + '-second.jpg')
         if not second.is_file() or second.is_symlink():
             raise ValueError('second stable model input unavailable')
@@ -587,6 +587,10 @@ async def run_forever(*, makemkv, makemkv_settings, ollama, models, engram,
             require_fresh_opening=True, calibration_samples=10)
     monitor = new_monitor()
     diagnostic_was_active = False
+    # The eject button acts like a hand on the tray: its own task, never queued behind a rip.
+    from .eject import watch as watch_eject
+    watcher = asyncio.create_task(watch_eject(production, lambda: LinuxTrayReader(drive)))
+    asyncio.current_task().add_done_callback(lambda _: watcher.cancel())
     # rip_once owns the common drive lease during optical access.
     report_status({'state': 'monitoring',
         'calibration': 'requires empty open tray; not yet verified',
@@ -630,7 +634,8 @@ async def run_forever(*, makemkv, makemkv_settings, ollama, models, engram,
                                  'checking drive ownership')
             event = await keep_reporting(config, monitor.step(), 'processing tray/camera or disc cycle')
             if isinstance(event, dict):
-                report_status({'state': 'completed_or_blocked', **event})
+                report_status({'state': 'completed_or_blocked', **event,
+                               'rip_phase': 'finished' if event.get('outcome') == 'extracted' else 'failed'})
             elif event == 'open':
                 report_status({'state': 'calibrating_empty_tray',
                     'calibration': 'fresh empty opening observed; measuring stable usable frames',
@@ -692,7 +697,7 @@ async def run_forever(*, makemkv, makemkv_settings, ollama, models, engram,
                            'recovery': [str(exc)]})
             return
         except CycleFailed as exc:
-            report_status({'state': 'blocked', 'error': str(exc)[:900]})
+            report_status({'state': 'blocked', 'error': str(exc)[:900], 'rip_phase': 'failed'})
         except Exception as exc:
             if is_storage_error(exc):
                 report_storage_unavailable(config, exc)

@@ -16,6 +16,25 @@ const job = (state: string, extra: Partial<Job> = {}): Job => ({
   progress: { percent: null, done: 0, total: null }, published: false, publish_candidate: false, publish_route: 'release-corrected', ...extra,
 })
 
+describe('explicit rip_phase from the supervisor', () => {
+  it('finished -> Ready without any job inference', () => {
+    expect(driveLight(status('completed_or_blocked', { rip_phase: 'finished' }), null)).toMatchObject({ tone: 'ok', label: 'Ready' })
+  })
+  it('failed -> red, even if the job record looks fine', () => {
+    const ok = job('review', { sources: [{ id: 1, state: 'complete', selected: true, percent: 100, error: null }] })
+    expect(driveLight(status('monitoring', { rip_phase: 'failed' }), ok).tone).toBe('err')
+    expect(driveLight(status('scanning_and_recognizing', { rip_phase: 'failed' }), null).tone).toBe('err')
+  })
+  it('explicit finished beats a failed-looking job record, and is ignored once a new cycle starts', () => {
+    expect(driveLight(status('monitoring', { rip_phase: 'finished' }), job('interrupted')).label).toBe('Ready')
+    expect(driveLight(status('awaiting_empty_tray_reset', { rip_phase: 'finished' }), null).label).toBe('Wait — stabilizing')
+  })
+  it('falls back to inference when the field is absent', () => {
+    const done = job('review', { sources: [{ id: 1, state: 'complete', selected: true, percent: 100, error: null }] })
+    expect(driveLight(status('monitoring'), done).label).toBe('Ready')
+  })
+})
+
 describe('drive readiness state machine', () => {
   it.each([
     ['calibrating_empty_tray', 'wait', 'Wait — stabilizing'],

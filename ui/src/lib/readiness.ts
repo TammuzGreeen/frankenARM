@@ -41,12 +41,16 @@ export function driveLight(status: Status | null, job: Job | null): Light {
     case 'disc_photo_captured':
     case 'tray_closing': return { tone: 'ok', label: 'Disc captured' }
     case 'scanning_and_recognizing':
+      if (host.rip_phase === 'failed') return { tone: 'err', label: 'Drive error' }
       if (jobFailed) return { tone: 'err', label: job.state === 'interrupted' ? 'Job interrupted' : 'Drive error' }
       return job?.state === 'extracting' || job?.sources.some(s => ['queued', 'writing'].includes(s.state))
         ? { tone: 'wait', label: 'Ripping' }
         : { tone: 'wait', label: 'Wait — reading disc' }
     case 'diagnostic_photography': return { tone: 'wait', label: 'Diagnostic photo' }
     default: // monitoring, completed_or_blocked, tray_manual_close, not running
+      // Explicit supervisor statement first; inference below only for supervisors that predate it.
+      if (host.rip_phase === 'failed') return { tone: 'err', label: 'Drive error', detail: status.last_disc?.reason }
+      if (host.rip_phase === 'finished') return { tone: 'ok', label: 'Ready' }
       if (jobFailed) return { tone: 'err', label: job.state === 'interrupted' ? 'Job interrupted' : 'Drive error' }
       if (host.state === 'completed_or_blocked' && status.last_disc && status.last_disc.outcome !== 'extracted')
         return { tone: 'err', label: 'Drive error', detail: status.last_disc.reason }

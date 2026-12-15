@@ -8,6 +8,8 @@ export interface HostSupervisor {
   last_reported_at: number | null
   last_state_observed_at: number | null
   activity: string | null
+  /** Supervisor-reported cycle phase; absent on older supervisors (readiness then infers). */
+  rip_phase?: 'processing' | 'finished' | 'failed' | null
   drive: string | null
   camera: string | null
   free_bytes: { detention?: number | null; release?: number | null; state?: number | null } | null
