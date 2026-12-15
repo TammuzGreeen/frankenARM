@@ -10,7 +10,7 @@ single-drive optical ripping appliance built from a consumer optical drive, a
 USB camera over the tray, and local vision models. Insert a disc: UARM photographs
 it, closes the tray, extracts it into a detention area, identifies it from the
 photo, disc metadata and (for audio CDs) MusicBrainz, publishes only what the
-evidence supports, and ejects.
+evidence supports, and ejects. Complete rewrite of https://github.com/TammuzGreeen/ARM-ripper-vision
 
 ## Repository layout
 
