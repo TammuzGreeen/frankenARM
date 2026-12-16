@@ -55,6 +55,8 @@ export interface SourceRow {
   selected: boolean
   percent: number | null
   error: string | null
+  /** Earlier cycle whose checksum-verified output this re-rip reused. */
+  reused_from?: string | null
 }
 export interface Engine { engine: string; model: string; error: string; fields: Record<string, unknown> }
 

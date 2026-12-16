@@ -411,6 +411,13 @@ class Handler(BaseHTTPRequestHandler):
                     except OSError:
                         pass
             return
+        if route.path == '/api/rerip':
+            from .rerip import armed
+            try:
+                self._send({'armed': armed(self.server.state_root)})
+            except (OSError, ValueError):
+                self._send({'error': 're-rip request unavailable'}, 409)
+            return
         if route.path.startswith('/api/drive/eject/'):
             from .eject import status as eject_status
             identifier = route.path.removeprefix('/api/drive/eject/')
@@ -1003,6 +1010,25 @@ class Handler(BaseHTTPRequestHandler):
             except sqlite3.Error:
                 self._send({'error': 'state storage unavailable; correction not saved'}, 409)
             except (KeyError, ValueError, TypeError) as exc:
+                self._send({'error': str(exc)[:180]}, 409)
+            return
+        if self.path in ('/api/rerip/arm', '/api/rerip/disarm'):
+            # The host supervisor applies an armed re-rip to the next inserted disc only.
+            from .rerip import arm, disarm
+            try:
+                if self.path == '/api/rerip/disarm':
+                    disarm(self.server.state_root)
+                    self._send({'armed': None})
+                    return
+                if set(body) != {'cycle'} or not isinstance(body['cycle'], str) or \
+                        not re.fullmatch(r'[0-9a-f]{32}', body['cycle']):
+                    raise ValueError('cycle required')
+                with self._store() as store:
+                    self._send({'armed': arm(self.server.state_root, store, body['cycle'],
+                        actor=self.server.config.web_auth_user if self.server.password else 'local-operator')}, 202)
+            except sqlite3.Error:
+                self._send({'error': 'state storage unavailable'}, 409)
+            except (OSError, ValueError) as exc:
                 self._send({'error': str(exc)[:180]}, 409)
             return
         if self.path == '/api/manual/action':

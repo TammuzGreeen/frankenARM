@@ -285,6 +285,7 @@ async def assess(store, cycle, *, publish_root, masterlist=None, engram=None,
         outcome = {'cycle': cycle, 'source_id': sid, 'confidence': decision['confidence'],
                    'field_evidence': decision, 'engram': result, 'third': adjudication,
                    'rerip_of': previous['id'] if previous else None, 'facts': facts,
+                   'reused_from': source_evidence.get('reused_from'),
                    'classification': 'REMAIN_DETAINED' if blockers else 'AUTO_PUBLISH',
                    'blockers': blockers}
         if not blockers:

@@ -551,8 +551,11 @@ async def run_forever(*, makemkv, makemkv_settings, ollama, models, engram,
             return observations
         try:
             from .store import Store
+            from .rerip import take as take_rerip
+            # One-shot: an operator-armed re-rip applies to this disc only.
+            rerip_of = take_rerip(production, insertion_id)
             with Store(production / 'uarm.db') as store:
-                cycle, _ = await rip_once(store, production,
+                cycle, _ = await rip_once(store, production, manual_rerip=rerip_of,
                     snapshot=photo.name, engram=engram, drive=drive, generic=generic,
                     category=category, category_future=identified_category,
                     makemkv=makemkv, makemkv_settings=makemkv_settings,

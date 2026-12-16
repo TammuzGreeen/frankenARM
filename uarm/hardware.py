@@ -328,8 +328,11 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
                    ollama=None, models=(), makemkv_settings=None,
                     confirm_photo_disc=False, auto_association=False,
                     category_future=None, masterlist=None,
-                     engram=None, config=None, on_disc_reads_finished=None):
-    """Scan once, then detain selected titles/tracks; no automatic publication."""
+                     engram=None, config=None, on_disc_reads_finished=None, manual_rerip=None):
+    """Scan once, then detain selected titles/tracks; no automatic publication.
+
+    ``manual_rerip`` names an earlier cycle this disc continues (partial re-rip).
+    """
     if category not in ('movie', 'tv', 'music', 'audiobook'):
         raise ValueError('explicit media category required')
     from .config import load
@@ -515,7 +518,7 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
                                scan_reference=str(scan), snapshot_reference=str(photo) if photo else None,
                                 publish_root=None, photo_disc_confirmed=confirm_photo_disc,
                                 on_disc_reads_finished=on_disc_reads_finished or safe_eject,
-                                recover_drive=recover,
+                                recover_drive=recover, manual_rerip=manual_rerip,
                                   auto_association=auto_association,
                                   detention_root=config.path('detention_dir'),
                                      category_future=category_future, disc_format=disc_format,
@@ -575,6 +578,8 @@ def main():
     parser.add_argument('--confirm-photo-disc', action='store_true',
                         help='operator attests the photographed disc is the one being scanned')
     parser.add_argument('--enable-hardware', action='store_true')
+    parser.add_argument('--rerip-of', metavar='CYCLE',
+                        help='earlier cycle this disc continues; only its missing sources are read')
     args = parser.parse_args()
     config = load()
     if not args.enable_hardware or not config.hardware_enabled:
@@ -593,7 +598,7 @@ def main():
                                             makemkv_settings=args.makemkv_settings or config.makemkv_settings,
                                            snapshot=args.snapshot,
                                            confirm_photo_disc=args.confirm_photo_disc, engram=engram,
-                                            ollama=config.ollama_url,
+                                            ollama=config.ollama_url, manual_rerip=args.rerip_of,
                                             models=(config.vision_model_1, config.vision_model_2),
                                             config=config))
     print(json.dumps({'cycle': cycle, 'state': 'review',
