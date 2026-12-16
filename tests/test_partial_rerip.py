@@ -118,6 +118,21 @@ class PartialReripTests(unittest.TestCase):
             self.assertEqual(len(again.calls), 8)
             self.assertIn(reason, self.evidence(second)[rerip.KEY]['reason'])
 
+    def test_missing_video_disc_metadata_reads_whole_disc(self):
+        first = self.rip(Extractor(fail={6}), disc_metadata=None)
+        again = Extractor()
+        second = self.rip(again, manual_rerip=first, disc_metadata=None)
+        self.assertEqual(len(again.calls), 8)
+        self.assertIn('disc identity unknown', self.evidence(second)[rerip.KEY]['reason'])
+
+    def test_superseded_output_cannot_be_published_from_earlier_cycle(self):
+        from uarm.workflow import release
+        first = self.s1d6()
+        second = self.rip(Extractor(), manual_rerip=first)
+        with self.assertRaisesRegex(ValueError, 'superseded by re-rip cycle ' + second):
+            release(self.store, first, 0, self.root / 'library', 'tv',
+                    {'series': 'S', 'season': 1, 'episode': 1, 'source_id': 0}, dry_run=True)
+
     def test_changed_output_is_read_again(self):
         first = self.s1d6()
         Path(self.store.source(first, 2)['path']).write_bytes(b'episode-X')  # same size
@@ -211,6 +226,37 @@ class AudioReuseTests(unittest.TestCase):
             self.assertNotEqual(old.stat().st_ino, new.stat().st_ino)
             self.assertEqual(old.read_bytes(), new.read_bytes())
             self.assertEqual(json.loads(store.source(second, 1)['evidence'])['reused_from']['cycle'], first)
+
+
+class AudioAutoDetectTests(unittest.TestCase):
+    def test_audio_reinsert_without_operator_naming_reads_whole_disc(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        (root / 'snapshots').mkdir()
+        photo = root / 'snapshots' / 'cd.jpg'
+        photo.write_bytes(b'\xff\xd8' + b'0' * 600 + b'\xff\xd9')
+        calls = []
+
+        class CD:
+            enabled = True
+
+            async def extract(self, source, cycle, folder, **_):
+                calls.append(source)
+                folder = Path(folder)
+                folder.mkdir(parents=True)
+                path = folder / f'DETAINED_{cycle}_source{source}.flac'
+                path.write_bytes(b'track')
+                return path, {'process_exit': 0, 'verified': True, 'bytes': 5, 'duration': 100,
+                              'streams': [{'codec_type': 'audio'}]}
+        tracks = [Title(i, 100) for i in (1, 2)]
+        with Store(root / 'uarm.db') as store:
+            for _ in range(2):
+                cycle, _ = asyncio.run(run_real(store, root, 'music', tracks, CD(), recognize,
+                    drive='/dev/test', disc_format='cd', snapshot_reference=str(photo)))
+            record = json.loads(store.cycle(cycle)['evidence'])[rerip.KEY]
+        self.assertEqual(calls, [1, 2, 1, 2])
+        self.assertIn('operator must name', record['reason'])
 
 
 class ArmTests(unittest.TestCase):

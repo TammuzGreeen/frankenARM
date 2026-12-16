@@ -102,7 +102,7 @@ function Rerip({ job }: { job: Job }) {
     setState({ kind: 'busy' })
     try {
       await api('/api/rerip/arm', { json: { cycle: job.id } })
-      setState({ kind: 'armed', message: 'Armed: insert this disc again within 60 minutes. If its scan matches exactly, only the failed titles are read; otherwise the whole disc is read.' })
+      setState({ kind: 'armed', message: 'Armed for the next inserted disc only (60 minutes), even if that insertion fails early. If its scan matches exactly, only the failed titles are read; otherwise the whole disc is read.' })
     } catch (e) { setState({ kind: 'error', message: e instanceof Error ? e.message : String(e) }) }
   }
   return (
@@ -134,6 +134,7 @@ export function JobDetails({ job, overview, onChanged }: { job: Job; overview: O
             })}
           </ul>
         )}
+        {!!job.superseded_by?.length && <p className="mt-3 text-[13px] text-wait">Superseded by re-rip job {job.superseded_by.map(c => c.slice(0, 8)).join(', ')}: its reused titles are published from there, not from this job.</p>}
         <Rerip key={job.id} job={job} />
       </Group>
       <TechnicalDetails title="Technical details"><Pre value={{ id: job.id, state: job.state, identity_origin: job.identity_origin, simulated: job.simulated, created_at: job.created_at, sources: job.sources }} />

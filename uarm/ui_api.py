@@ -85,6 +85,8 @@ def current_job(store, cycle=None):
             'photo': photo, 'simulated': not real, 'engines': engines(evidence),
             'recognition_error': str(evidence.get('recognition_error') or '')[:200],
             'problem': str(evidence.get('no_extraction_reason') or '')[:900],
+            'superseded_by': [str(x.get('cycle')) for x in evidence.get('superseded_by') or ()
+                              if isinstance(x, dict) and x.get('cycle')],
             'sources': sources, 'progress': {'percent': percent, 'done': done, 'total': total},
             'published': published,
             'publish_route': 'publish-all' if audio else 'release-corrected',

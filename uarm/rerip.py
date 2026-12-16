@@ -56,8 +56,14 @@ def mismatch(previous, current, chosen):
     old = before.get('disc_structure', {}).get('source_inventory')
     if not old or old != now.get('disc_structure', {}).get('source_inventory'):
         return 'scan source inventory differs'
-    if before.get('drive_disc_metadata') != now.get('drive_disc_metadata'):
-        return 'drive disc metadata differs'
+    if family(current['category']) == 'video':
+        if not before.get('drive_disc_metadata') or not now.get('drive_disc_metadata'):
+            return 'disc identity unknown: drive disc metadata missing'
+        if before['drive_disc_metadata'] != now['drive_disc_metadata']:
+            return 'drive disc metadata differs'
+    elif now.get('manual_rerip') != previous['id']:
+        # A CD TOC (track count and lengths) is too weak to identify a disc alone.
+        return 'audio disc identity rests on track lengths only; the operator must name the cycle'
     if sorted(before.get('source_plan', {}).get('selected', [])) != sorted(chosen):
         return 'source selection differs'
     if Path(before.get('detention_root', '')) != Path(now.get('detention_root', '')):

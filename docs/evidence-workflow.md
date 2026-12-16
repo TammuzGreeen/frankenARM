@@ -74,7 +74,9 @@ re-insert detection.
 
 Reuse is strict. The scan inventory (source IDs, durations, segments), drive disc
 metadata, disc format, media kind, source selection and detention root must be
-identical, and the earlier cycle must have no published, deleted or unfinished
+identical; a video disc without drive disc metadata on either side is never
+reused, and an audio CD is reused only when the operator named the cycle (track
+lengths alone do not identify a disc). In addition the earlier cycle must have no published, deleted or unfinished
 output. Any difference reads the whole disc again and records why in
 `partial_rerip.reason`.
 
@@ -86,7 +88,13 @@ is read again instead. Records:
 - new cycle `partial_rerip`: `of`, `status` (`partial`/`full`), `reused`, `read_again` with reasons;
 - each reused source's evidence `reused_from` (cycle, source, path, sha256, bytes, check time);
   the production policy repeats it as `reused_from` in `policy_source_N`;
-- earlier cycle `superseded_by`. Its rows and files are otherwise untouched.
+- earlier cycle `superseded_by`. Its rows and files are otherwise untouched, but
+  `workflow.release` refuses to publish a reused output from it (publish from the
+  later cycle), and the UI marks it superseded.
+
+The armed request is consumed by the next insertion even if that insertion fails
+before reading; re-arm in that case. Consumed and expired requests are kept under
+`rerip-requests/<id>.json` with the insertion ID.
 
 Policy treats the new cycle as a re-rip (`rerip_of`), so the existing re-rip rules
 (additional verification; manual publication if anything was published before) apply.

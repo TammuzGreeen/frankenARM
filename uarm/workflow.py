@@ -107,6 +107,10 @@ def release(store, cycle, source, root, category, facts, *, simulation=False, dr
                                                       if simulation else ('review', 'done')):
         raise ValueError('cycle is not ready for release')
     cycle_evidence = json.loads(cycle_row['evidence'])
+    for later in cycle_evidence.get('superseded_by') or ():
+        # A partial re-rip reuses this output; publish it from the later cycle only.
+        if isinstance(later, dict) and source in (later.get('reused') or ()):
+            raise ValueError(f'superseded by re-rip cycle {later.get("cycle")}; publish from that cycle')
     if human_release and source in cycle_evidence.get('source_plan', {}).get('deferred', []):
         raise ValueError('deferred source left untouched')
     if cycle_evidence.get('execution_mode') == 'benchmark' and not dry_run:

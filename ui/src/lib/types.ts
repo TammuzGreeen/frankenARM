@@ -76,6 +76,8 @@ export interface Job {
   recognition_error: string
   problem: string
   sources: SourceRow[]
+  /** Later partial re-rip jobs that reused this job's outputs; those publish them. */
+  superseded_by?: string[]
   progress: { percent: number | null; done: number; total: number | null }
   published: boolean
   publish_candidate: boolean
