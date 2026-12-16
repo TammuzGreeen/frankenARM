@@ -28,6 +28,8 @@ for (const width of [375, 390, 768, 1440]) {
       await pending
       await route.fulfill({ json: { job: current, categories: [], fields: {} } satisfies Overview })
     })
+    // Synthetic jobs have no stored cycle; the details view reads the cycle's evidence record.
+    await page.route('**/api/cycles/*', route => route.fulfill({ json: { evidence: {}, sources: [] } }))
     // All unmocked requests, including status and built assets, use uarm.web.
     await page.goto('/ui/')
     await expect(page.getByRole('heading', { name: 'UARM', exact: true })).toBeVisible()

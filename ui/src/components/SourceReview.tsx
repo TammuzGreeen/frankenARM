@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { api } from '../lib/api'
+import { mappingLine } from '../lib/engram'
 import { Button, cx, Pre } from './ui'
 
 export interface SourceRecord { source_id: number; path: string; state: string; released_path: string | null; evidence: Record<string, unknown> }
@@ -86,6 +87,7 @@ export function SourceReview({ record, source, onChanged }: { record: CycleRecor
       {typeof source.evidence.error === 'string' && <p className="text-[13px] text-err">Error: {source.evidence.error}</p>}
       {progress && <p className="text-[13px] text-fg-2">Extraction {progress.percent}%</p>}
       {decision && <details className="mt-1 text-[13px]"><summary className="min-h-8 cursor-pointer text-fg-2">{decision.confidence ?? 'unknown'} · {decision.classification} · {(decision.blockers ?? []).join('; ') || 'no blockers'}</summary>
+        {mappingLine(decision) && <p className="mb-1 text-fg-2" data-testid="engram-mapping">{mappingLine(decision)}</p>}
         <Pre value={decision.field_evidence} /></details>}
       {!done && (
         <div className="mt-2 flex flex-wrap gap-2">

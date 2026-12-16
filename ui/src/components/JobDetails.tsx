@@ -4,6 +4,9 @@ import { buildFacts, CATEGORY_LABEL, toDraft } from '../lib/identity'
 import type { Job, Overview } from '../lib/types'
 import { Button, cx, Pre } from './ui'
 import { TechnicalDetails } from './ui'
+import { DiscMapping } from './DiscMapping'
+import { EngramEvidence } from './EngramEvidence'
+import { useCycleEvidence } from '../lib/useCycleEvidence'
 
 const FIELD_LABEL: Record<string, string> = {
   title: 'Title', year: 'Year', edition: 'Edition', series: 'Series', season: 'Season', disc: 'Disc', episodes: 'Episodes',
@@ -94,10 +97,14 @@ function Providers({ job }: { job: Job }) {
 }
 
 export function JobDetails({ job, overview, onChanged }: { job: Job; overview: Overview; onChanged: () => void }) {
+  const { evidence, reload } = useCycleEvidence(job.id, job.state)
   return (
     <div id={`job-details-${job.id}`}>
       <Group title="Recognition"><Corrections key={job.id} job={job} overview={overview} onSaved={onChanged} /></Group>
-      <Group title="Provider results"><Providers job={job} />{job.problem && <p className="mt-3 text-[13px] text-err">{job.problem}</p>}</Group>
+      <Group title="Provider results"><Providers job={job} />{job.problem && <p className="mt-3 text-[13px] text-err">{job.problem}</p>}
+        {evidence && <EngramEvidence evidence={evidence} />}
+        {evidence?.simulated === false && evidence.video_metadata_observations &&
+          <DiscMapping cycle={job.id} confirmedBefore={!!evidence.operator_mapping} onChanged={() => { reload(); onChanged() }} />}</Group>
       <Group title="Extraction">
         {job.sources.length === 0 ? <p className="text-[13px] text-fg-muted">No titles extracted yet.</p> : (
           <ul className="grid gap-1.5 text-[14px]">
