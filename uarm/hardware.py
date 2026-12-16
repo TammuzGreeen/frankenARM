@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 
 from .camera import Webcam
-from .extract import AudioCD, MakeMKV, audio_inventory
+from .extract import AudioCD, MakeMKV, audio_inventory, unlock_drive
 from .real import run_real
 from .scan import IncompleteScanError, scan_problems, unknown_disc_key
 from .store import Store
@@ -151,29 +151,58 @@ def eject_scsi(drive, generic, *, qualify=qualify_drive, runner=subprocess.run,
     before = reader()
     if before != 4:
         raise QualificationError('disc not confirmed ready; refusing SCSI eject')
+    unlocked = unlock_drive(drive, runner=runner)  # MakeMKV may leave the door locked.
+    for attempt in (1, 2):
+        try:
+            command = runner(['eject', '-s', '-m', '-M', '-v', str(drive)],
+                             capture_output=True, text=True, timeout=12, check=False)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise QualificationError('SCSI eject command unavailable or timed out') from exc
+        output = {'method': 'eject -s (non-forced SCSI)', 'exit_code': command.returncode,
+                  'stdout': command.stdout[-700:], 'stderr': command.stderr[-700:],
+                  'unlocked_first': unlocked, 'attempts': attempt}
+        if command.returncode != 0:
+            raise QualificationError('SCSI eject failed: exit ' + str(command.returncode) +
+                                     '; stderr: ' + output['stderr'][:160])
+        deadline = time.monotonic() + timeout
+        observed = None
+        while True:
+            try:
+                observed = reader()
+            except OSError:
+                observed = None
+            if observed == 2:
+                return {'action': 'open', 'previous_status': before, 'observed_status': observed,
+                        'physically_confirmed': True, **output}
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(min(interval, max(.001, deadline - time.monotonic())))
+        if attempt == 2:
+            raise TrayTransitionError('open', before, observed)
+        # Accepted but the tray did not move: unlock once more and retry once.
+        unlocked = unlock_drive(drive, runner=runner)
+
+
+def recover_drive(drive, generic, *, qualify=qualify_drive, runner=subprocess.run,
+                  reader=None, timeout=60, interval=1):
+    """After a drive fault: unlock, re-qualify and wait until a disc reads as ready (4)."""
+    from .tray import LinuxTrayReader
+    reader = reader or LinuxTrayReader(drive)
+    unlock_drive(drive, runner=runner)
     try:
-        command = runner(['eject', '-s', '-m', '-M', '-v', str(drive)],
-                         capture_output=True, text=True, timeout=12, check=False)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise QualificationError('SCSI eject command unavailable or timed out') from exc
-    output = {'method': 'eject -s (non-forced SCSI)', 'exit_code': command.returncode,
-              'stdout': command.stdout[-700:], 'stderr': command.stderr[-700:]}
-    if command.returncode != 0:
-        raise QualificationError('SCSI eject failed: exit ' + str(command.returncode) +
-                                 '; stderr: ' + output['stderr'][:160])
+        qualify(drive, generic)
+    except QualificationError:
+        return False
     deadline = time.monotonic() + timeout
-    observed = None
     while True:
         try:
-            observed = reader()
+            if reader() == 4:
+                return True
         except OSError:
-            observed = None
-        if observed == 2:
-            return {'action': 'open', 'previous_status': before, 'observed_status': observed,
-                    'physically_confirmed': True, **output}
+            pass
         if time.monotonic() >= deadline:
-            raise TrayTransitionError('open', before, observed)
-        time.sleep(min(interval, max(.001, deadline - time.monotonic())))
+            return False
+        time.sleep(interval)
 
 
 def require_space(root, *, minimum_bytes):
@@ -460,6 +489,8 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
                                      prompt_file=config.path('prompt_file'),
                                      max_image_bytes=config.image_max_bytes,
                                      retries=config.engine_retries)
+        async def recover(_cycle):
+            return await asyncio.to_thread(recover_drive, drive, generic, qualify=qualify)
         async def safe_eject(cycle_id):
             if not config.tray_auto:
                 return
@@ -484,6 +515,7 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
                                scan_reference=str(scan), snapshot_reference=str(photo) if photo else None,
                                 publish_root=None, photo_disc_confirmed=confirm_photo_disc,
                                 on_disc_reads_finished=on_disc_reads_finished or safe_eject,
+                                recover_drive=recover,
                                   auto_association=auto_association,
                                   detention_root=config.path('detention_dir'),
                                      category_future=category_future, disc_format=disc_format,

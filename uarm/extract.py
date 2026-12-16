@@ -32,6 +32,20 @@ class DriveFault(ExtractionError):
     """The drive itself is failing: read nothing further from this disc."""
 
 
+def unlock_drive(device, *, runner=subprocess.run):
+    """Clear the door lock (prevent-medium-removal) MakeMKV may leave set.
+
+    Best effort: returns whether ``eject -i off`` succeeded, never raises.
+    """
+    if not device:
+        return False
+    try:
+        return runner(['eject', '-i', 'off', str(device)], capture_output=True,
+                      text=True, timeout=10, check=False).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def progress(line):
     """MakeMKV robot PRGV:current,total,max; not a percentage string."""
     if not line.startswith('PRGV:'):
@@ -307,6 +321,9 @@ class MakeMKV:
                     pass  # A hung container must not replace the original error.
             raise
         finally:
+            if self.device:
+                # MakeMKV can exit with the door lock still set; release it.
+                await asyncio.to_thread(unlock_drive, self.device)
             if home:
                 restrict_private_tree(Path(home) / '.MakeMKV')
 
@@ -432,7 +449,15 @@ class MakeMKV:
         # Bounded transcript without progress records; the end explains failures.
         head, tail = [], collections.deque(maxlen=1500)
         self.last_transcript = []
+        invalid_cdb = 0
         def on_line(line):
+            nonlocal invalid_cdb
+            if line.startswith('MSG:') and 'Failed to open disc' in line:
+                raise DriveFault('drive no longer opens the disc (Failed to open disc)')
+            if line.startswith('MSG:') and 'INVALID FIELD IN CDB' in line:
+                invalid_cdb += 1
+                if invalid_cdb >= 3:
+                    raise DriveFault('drive reported repeated SCSI INVALID FIELD IN CDB read errors')
             if not line.startswith('PRG'):
                 (head if len(head) < 500 else tail).append(line)
                 self.last_transcript = head + list(tail)

@@ -57,7 +57,7 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
                         category_future=None, presentation_references=None,
                         presentation_timeout=7200, presentation_threads=2,
                          fallback_space=None, disc_format=None, disc_metadata=None,
-                         read_deadline=None):
+                         read_deadline=None, recover_drive=None):
     """Overlap recognition and extraction, but never auto-release real output.
 
     ``extractor`` is a previously qualified MakeMKV or AudioCD instance.
@@ -66,6 +66,9 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
     Passing ``fallback_space`` (production) enables ``technical_fallback``.
     A ``DriveFault``, or reaching ``read_deadline`` (``time.monotonic``), ends
     all reading of this disc; the remaining titles are marked failed unread.
+    If ``recover_drive`` (async, cycle -> bool) is given and returns true after
+    a fault, only the failed or unread sources are retried once; verified
+    sources are kept and failed partial output is moved aside, never deleted.
     """
     if category not in ('movie', 'tv', 'music', 'audiobook'):
         raise ValueError('unsupported real category')
@@ -162,13 +165,23 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
             return {'messages': extraction_messages(lines)}
         return {'log': str(log), 'messages': extraction_messages(lines)}
 
-    async def write(title):
+    async def write(title, retry=False):
         source = title.source_id
         began = time.monotonic()
         folder = detention / cycle / f'source-{source}'
         extension = '.mkv' if category in ('movie', 'tv') else '.flac'
         path = folder / f'DETAINED_{cycle}_source{source}{extension}'
-        store.reserve(cycle, source, path)
+        if retry:
+            if folder.exists():
+                aside = folder.with_name(folder.name + '.failed-attempt')
+                number = 1
+                while aside.exists():
+                    number += 1
+                    aside = folder.with_name(f'{folder.name}.failed-attempt{number}')
+                folder.rename(aside)  # Partial output stays retained for review.
+            store.requeue(cycle, source)
+        else:
+            store.reserve(cycle, source, path)
         store.source_state(cycle, source, 'writing')
         async def read():
             if category in ('movie', 'tv'):
@@ -256,19 +269,36 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
     try:
         # One optical drive cannot safely serve simultaneous extraction commands.
         # Recognition remains independent and overlaps the drive operation.
-        fault = None
-        for title in selected:
-            if fault is None:
-                fault = await write(title)
-                if fault:
-                    store.record(cycle, 'drive_fault', fault)
-                continue
-            source = title.source_id
-            extension = '.mkv' if video else '.flac'
-            store.reserve(cycle, source, detention / cycle / f'source-{source}' /
-                          f'DETAINED_{cycle}_source{source}{extension}')
-            store.source_state(cycle, source, 'failed',
-                               {'error': 'not read: disc stopped after a drive fault'})
+        async def read_all(titles, retry=False):
+            fault = None
+            for title in titles:
+                if fault is None:
+                    fault = await write(title, retry)
+                    if fault:
+                        store.record(cycle, 'drive_fault', fault)
+                    continue
+                source = title.source_id
+                extension = '.mkv' if video else '.flac'
+                if not retry:
+                    store.reserve(cycle, source, detention / cycle / f'source-{source}' /
+                                  f'DETAINED_{cycle}_source{source}{extension}')
+                store.source_state(cycle, source, 'failed',
+                                   {'error': 'not read: disc stopped after a drive fault'})
+            return fault
+        fault = await read_all(selected)
+        if fault and recover_drive is not None:
+            try:
+                recovered = bool(await recover_drive(cycle))
+            except (OSError, ValueError, RuntimeError) as exc:
+                recovered = False
+                store.record(cycle, 'drive_recovery_error', type(exc).__name__ + ': ' + str(exc)[:160])
+            store.record(cycle, 'drive_recovery', {'fault': fault, 'recovered': recovered})
+            if recovered:
+                pending = [t for t in selected
+                           if store.source(cycle, t.source_id)['state'] != 'complete']
+                store.record(cycle, 'drive_fault', None)
+                store.record(cycle, 'drive_fault_recovered', fault)
+                fault = await read_all(pending, retry=True)
         if on_disc_reads_finished is not None:
             try:
                 await on_disc_reads_finished(cycle)
