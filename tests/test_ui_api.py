@@ -103,6 +103,22 @@ class UiServingTests(unittest.TestCase):
         self.assertEqual(self.fetch('/ui/assets/../../../../web.py')[0], 404)
         self.assertEqual(self.fetch('/ui/assets/%2e%2e/%2e%2e/web.py')[0], 404)
 
+    def test_pwa_files_served_and_api_never_cached_by_worker(self):
+        ui = Path(__file__).resolve().parents[1] / 'uarm' / 'static' / 'ui'
+        if not (ui / 'index.html').is_file():
+            self.skipTest('UI not built (cd ui && npm run build)')
+        status, headers, body = self.fetch('/ui/sw.js')
+        self.assertEqual(status, 200)
+        self.assertIn('javascript', headers['Content-Type'])
+        self.assertEqual(headers['Cache-Control'], 'no-store')
+        self.assertIn(b"url.pathname.startsWith('/api/')", body)
+        for name in ('icon-192.png', 'icon-512.png', 'icon-maskable-512.png'):
+            status, headers, body = self.fetch('/ui/' + name)
+            self.assertEqual((status, headers['Content-Type']), (200, 'image/png'))
+            self.assertEqual(body[:8], b'\x89PNG\r\n\x1a\n')
+        status, _, body = self.fetch('/ui/manifest.webmanifest')
+        self.assertIn(b'"purpose": "maskable"', body)
+
 
 if __name__ == '__main__':
     unittest.main()
