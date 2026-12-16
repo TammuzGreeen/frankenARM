@@ -57,15 +57,17 @@ class DiscMappingTests(unittest.TestCase):
                          ['00000.mpls', '00001.mpls', '00002.mpls', '00003.mpls'])
         self.assertEqual([p['sources'] for p in found], [[0, 1], [2, 3], [4, 5], [6, 7]])
 
-    def test_proposes_catalogue_order_with_unverified_versions(self):
+    def test_proposes_catalogue_order_with_reference_angle_versions(self):
         result = propose(evidence(), self.refs)
         self.assertEqual(result['status'], 'proposed')
         self.assertFalse(result['authoritative'])
         self.assertEqual(result['order_basis'], 'positional_guess')
         self.assertEqual([r['title'] for r in result['rows']],
                          ['Balance of Terror', 'Shore Leave', 'The Galileo Seven', 'The Squire of Gothos'])
-        self.assertEqual({v for r in result['rows'] for v in r['versions'].values()}, {'unverified'})
-        self.assertIsNone(result['rows'][0]['number'])  # catalogue position is not an episode number
+        # AILA-380: the owned box's angle order is operator-verified (angle 1 Enhanced, angle 2 Original).
+        self.assertEqual([r['versions'] for r in result['rows']][0], {'0': 'enhanced', '1': 'original'})
+        # AILA-370 catalogues carry real episode numbers; the row order is still only a guess.
+        self.assertEqual([r['number'] for r in result['rows']][0], 14)
 
     def test_count_mismatch_and_unknown_disc_propose_nothing(self):
         short = propose(evidence(MAIN[:6]), self.refs)
@@ -146,7 +148,9 @@ class DiscMappingTests(unittest.TestCase):
     def test_operator_typed_disc_beats_label(self):
         result = propose(evidence(), self.refs, {'disc': 3})
         self.assertEqual(result['disc']['disc'], 3)
-        self.assertNotEqual(result['status'], 'proposed')
+        # Since AILA-370 the S1D3 catalogue exists; the typed disc's contents are proposed, not D4's.
+        label = propose(evidence(), self.refs)
+        self.assertNotEqual([r['title'] for r in result['rows']], [r['title'] for r in label['rows']])
 
 
 class ConfirmTests(unittest.TestCase):
