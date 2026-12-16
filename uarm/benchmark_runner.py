@@ -555,6 +555,11 @@ async def run_forever(*, makemkv, makemkv_settings, ollama, models, engram,
             # One-shot: an operator-armed re-rip applies to this disc only.
             rerip_of = take_rerip(production, insertion_id)
             with Store(production / 'uarm.db') as store:
+                earlier = store.cycle(rerip_of) if rerip_of else None
+                if earlier and category == 'movie' and earlier['category'] == 'tv':
+                    # The operator named a TV job: start as TV instead of the
+                    # default video category. Vision still refines it afterwards.
+                    category = 'tv'
                 cycle, _ = await rip_once(store, production, manual_rerip=rerip_of,
                     snapshot=photo.name, engram=engram, drive=drive, generic=generic,
                     category=category, category_future=identified_category,
