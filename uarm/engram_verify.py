@@ -160,10 +160,70 @@ def compare(row, result):
     return {**base, 'verdict': 'agree' if same else 'disagree'}
 
 
-def annotate(proposal, evidence):
+def season_catalogue(disc, references, year=None):
+    """Episode titles of this series' season across all its discs, plus the series name.
+
+    "Star Trek" is compatible with several series; the year Engram was given
+    ("Star Trek (1966)") picks the catalogue that carries that series_year."""
+    from .catalogue_search import compatible
+    found = [r for r in references if isinstance(disc.get('series'), str) and
+             (r.get('facts') or {}).get('series') and compatible(disc['series'], r['facts']['series']) and
+             r['facts'].get('season') == disc.get('season') and r.get('episode_names')]
+    if year is not None:
+        found = [r for r in found if r['facts'].get('series_year') == year]
+    names = {r['facts']['series'] for r in found}
+    if len(names) != 1:
+        return None, {}, []
+    angles = [v for r in found if r['facts'].get('disc') == disc.get('disc')
+              for v in [(r.get('descriptive_disc') or {}).get('angle_versions')] if isinstance(v, list)]
+    titles = {}
+    for r in found:
+        for number, title in r['episode_names'].items():
+            titles.setdefault(int(number), title)
+    from .disc_mapping import VERSIONS
+    labels = angles[0] if len(angles) == 1 and all(v in VERSIONS for v in angles[0]) else []
+    return names.pop(), titles, labels
+
+
+def engram_rows(proposal, record, references):
+    """Rows prefilled from Engram's match (AILA-380: Engram may decide the mapping)."""
+    by_playlist = {r.get('playlist'): r for r in record.get('playlists') or [] if isinstance(r, dict)}
+    disc = proposal.get('disc') or {}
+    matched = [r for r in by_playlist.values() if r.get('status') == 'matched']
+    if (record.get('state') != 'completed' or not matched or type(disc.get('season')) is not int or
+            not proposal.get('playlists')):
+        return None
+    if any(r.get('season') != disc['season'] for r in matched):
+        return None
+    years = {re.search(r'\((\d{4})\)', (r.get('hint') or {}).get('series') or '') for r in matched}
+    year = {int(m[1]) if m else None for m in years}
+    series, titles, labels = season_catalogue(disc, references, year.pop() if len(year) == 1 else None)
+    rows = []
+    for group in proposal.get('playlists') or []:
+        result = by_playlist.get(group['playlist']) or {}
+        number = result.get('episode') if result.get('status') == 'matched' else None
+        rows.append({'playlist': group['playlist'], 'sources': group['sources'],
+                     'duration_seconds': group.get('duration_seconds'), 'position': None,
+                     'number': number, 'title': titles.get(number, f'Episode {number}') if number else '',
+                     'versions': {str(sid): labels[i] for i, sid in enumerate(group['sources'])
+                                  if i < len(labels) and len(group['sources']) > 1}})
+    if len({r['number'] for r in rows if r['number']}) != len([r for r in rows if r['number']]):
+        return None  # Engram put two playlists on one episode: leave it to the operator.
+    return series, rows
+
+
+def annotate(proposal, evidence, references=()):
     """Add Engram's verdict to each proposal row and to the saved confirmation."""
     record = evidence.get(RECORD) or {}
     by_playlist = {r.get('playlist'): r for r in record.get('playlists') or [] if isinstance(r, dict)}
+    prefill = engram_rows(proposal, record, references) if record else None
+    if prefill:
+        series, rows = prefill
+        if series:
+            proposal['disc'] = {**proposal['disc'], 'series': series}
+        proposal.update({'rows': rows, 'status': 'proposed', 'order_basis': 'engram',
+                         'note': 'Episode numbers come from Engram\'s match of each playlist. '
+                                 'Rows without a match are left empty. Check every row before confirming.'})
     season = (proposal.get('disc') or {}).get('season')
     for row in proposal.get('rows') or []:
         row['engram'] = compare({**row, 'season': season if type(season) is int else None},

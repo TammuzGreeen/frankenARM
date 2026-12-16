@@ -650,7 +650,8 @@ class Handler(BaseHTTPRequestHandler):
                         return
                     from .engram_verify import annotate
                     evidence = json.loads(row['evidence'])
-                    proposal = annotate(propose(evidence, load_references(folder), typed), evidence)
+                    references = load_references(folder)
+                    proposal = annotate(propose(evidence, references, typed), evidence, references)
                     proposal['engram_verify_available'] = self._engram_verify_available()
                     self._send(proposal)
             except (OSError, ValueError, sqlite3.Error):
