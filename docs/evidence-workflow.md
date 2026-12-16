@@ -62,3 +62,39 @@ Neither proves physical video/audio completeness, OCR accuracy, third-engine
 provenance, optional external credentials or optical acceptance; these require
 known test discs and a qualified drive. Missing third service and unproven Engram
 results cause detention, not automatic publication.
+
+## Partial re-rip of a re-inserted disc (AILA-395)
+
+A disc whose earlier cycle ended in review with failed titles can be re-inserted
+to read only what is missing. The earlier cycle is named by the operator
+(Web UI job details, "Re-rip failed titles", which arms a one-shot request for
+the next inserted disc for 60 minutes; `POST /api/rerip/arm`, or
+`uarm.hardware --rerip-of CYCLE`), or found by the existing photo-and-structure
+re-insert detection.
+
+Reuse is strict. The scan inventory (source IDs, durations, segments), drive disc
+metadata, disc format, media kind, source selection and detention root must be
+identical; a video disc without drive disc metadata on either side is never
+reused, and an audio CD is reused only when the operator named the cycle (track
+lengths alone do not identify a disc). In addition the earlier cycle must have no published, deleted or unfinished
+output. Any difference reads the whole disc again and records why in
+`partial_rerip.reason`.
+
+Each reusable output (complete, verified, no pending manual action other than
+detain) is hard-linked into the new cycle and its SHA-256 and size are measured
+again against the earlier verification. A missing, changed or unlinkable output
+is read again instead. Records:
+
+- new cycle `partial_rerip`: `of`, `status` (`partial`/`full`), `reused`, `read_again` with reasons;
+- each reused source's evidence `reused_from` (cycle, source, path, sha256, bytes, check time);
+  the production policy repeats it as `reused_from` in `policy_source_N`;
+- earlier cycle `superseded_by`. Its rows and files are otherwise untouched, but
+  `workflow.release` refuses to publish a reused output from it (publish from the
+  later cycle), and the UI marks it superseded.
+
+The armed request is consumed by the next insertion even if that insertion fails
+before reading; re-arm in that case. Consumed and expired requests are kept under
+`rerip-requests/<id>.json` with the insertion ID.
+
+Policy treats the new cycle as a re-rip (`rerip_of`), so the existing re-rip rules
+(additional verification; manual publication if anything was published before) apply.

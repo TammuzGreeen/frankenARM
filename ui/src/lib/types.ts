@@ -55,6 +55,8 @@ export interface SourceRow {
   selected: boolean
   percent: number | null
   error: string | null
+  /** Earlier cycle whose checksum-verified output this re-rip reused. */
+  reused_from?: string | null
 }
 export interface Engine { engine: string; model: string; error: string; fields: Record<string, unknown> }
 
@@ -74,6 +76,8 @@ export interface Job {
   recognition_error: string
   problem: string
   sources: SourceRow[]
+  /** Later partial re-rip jobs that reused this job's outputs; those publish them. */
+  superseded_by?: string[]
   progress: { percent: number | null; done: number; total: number | null }
   published: boolean
   publish_candidate: boolean

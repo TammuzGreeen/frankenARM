@@ -57,7 +57,9 @@ def current_job(store, cycle=None):
         info = json.loads(source['evidence'] or '{}')
         sources.append({'id': sid, 'state': source['state'], 'selected': sid in selected,
                         'percent': _percent(evidence, sid, source['state']),
-                        'error': str(info.get('error') or '')[:300] or None})
+                        'error': str(info.get('error') or '')[:300] or None,
+                        'reused_from': (info.get('reused_from') or {}).get('cycle')
+                            if isinstance(info.get('reused_from'), dict) else None})
     counted = [s for s in sources if s['selected']]
     total = len(selected) or None
     done = sum(s['state'] in ('complete', 'released') for s in counted)
@@ -83,6 +85,8 @@ def current_job(store, cycle=None):
             'photo': photo, 'simulated': not real, 'engines': engines(evidence),
             'recognition_error': str(evidence.get('recognition_error') or '')[:200],
             'problem': str(evidence.get('no_extraction_reason') or '')[:900],
+            'superseded_by': [str(x.get('cycle')) for x in evidence.get('superseded_by') or ()
+                              if isinstance(x, dict) and x.get('cycle')],
             'sources': sources, 'progress': {'percent': percent, 'done': done, 'total': total},
             'published': published,
             'publish_route': 'publish-all' if audio else 'release-corrected',

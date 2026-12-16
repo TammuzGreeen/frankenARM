@@ -57,7 +57,7 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
                         category_future=None, presentation_references=None,
                         presentation_timeout=7200, presentation_threads=2,
                          fallback_space=None, disc_format=None, disc_metadata=None,
-                         read_deadline=None, recover_drive=None):
+                         read_deadline=None, recover_drive=None, manual_rerip=None):
     """Overlap recognition and extraction, but never auto-release real output.
 
     ``extractor`` is a previously qualified MakeMKV or AudioCD instance.
@@ -69,6 +69,10 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
     If ``recover_drive`` (async, cycle -> bool) is given and returns true after
     a fault, only the failed or unread sources are retried once; verified
     sources are kept and failed partial output is moved aside, never deleted.
+    A re-insert of an earlier cycle (``manual_rerip`` names it, or the
+    production policy recognises it) with an identical scan inventory reuses
+    that cycle's checksum-verified outputs and reads only the rest
+    (``rerip.reuse``); any mismatch reads the whole disc.
     """
     if category not in ('movie', 'tv', 'music', 'audiobook'):
         raise ValueError('unsupported real category')
@@ -110,7 +114,9 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
                                               'detention_root': str(detention),
                                               # Known from the scan before any recognition result.
                                               **({'disc_format': disc_format} if disc_format else {}),
-                                               'category_pending': category_future is not None})
+                                               'category_pending': category_future is not None,
+                                               **({'manual_rerip': manual_rerip}
+                                                  if isinstance(manual_rerip, str) and manual_rerip else {})})
     video = category in ('movie', 'tv')
     if video:
         from .video_metadata import KEY, scan_report, record_recognition
@@ -148,7 +154,20 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
         source_plan['technical_fallback'] = list(fallback)
     store.record(cycle, 'source_plan', source_plan)
     store.decisions(cycle, source_plan)
+    # Known from the scan; recorded before reading so a re-insert can be matched.
+    from . import rerip
+    store.record(cycle, 'disc_structure', {'source_inventory': rerip.structure(inventory),
+                                           'scan_reference': scan_reference})
+    if video and disc_metadata is not None:
+        store.record(cycle, 'drive_disc_metadata', disc_metadata)
     store.state(cycle, 'extracting')
+    reused = set()
+    from .production_policy import previous_disc
+    previous = previous_disc(store, cycle)
+    if previous:
+        record = rerip.reuse(store, cycle, previous, chosen, detention,
+                             '.mkv' if video else '.flac', keep_writing=bool(recipe))
+        reused = {int(source) for source in record['reused']}
 
     def keep_transcript(source):
         """Store this title's MakeMKV output in state; return its explanation."""
@@ -264,7 +283,8 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
         finally:
             store.record(cycle, 'seconds_vision', round(time.monotonic() - began, 3))
 
-    selected = [title for title in inventory if title.source_id in chosen]
+    selected = [title for title in inventory
+                if title.source_id in chosen and title.source_id not in reused]
     vision_task = asyncio.create_task(findings())
     try:
         # One optical drive cannot safely serve simultaneous extraction commands.
@@ -294,8 +314,9 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
                 store.record(cycle, 'drive_recovery_error', type(exc).__name__ + ': ' + str(exc)[:160])
             store.record(cycle, 'drive_recovery', {'fault': fault, 'recovered': recovered})
             if recovered:
+                # Verified presentation sources stay 'writing' until finalize.
                 pending = [t for t in selected
-                           if store.source(cycle, t.source_id)['state'] != 'complete']
+                           if store.source(cycle, t.source_id)['state'] == 'failed']
                 store.record(cycle, 'drive_fault', None)
                 store.record(cycle, 'drive_fault_recovered', fault)
                 fault = await read_all(pending, retry=True)
