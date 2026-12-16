@@ -116,6 +116,9 @@ class HardwareTests(unittest.TestCase):
         status = iter((4, 4, 4, 2))
         def reader(): return next(status)
         def run(argv, **kwargs):
+            if argv[:3] == ['eject', '-i', 'off']:
+                steps.append('unlock')
+                return SimpleNamespace(returncode=0, stdout='', stderr='')
             self.assertEqual(argv, ['eject', '-s', '-m', '-M', '-v', '/dev/sr0'])
             steps.append('command')
             return SimpleNamespace(returncode=0, stdout='SCSI eject succeeded', stderr='')
@@ -123,9 +126,43 @@ class HardwareTests(unittest.TestCase):
              patch('uarm.hardware.time.sleep'):
             result = eject_scsi('/dev/sr0', '/dev/sg0', qualify=qualify, runner=run,
                                 reader=reader, timeout=1, interval=.1)
-        self.assertEqual(steps, ['qualified', 'unmounted', 'command'])
+        self.assertEqual(steps, ['qualified', 'unmounted', 'unlock', 'command'])
         self.assertTrue(result['physically_confirmed'])
         self.assertEqual(result['observed_status'], 2)
+
+    def test_locked_drive_is_unlocked_and_eject_retried_once(self):
+        calls = []
+        def run(argv, **kwargs):
+            calls.append(argv[1])
+            return SimpleNamespace(returncode=0, stdout='', stderr='')
+        status = iter((4, 4, 2))  # first eject: tray stays; second: opens
+        with patch('uarm.hardware.require_unmounted'), \
+             patch('uarm.hardware.time.monotonic', side_effect=[0, 1, 1, 2, 2, 2]), \
+             patch('uarm.hardware.time.sleep'):
+            result = eject_scsi('/dev/sr0', '/dev/sg0', qualify=lambda *_: None, runner=run,
+                                reader=lambda: next(status), timeout=.5)
+        self.assertEqual(calls, ['-i', '-s', '-i', '-s'])
+        self.assertEqual(result['attempts'], 2)
+        self.assertTrue(result['physically_confirmed'])
+
+    def test_still_locked_after_retry_raises_tray_error(self):
+        run = lambda *a, **k: SimpleNamespace(returncode=0, stdout='', stderr='')
+        with patch('uarm.hardware.require_unmounted'), \
+             patch('uarm.hardware.time.monotonic', side_effect=[0, 1, 1, 2]), \
+             patch('uarm.hardware.time.sleep'):
+            with self.assertRaises(TrayTransitionError):
+                eject_scsi('/dev/sr0', '/dev/sg0', qualify=lambda *_: None, runner=run,
+                           reader=lambda: 4, timeout=.5)
+
+    def test_recover_drive_unlocks_and_waits_for_ready_disc(self):
+        from uarm.hardware import recover_drive
+        seen = []
+        run = lambda argv, **k: seen.append(argv) or SimpleNamespace(returncode=0, stdout='', stderr='')
+        status = iter((5, 4))
+        with patch('uarm.hardware.time.sleep'):
+            self.assertTrue(recover_drive('/dev/sr0', '/dev/sg0', qualify=lambda *_: None,
+                                          runner=run, reader=lambda: next(status)))
+        self.assertEqual(seen[0], ['eject', '-i', 'off', '/dev/sr0'])
 
     def test_scsi_eject_never_submits_when_busy_or_mounted(self):
         def forbidden(*args, **kwargs): self.fail('unsafe eject submitted')
@@ -138,7 +175,7 @@ class HardwareTests(unittest.TestCase):
 
     def test_scsi_eject_exit_success_without_open_status_is_not_confirmed(self):
         with patch('uarm.hardware.require_unmounted'), \
-             patch('uarm.hardware.time.monotonic', side_effect=[0, 1]):
+             patch('uarm.hardware.time.monotonic', side_effect=[0, 1, 1, 2]), patch('uarm.hardware.time.sleep'):
             with self.assertRaises(TrayTransitionError):
                 eject_scsi('/dev/sr0', '/dev/sg0', qualify=lambda *_: None,
                     runner=lambda *a, **k: SimpleNamespace(returncode=0, stdout='', stderr=''),

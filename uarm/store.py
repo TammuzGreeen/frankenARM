@@ -94,6 +94,15 @@ class Store:
             self.db.execute('INSERT INTO sources(cycle_id,source_id,path,state) VALUES(?,?,?,?)',
                             (cycle, source, str(path), 'queued'))
 
+    def requeue(self, cycle, source):
+        """Make a failed source readable again; its verified siblings are untouched."""
+        with self.db:
+            cur = self.db.execute("UPDATE sources SET state='queued', evidence='{}' "
+                                  "WHERE cycle_id=? AND source_id=? AND state<>'complete'",
+                                  (cycle, source))
+            if cur.rowcount != 1:
+                raise KeyError((cycle, source))
+
     def decisions(self, cycle, plan):
         with self.db:
             for decision in ('selected', 'deferred', 'skipped'):

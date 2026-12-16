@@ -43,6 +43,15 @@ class ExtractorFaultTests(unittest.TestCase):
             self.extract(self.message('HARDWARE ERROR:TIMEOUT ON LOGICAL UNIT') + 'exec sleep 60\n')
         self.assertLess(time.monotonic() - began, 20)
 
+    def test_failed_to_open_disc_is_a_drive_fault(self):
+        with self.assertRaisesRegex(DriveFault, 'Failed to open disc'):
+            self.extract('echo "MSG:5010,0,0,\\"Failed to open disc\\""\nexec sleep 60\n')
+
+    def test_repeated_invalid_field_in_cdb_is_a_drive_fault(self):
+        line = self.message('ILLEGAL REQUEST:INVALID FIELD IN CDB')
+        with self.assertRaisesRegex(DriveFault, 'INVALID FIELD IN CDB'):
+            self.extract(line * 3 + 'exec sleep 60\n')
+
     def test_medium_error_fails_only_the_title(self):
         with self.assertRaises(ExtractionError) as caught:
             self.extract(self.message('MEDIUM ERROR:L-EC UNCORRECTABLE ERROR'))
@@ -120,6 +129,34 @@ class DiscStopTests(unittest.TestCase):
         self.assertEqual([row['state'] for row in sources], ['failed'] * 3)
         return calls, sources, evidence
 
+    def run_disc_recovering(self, behaviour, recover):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+
+        class Extractor:
+            enabled = True
+
+            async def extract(self, source, cycle, folder, **_):
+                await behaviour(cycle, source)
+                folder = Path(folder)
+                folder.mkdir(parents=True)
+                path = folder / f'DETAINED_{cycle}_source{source}.flac'
+                path.write_bytes(b'x' * 10)
+                return path, {'process_exit': 0, 'verified': True, 'bytes': 10, 'duration': 100,
+                              'streams': [{'codec_type': 'audio'}]}
+
+        async def recognize(_):
+            return []
+
+        with Store(root / 'uarm.db') as store:
+            cycle, _ = asyncio.run(run_real(
+                store, root, 'music', [Title(i, 100) for i in (1, 2, 3)], Extractor(), recognize,
+                drive='/dev/test', recover_drive=recover))
+            sources = store.sources(cycle)
+            evidence = json.loads(store.cycle(cycle)['evidence'])
+        return None, sources, evidence
+
     def test_drive_fault_skips_remaining_titles_and_warns(self):
         async def fault():
             raise DriveFault('drive reported trouble')
@@ -129,6 +166,36 @@ class DiscStopTests(unittest.TestCase):
         reason = disc_outcome(sources, evidence)['reason']
         self.assertTrue(reason.startswith('WARNING: reading stopped'), reason)
         self.assertIn('Remove the disc by hand', reason)
+
+    def test_recovered_drive_retries_only_failed_sources(self):
+        reads = []
+        async def fault_once(cycle, source):
+            reads.append(source)
+            if source == 2 and reads.count(2) == 1:
+                raise DriveFault('drive reported trouble')
+        recovered = []
+        async def recover(cycle):
+            recovered.append(cycle)
+            return True
+        calls, sources, evidence = self.run_disc_recovering(fault_once, recover)
+        self.assertEqual(reads, [1, 2, 2, 3])
+        self.assertEqual([r['state'] for r in sources], ['complete'] * 3)
+        self.assertEqual(len(recovered), 1)
+        self.assertIsNone(evidence['drive_fault'])
+        self.assertIn('trouble', evidence['drive_fault_recovered'])
+
+    def test_unrecovered_drive_keeps_old_stop_behavior(self):
+        reads = []
+        async def fault_once(cycle, source):
+            reads.append(source)
+            if source == 2:
+                raise DriveFault('drive reported trouble')
+        async def recover(cycle):
+            return False
+        _, sources, evidence = self.run_disc_recovering(fault_once, recover)
+        self.assertEqual(reads, [1, 2])
+        self.assertEqual([r['state'] for r in sources], ['complete', 'failed', 'failed'])
+        self.assertIn('trouble', evidence['drive_fault'])
 
     def test_ordinary_failure_still_tries_every_title(self):
         async def fail():
