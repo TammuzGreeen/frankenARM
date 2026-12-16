@@ -84,8 +84,13 @@ export interface Job {
   publish_route: 'publish-all' | 'release-corrected'
 }
 
+export interface ReripArmed {
+  id: string; cycle: string; at: number; expires_at: number; label: string | null; titles: number[]
+}
 export interface Overview {
   job: Job | null
+  /** Armed partial re-rip the next inserted disc continues, if any. */
+  rerip?: ReripArmed | null
   categories: Category[]
   fields: Record<Category, string[]>
 }

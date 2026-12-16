@@ -5,6 +5,7 @@ import { categoryLabel, identity } from '../lib/identity'
 import { emptyMessage, progressView, type ProgressTone } from '../lib/readiness'
 import type { Job, Overview, Status } from '../lib/types'
 import { JobDetails } from './JobDetails'
+import { ReripButton } from './Rerip'
 import { Badge, Button, Card, cx, Dialog } from './ui'
 
 const barColor: Record<ProgressTone, string> = { active: 'bg-progress', done: 'bg-ok', err: 'bg-err', idle: 'bg-fg-muted' }
@@ -111,6 +112,7 @@ export function CurrentJobCard({ status, job, overview, onChanged }: {
             )}
           </div>
           {failed && <p className="text-[13px] text-err">{job.problem || 'This job did not complete.'}</p>}
+          <ReripButton job={job} armed={overview?.rerip} onChanged={onChanged} />
         </div>
       )}
       {job && open && overview && <JobDetails job={job} overview={overview} onChanged={onChanged} />}

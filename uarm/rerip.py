@@ -211,6 +211,23 @@ def armed(state, *, now=None):
     return request
 
 
+def summary(state, store, *, now=None):
+    """The armed request for display: disc name, titles to read, expiry; or None."""
+    request = armed(state, now=now)
+    if not request:
+        return None
+    row = store.cycle(request['cycle'])
+    if not row:
+        return None
+    evidence = json.loads(row['evidence'])
+    # The drive's own disc name; a vision guess may be wrong.
+    metadata = evidence.get('drive_disc_metadata')
+    name = metadata.get('2') or metadata.get('30') if isinstance(metadata, dict) else None
+    return {**request, 'expires_at': request['at'] + EXPIRES, 'label': name or None,
+            'titles': [s['source_id'] for s in store.sources(request['cycle'])
+                       if s['state'] in ('failed', 'interrupted')]}
+
+
 def disarm(state):
     path = _folder(state) / ARMED
     if path.is_file() and not path.is_symlink():

@@ -287,6 +287,16 @@ class ArmTests(unittest.TestCase):
         self.assertIsNone(rerip.take(self.root, 'late', now=time.time() + rerip.EXPIRES + 1))
         self.assertFalse((self.root / rerip.FOLDER / rerip.ARMED).exists())
 
+    def test_summary_names_disc_titles_and_expiry(self):
+        self.store.record(self.cycle, 'drive_disc_metadata', {'2': 'Star Trek Season 1: Disc 6'})
+        self.assertIsNone(rerip.summary(self.root, self.store))
+        request = rerip.arm(self.root, self.store, self.cycle)
+        shown = rerip.summary(self.root, self.store)
+        self.assertEqual((shown['label'], shown['titles'], shown['cycle']),
+                         ('Star Trek Season 1: Disc 6', [2], self.cycle))
+        self.assertEqual(shown['expires_at'], request['at'] + rerip.EXPIRES)
+        self.assertIsNone(rerip.summary(self.root, self.store, now=request['at'] + rerip.EXPIRES))
+
     def test_disarm(self):
         rerip.arm(self.root, self.store, self.cycle)
         rerip.disarm(self.root)

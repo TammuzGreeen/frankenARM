@@ -93,26 +93,6 @@ function Providers({ job }: { job: Job }) {
   )
 }
 
-/** Arms a one-shot partial re-rip: the next inserted disc continues this job if its scan matches. */
-function Rerip({ job }: { job: Job }) {
-  const [state, setState] = useState<{ kind: 'idle' | 'busy' | 'armed' | 'error'; message?: string }>({ kind: 'idle' })
-  if (job.active || job.simulated || !['review', 'interrupted'].includes(job.state) ||
-      !job.sources.some(s => s.state === 'failed' || s.state === 'interrupted')) return null
-  const arm = async () => {
-    setState({ kind: 'busy' })
-    try {
-      await api('/api/rerip/arm', { json: { cycle: job.id } })
-      setState({ kind: 'armed', message: 'Armed for the next inserted disc only (60 minutes), even if that insertion fails early. If its scan matches exactly, only the failed titles are read; otherwise the whole disc is read.' })
-    } catch (e) { setState({ kind: 'error', message: e instanceof Error ? e.message : String(e) }) }
-  }
-  return (
-    <div className="mt-3 flex flex-wrap items-center gap-3">
-      <Button type="button" onClick={() => void arm()} disabled={state.kind === 'busy'}>Re-rip failed titles</Button>
-      {state.message && <span role="status" className={cx('text-[13px]', state.kind === 'error' ? 'text-err' : 'text-ok')}>{state.message}</span>}
-    </div>
-  )
-}
-
 export function JobDetails({ job, overview, onChanged }: { job: Job; overview: Overview; onChanged: () => void }) {
   return (
     <div id={`job-details-${job.id}`}>
@@ -135,7 +115,6 @@ export function JobDetails({ job, overview, onChanged }: { job: Job; overview: O
           </ul>
         )}
         {!!job.superseded_by?.length && <p className="mt-3 text-[13px] text-wait">Superseded by re-rip job {job.superseded_by.map(c => c.slice(0, 8)).join(', ')}: its reused titles are published from there, not from this job.</p>}
-        <Rerip key={job.id} job={job} />
       </Group>
       <TechnicalDetails title="Technical details"><Pre value={{ id: job.id, state: job.state, identity_origin: job.identity_origin, simulated: job.simulated, created_at: job.created_at, sources: job.sources }} />
         <a className="mt-2 inline-block text-progress underline" href={`/api/cycles/${job.id}`} target="_blank" rel="noreferrer">Full cycle record (JSON)</a></TechnicalDetails>
