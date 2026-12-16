@@ -187,7 +187,23 @@ class EngramVerifyTests(unittest.TestCase):
                          ['agree', 'agree', 'agree', 'no_match'])
         body = {'series': proposal['disc']['series'], 'season': 1, 'disc': 4, 'assignments': [
             {k: r[k] for k in ('sources', 'title', 'number', 'versions')} for r in proposal['rows'] if r['title']]}
-        self.assertFalse(confirm(self.store, self.cycle, body, actor='op')['mapping']['engram_overridden'])
+        result = confirm(self.store, self.cycle, body, actor='op')
+        self.assertFalse(result['mapping']['engram_overridden'])
+        # Each finished angle gets its saved identity; publishing stays a separate click.
+        self.assertEqual(result['identities'], {'saved': [0, 1, 2, 3, 4, 5], 'skipped': []})
+        facts = json.loads(self.store.intent(self.cycle, 1)['facts'])['facts']
+        self.assertEqual(facts, {'source_id': 1, 'series': 'Star Trek: The Original Series', 'season': 1,
+                                 'episode': 16, 'version': 'original'})
+        self.assertIsNone(self.store.intent(self.cycle, 6))
+        self.assertEqual({s['state'] for s in self.store.sources(self.cycle)}, {'complete'})
+        self.assertFalse((self.root / 'manual-requests').exists())
+
+    def test_unlabelled_angles_are_not_given_one_shared_identity(self):
+        from uarm.disc_mapping import save_identities
+        result = save_identities(self.store, self.cycle, {'series': 'S', 'season': 1}, [
+            {'sources': [0, 1], 'number': 16, 'versions': {'0': 'unverified', '1': 'unverified'}}], actor='op')
+        self.assertEqual(result['saved'], [])
+        self.assertEqual(len(result['skipped']), 2)
 
     def test_disagreement_blocks_one_click_confirmation(self):
         _, saved = self.run_request(FakeEngram(self.staging, matches={0: 16, 2: 15, 4: 17, 6: 18}))
