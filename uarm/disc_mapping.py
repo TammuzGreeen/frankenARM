@@ -239,4 +239,40 @@ def confirm(store, cycle, body, references=(), *, actor):
                'note': 'Human statement. Version labels other than unverified are the operator\'s; '
                        'no frame or footage evidence was compared.'}
     store.record(cycle, 'operator_mapping', mapping)
-    return {'findings': saved, 'mapping': mapping}
+    return {'findings': saved, 'mapping': mapping,
+            'identities': save_identities(store, cycle, disc, clean, actor=actor)}
+
+
+def save_identities(store, cycle, disc, assignments, *, actor):
+    """Turn the confirmed rows into each finished title's saved human identity.
+
+    This is the same statement as the per-title correction form (series, season,
+    episode and the angle's version), so "Release and publish" can publish the
+    titles afterwards. Nothing is published or queued here. Two angles of one
+    playlist need distinct version labels, otherwise they would share a filename.
+    """
+    from .workflow import destination
+    saved, skipped = [], []
+    for item in assignments:
+        if item.get('kind') == 'extra' or type(item.get('number')) is not int:
+            continue
+        labels = {sid: item['versions'].get(str(sid)) for sid in item['sources']}
+        multi = len(item['sources']) > 1
+        for sid in item['sources']:
+            row = store.source(cycle, sid)
+            if not row or row['state'] != 'complete':
+                continue  # failed, unread or already published titles keep their state
+            version = labels[sid] if labels[sid] in ('enhanced', 'original') else None
+            if multi and (version is None or list(labels.values()).count(labels[sid]) > 1):
+                skipped.append({'source_id': sid, 'reason': 'angles need distinct Enhanced/Original labels'})
+                continue
+            facts = {'source_id': sid, 'series': disc['series'], 'season': disc['season'],
+                     'episode': item['number'], **({'version': version} if version else {})}
+            try:
+                destination('tv', facts, sid)
+                store.set_intent(cycle, sid, 'correct', {'request_id': None, 'category': 'tv',
+                                                         'facts': facts, 'actor': actor})
+                saved.append(sid)
+            except (ValueError, KeyError) as exc:
+                skipped.append({'source_id': sid, 'reason': str(exc)[:160]})
+    return {'saved': saved, 'skipped': skipped}

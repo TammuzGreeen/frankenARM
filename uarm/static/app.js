@@ -452,7 +452,7 @@ async function discMapping(job, parent) {
       override = document.createElement('input'); override.type = 'checkbox'; label.appendChild(override);
     }
     const button = element('button', confirmed ? 'Confirm again' : 'Confirm episodes', form); button.type = 'submit';
-    const message = element('p', confirmed ? `Confirmed ${new Date(confirmed.at).toLocaleString()}. Episode numbers are needed before a title can be published.` : 'Saving does not publish anything. Angle labels are not verified against footage.', form);
+    const message = element('p', confirmed ? `Confirmed ${new Date(confirmed.at).toLocaleString()}. Episode numbers are needed before a title can be published.` : 'Confirming saves each finished title\'s identity (series, season, episode, version). It does not publish; Release and publish does.', form);
     message.setAttribute('role', 'status');
     form.addEventListener('submit', async event => {
       event.preventDefault();
@@ -463,11 +463,14 @@ async function discMapping(job, parent) {
         for (const {row, source} of extras) if (source.value) assignments.push({
           kind: 'extra', sources: JSON.parse(source.value), title: row.title, number: null, versions: {},
         });
-        await api('/api/disc-mapping/confirm', {method: 'POST', headers: {'Content-Type': 'application/json'},
+        const saved = await api('/api/disc-mapping/confirm', {method: 'POST', headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({cycle: job.id, series: inputs.series.value.trim(), season: Number(inputs.season.value),
             disc: Number(inputs.disc.value), assignments, ...(override?.checked ? {override_engram: true} : {})})});
         editing = false; await detail(job.id, true); refresh();
-        notice('Disc contents confirmed. Publish each title from its review form.');
+        const ids = saved?.identities || {saved: [], skipped: []};
+        notice(`Disc contents confirmed. Saved the identity of ${ids.saved.length} title(s)` +
+          (ids.skipped.length ? `; ${ids.skipped.length} not saved (${ids.skipped.map(s => `source ${s.source_id}: ${s.reason}`).join('; ')})` : '') +
+          '. Nothing is published until you click Release and publish.');
       } catch (error) { message.textContent = error.message; message.className = 'bad'; }
     });
   }
