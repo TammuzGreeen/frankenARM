@@ -174,8 +174,11 @@ def confirm(store, cycle, body, references=(), *, actor):
     evidence = json.loads(row['evidence'])
     if evidence.get('simulated') is not False or evidence.get('execution_mode') == 'benchmark':
         raise ValueError('real detained cycle required')
-    if not isinstance(body, dict) or set(body) - {'series', 'season', 'disc', 'assignments'}:
+    if not isinstance(body, dict) or set(body) - {'series', 'season', 'disc', 'assignments', 'override_engram'}:
         raise ValueError('series, season, disc and assignments only')
+    override = body.get('override_engram', False)
+    if type(override) is not bool:
+        raise ValueError('override_engram must be true or false')
     disc = {key: body.get(key) for key in ('series', 'season', 'disc')}
     if (not isinstance(disc['series'], str) or not disc['series'].strip() or len(disc['series']) > 200 or
             any(type(disc[k]) is not int or not 1 <= disc[k] <= 99 for k in ('season', 'disc'))):
@@ -215,6 +218,14 @@ def confirm(store, cycle, body, references=(), *, actor):
                        'versions': {str(x): versions.get(str(x), 'unverified') for x in sources}})
         if kind == 'extra':
             clean[-1]['kind'] = 'extra'
+    # AILA-378: a row Engram contradicts is never confirmed by the same one click;
+    # the operator has to repeat the confirmation with an explicit override.
+    from .engram_verify import disagreements
+    contradicted = disagreements(evidence, clean, disc['season'])
+    if contradicted and not override:
+        raise ValueError('Engram disagrees on ' + ', '.join(
+            f"{d['playlist']} (confirming E{d['confirmed']}, Engram {d['engram']})" for d in contradicted) +
+            '; correct the rows or confirm again with the Engram override')
     # The disc identity goes through the existing correction, so history and the
     # catalogue search both see it; episodes are saved only when every number is known.
     facts = dict(disc)
@@ -224,6 +235,7 @@ def confirm(store, cycle, body, references=(), *, actor):
     mapping = {'basis': 'operator-confirmed', 'authoritative_for_publication': False,
                'actor': actor, 'at': datetime.now(timezone.utc).isoformat(), 'disc': disc,
                'assignments': clean, 'source': (propose(evidence, references, disc).get('source')),
+               'engram_overridden': contradicted if override else [],
                'note': 'Human statement. Version labels other than unverified are the operator\'s; '
                        'no frame or footage evidence was compared.'}
     store.record(cycle, 'operator_mapping', mapping)

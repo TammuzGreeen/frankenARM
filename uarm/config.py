@@ -119,6 +119,7 @@ FIELDS = {
     'UARM_MASTERLIST_DIR': ('path', ''),
     'UARM_METADATA_PROVIDER': ('choice:local,none,musicbrainz', 'local'),
     'UARM_ENGRAM_ENABLED': ('bool', '0'),
+    'UARM_ENGRAM_VERIFY': ('bool', '0'),
     'UARM_ENGRAM_URL': ('url', ''),
     'UARM_ENGRAM_STAGING': ('path', ''),
     'UARM_ENGRAM_TIMEOUT': ('positive', '1800'),
@@ -292,6 +293,11 @@ class Config:
         if v['UARM_ENGRAM_ENABLED'] and (not v['UARM_ENGRAM_URL'] or not v['UARM_ENGRAM_STAGING']
                                          or not v['UARM_ENGRAM_PRIVACY_REQUIRED']):
             raise ConfigurationError('Engram requires endpoint, isolated staging and privacy checks')
+        if v['UARM_ENGRAM_VERIFY'] and (not v['UARM_ENGRAM_URL'] or not v['UARM_ENGRAM_STAGING']
+                                        or not v['UARM_ENGRAM_PRIVACY_REQUIRED']):
+            raise ConfigurationError('Engram verification requires endpoint, isolated staging and privacy checks')
+        if v['UARM_ENGRAM_VERIFY'] and urlsplit(v['UARM_ENGRAM_URL']).hostname not in ('127.0.0.1', '::1'):
+            raise ConfigurationError('Engram must be loopback-only')
         if v['UARM_ENGRAM_ENABLED'] and urlsplit(v['UARM_ENGRAM_URL']).hostname not in ('127.0.0.1', '::1'):
             raise ConfigurationError('Engram must be loopback-only')
         if v['UARM_OLLAMA_UPSTREAM'] and v['UARM_OLLAMA_BRIDGE_TIMEOUT'] <= v['UARM_MODEL_TIMEOUT']:
@@ -437,7 +443,7 @@ def preflight(config, *, check_hardware=False, check_models=False):
                      'pull the configured local models on the local Ollama service')
             except (OSError, ValueError, TypeError, KeyError):
                 item('both Ollama models', False, 'verify the local Ollama URL and installed models')
-        if config.engram_enabled:
+        if config.engram_enabled or config.engram_verify:
             staging = config.path('engram_staging')
             item('Engram staging permissions',
                  bool(staging and staging.is_dir() and not staging.is_symlink() and

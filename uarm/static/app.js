@@ -412,7 +412,8 @@ async function discMapping(job, parent) {
     }
     element('p', proposal.note || '', form).className = proposal.status === 'proposed' ? 'muted' : 'bad';
     if (proposal.source) element('p', `Proposal from ${proposal.source.kind} ${proposal.source.reference_id}${proposal.source.url ? ' · ' + proposal.source.url : ''}. Not verified against this disc.`, form).className = 'muted';
-    const confirmed = job.evidence.operator_mapping;
+    const confirmed = proposal.confirmed || job.evidence.operator_mapping;
+    engramStatus(job, proposal, form, load);
     const rows = proposal.rows.length ? proposal.rows : (confirmed?.assignments?.filter(a => a.kind !== 'extra') || proposal.playlists.map(p => ({...p, title: '', number: null, versions: {}})));
     const lines = [];
     for (const row of rows) {
@@ -421,6 +422,7 @@ async function discMapping(job, parent) {
       if (proposal.order_basis === 'positional_guess') {
         element('strong', 'Guessed episode order — check this playlist against the disc before confirming.', line).className = 'bad';
       }
+      engramVerdict(row.engram, line);
       const title = document.createElement('input'); title.placeholder = 'Episode title'; title.value = row.title || ''; line.appendChild(title);
       const number = document.createElement('input'); number.type = 'number'; number.min = '1'; number.placeholder = 'Episode no.'; number.value = row.number ?? ''; line.appendChild(number);
       const versions = {};
@@ -444,6 +446,11 @@ async function discMapping(job, parent) {
       extras.push({row, source});
     }
     if (extras.length) element('p', 'Unassigned specials are not saved. Select their source to include them in this confirmation.', form).className = 'muted';
+    let override = null;
+    if (rows.some(row => row.engram?.verdict === 'disagree')) {
+      const label = element('label', ' Confirm despite Engram disagreement (I checked these playlists myself)', form);
+      override = document.createElement('input'); override.type = 'checkbox'; label.appendChild(override);
+    }
     const button = element('button', confirmed ? 'Confirm again' : 'Confirm episodes', form); button.type = 'submit';
     const message = element('p', confirmed ? `Confirmed ${new Date(confirmed.at).toLocaleString()}. Episode numbers are needed before a title can be published.` : 'Saving does not publish anything. Angle labels are not verified against footage.', form);
     message.setAttribute('role', 'status');
@@ -458,7 +465,7 @@ async function discMapping(job, parent) {
         });
         await api('/api/disc-mapping/confirm', {method: 'POST', headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({cycle: job.id, series: inputs.series.value.trim(), season: Number(inputs.season.value),
-            disc: Number(inputs.disc.value), assignments})});
+            disc: Number(inputs.disc.value), assignments, ...(override?.checked ? {override_engram: true} : {})})});
         editing = false; await detail(job.id, true); refresh();
         notice('Disc contents confirmed. Publish each title from its review form.');
       } catch (error) { message.textContent = error.message; message.className = 'bad'; }
@@ -468,6 +475,39 @@ async function discMapping(job, parent) {
   const start = () => { if (!started) { started = true; load(); } };
   box.addEventListener('toggle', () => { if (box.open) start(); });
   if (!job.evidence.operator_mapping) { box.open = true; start(); }
+}
+// AILA-378: Engram's independent episode check, shown beside the proposal; it never publishes.
+function engramVerdict(verdict, line) {
+  if (!verdict) return;
+  const confidence = typeof verdict.confidence === 'number' ? ` ${Math.round(verdict.confidence * 100)}%` : '';
+  const text = verdict.verdict === 'agree' ? `Engram agrees (${verdict.code}${confidence})` :
+    verdict.verdict === 'disagree' ? `Engram disagrees: ${verdict.code}${confidence}` :
+    `Engram: no match${verdict.reason ? ' — ' + verdict.reason : ''}`;
+  element('strong', ' ' + text + ' ', line).className = verdict.verdict === 'agree' ? 'good' : verdict.verdict === 'disagree' ? 'bad' : 'muted';
+}
+function engramStatus(job, proposal, form, reload) {
+  const state = proposal.engram?.state;
+  const labels = {requested: 'queued', running: 'running — one playlist at a time', completed: 'finished',
+    failed: 'failed', interrupted: 'interrupted'};
+  const line = element('p', state ? `Engram verification ${labels[state] || state}` +
+    (proposal.engram.finished_at ? ` ${new Date(proposal.engram.finished_at).toLocaleString()}` : '') +
+    (proposal.engram.error ? ` — ${proposal.engram.error}` : '') + '. ' : '', form);
+  line.className = state === 'failed' || state === 'interrupted' ? 'bad' : 'muted';
+  if (!proposal.engram_verify_available) {
+    if (!state) element('span', 'Engram verification is not enabled on the host.', line);
+    return;
+  }
+  if (state === 'requested' || state === 'running') return;
+  const button = element('button', state ? 'Verify with Engram again' : 'Verify with Engram', line); button.type = 'button';
+  button.addEventListener('click', async () => {
+    button.disabled = true;
+    try {
+      await api('/api/engram/verify', {method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({cycle: job.id})});
+      notice('Engram verification queued. It copies one angle per playlist and can take a while; nothing is published.');
+      reload();
+    } catch (error) { button.disabled = false; line.append(' ' + error.message); }
+  });
 }
 function cycleRelease(job, panel) {
   if (job.evidence?.simulated !== false || job.evidence?.execution_mode === 'benchmark' ||

@@ -153,3 +153,155 @@ class EngramClient:
         except (OSError, ValueError, KeyError, TypeError) as exc:
             return {'status': 'residual', 'error': type(exc).__name__}
 
+
+
+TERMINAL = ('completed', 'failed')
+PRIVACY_FLAGS = ('enable_fingerprint_contributions', 'discdb_contributions_enabled',
+                 'fingerprint_disclosure_accepted')
+
+
+def hint_folder(series, season):
+    """Folder name Engram's import scanner reads as show (and season), e.g. "Show Season 1"."""
+    name = ''.join(ch if ch.isprintable() and ch not in '/\\' else ' ' for ch in str(series or ''))
+    name = ' '.join(name.split())[:120].strip(' .')
+    if not name:
+        return None
+    return f'{name} Season {season}' if type(season) is int and 0 <= season <= 99 else name
+
+
+def episode_code(value):
+    """Engram's "S01E16" -> (1, 16); anything else -> None."""
+    if not isinstance(value, str) or not value.startswith('S') or 'E' not in value:
+        return None
+    try:
+        season, number = (int(x) for x in value[1:].split('E', 1))
+    except ValueError:
+        return None
+    return season, number
+
+
+class EngramVerifier(EngramClient):
+    """AILA-378: one operator-requested, read-only episode check of a finished file.
+
+    The verified file is COPIED into a run-owned folder under the isolated staging
+    root, laid out as ``<stage>/<Series Season N>/<file>`` so Engram receives the
+    series and season UARM already knows. Engram imports it with
+    ``destination_mode: in_place``: anything it organizes stays inside the stage
+    folder, which UARM deletes afterwards. Organized paths outside the stage are
+    reported as leftovers, never removed by UARM. The result never publishes.
+    """
+
+    def verify_copy(self, original, *, sha256, size, stage_name, series=None, season=None):
+        original = Path(original)
+        stage = self.staging / stage_name
+        result = {'status': 'unavailable', 'stage': str(stage), 'job_id': None}
+        if (not stage_name.startswith('uarm-') or '/' in stage_name or self.staging.is_symlink() or
+                not self.staging.is_dir() or stage.exists() or stage.is_symlink()):
+            return {**result, 'reason': 'staging location unsafe or already used'}
+        if (original.is_symlink() or not original.is_file() or original.suffix.lower() != '.mkv' or
+                not isinstance(sha256, str) or type(size) is not int or original.stat().st_size != size):
+            return {**result, 'reason': 'source file missing or differs from its verified size'}
+        folder = hint_folder(series, season) or 'uarm-unidentified'
+        try:
+            config = self.request('GET', '/api/config')
+            if not isinstance(config, dict) or any(config.get(f) is not False for f in PRIVACY_FLAGS):
+                return {**result, 'reason': 'Engram privacy settings not verified disabled'}
+            result['tmdb_configured'] = config.get('tmdb_configured') is True
+            stage.mkdir()
+            result['owned'] = True  # Only a stage this call created is ever deleted.
+            (stage / folder).mkdir()
+            copy = stage / folder / original.name
+            digest = hashlib.sha256()
+            with original.open('rb') as src, copy.open('xb') as out:
+                for block in iter(lambda: src.read(4 * 1024 * 1024), b''):
+                    out.write(block)
+                    digest.update(block)
+            if digest.hexdigest() != sha256 or copy.stat().st_size != size:
+                return {**result, 'reason': 'staged copy differs from verified original'}
+            # Re-check immediately before the import: the copy may have taken minutes.
+            config = self.request('GET', '/api/config')
+            if not isinstance(config, dict) or any(config.get(f) is not False for f in PRIVACY_FLAGS):
+                return {**result, 'reason': 'Engram privacy settings changed during staging'}
+            inside = f'/staging/{stage_name}/{folder}/{original.name}'
+            started = self.request('POST', '/api/import/start',
+                                   {'path': inside, 'destination_mode': 'in_place'})
+            jobs = started.get('job_ids') if isinstance(started, dict) else None
+            if not isinstance(jobs, list) or len(jobs) != 1 or type(jobs[0]) is not int:
+                blocked = started.get('blocked') if isinstance(started, dict) else None
+                return {**result, 'reason': 'Engram did not create exactly one import job',
+                        'blocked': blocked if isinstance(blocked, list) else None}
+            job_id = result['job_id'] = jobs[0]
+            deadline = time.monotonic() + self.max_wait
+            job = {}
+            while True:
+                job = self.request('GET', f'/api/jobs/{job_id}')
+                state = job.get('state') if isinstance(job, dict) else None
+                if state in TERMINAL or state == 'review_needed' or time.monotonic() >= deadline:
+                    break
+                self.pause(self.poll_seconds)
+            titles = self.request('GET', f'/api/jobs/{job_id}/titles')
+            return {**result, **self.interpret(job, titles, original.name, stage_name)}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            return {**result, 'reason': type(exc).__name__ + ': ' + str(exc)[:160]}
+
+    @staticmethod
+    def interpret(job, titles, filename, stage_name):
+        job = job if isinstance(job, dict) else {}
+        titles = [t for t in titles if isinstance(t, dict)] if isinstance(titles, list) else []
+        own = [t for t in titles if filename in (Path(t.get('organized_from') or '').name,
+                                                 Path(t.get('output_filename') or '').name)]
+        outcome = {'job_state': job.get('state'), 'tmdb_name': job.get('tmdb_name'),
+                   'tmdb_id': job.get('tmdb_id'), 'detected_title': job.get('detected_title'),
+                   'detected_season': job.get('detected_season'),
+                   'organized_to': [t['organized_to'] for t in titles if isinstance(t.get('organized_to'), str)]}
+        outcome['leftovers'] = [p for p in outcome['organized_to']
+                                if not p.startswith(f'/staging/{stage_name}/')]
+        reason = job.get('error_message') or job.get('review_reason') or job.get('tmdb_degraded_reason')
+        if len(own) != 1:
+            return {**outcome, 'status': 'no_match',
+                    'reason': reason or f'Engram reported {len(own)} titles for the staged file'}
+        title = own[0]
+        code = episode_code(title.get('matched_episode'))
+        details = {}
+        try:
+            parsed = json.loads(title.get('match_details') or '{}')
+            if isinstance(parsed, dict):
+                details = {k: parsed.get(k) for k in ('vote_count', 'target_votes', 'matches_found',
+                                                       'matches_rejected', 'reference_count', 'numbering_scheme')}
+                details['runner_ups'] = [r.get('episode') for r in parsed.get('runner_ups') or []
+                                         if isinstance(r, dict)][:5]
+        except (ValueError, TypeError):
+            pass
+        confidence = title.get('match_confidence')
+        outcome.update({'match_source': title.get('match_source'), 'details': details,
+                        'confidence': confidence if isinstance(confidence, (int, float)) else None})
+        if code is None or title.get('is_extra') is True:
+            return {**outcome, 'status': 'no_match',
+                    'reason': reason or ('Engram classified the file as an extra' if title.get('is_extra')
+                                         else 'Engram returned no episode for the file')}
+        return {**outcome, 'status': 'matched', 'season': code[0], 'episode': code[1],
+                'code': title['matched_episode']}
+
+    def discard(self, result):
+        """End the Engram job and delete UARM's own stage folder; list what remains."""
+        stage = Path(result.get('stage') or '')
+        report = {'leftovers': list(result.get('leftovers') or [])}
+        job_id = result.get('job_id')
+        if type(job_id) is int:
+            try:
+                job = self.request('GET', f'/api/jobs/{job_id}')
+                if isinstance(job, dict) and job.get('state') not in TERMINAL:
+                    self.request('POST', f'/api/jobs/{job_id}/cancel', {})
+                self.request('DELETE', f'/api/staging/job/{job_id}')
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+                report['engram_cleanup_error'] = type(exc).__name__
+        if (result.get('owned') is True and stage.parent == self.staging and
+                stage.name.startswith('uarm-') and not stage.is_symlink()):
+            import shutil
+            shutil.rmtree(stage, ignore_errors=True)
+        report['stage_removed'] = result.get('owned') is True and not stage.exists()
+        if result.get('owned') is not True:
+            report['status'] = 'nothing_staged' if not report['leftovers'] else 'residual'
+            return report
+        report['status'] = 'cleaned' if report['stage_removed'] and not report['leftovers'] else 'residual'
+        return report

@@ -73,7 +73,20 @@ deployment checkpoints do not override those production gates.
    decisions.
 6. Only when Engram is enabled, configure its loopback URL and **separate**
    staging path. Verify its persisted fingerprint/DiscDB contribution flags
-   are all false; UARM rechecks before import. Default Web Compose mounts no
+   are all false; UARM rechecks before import.
+   `UARM_ENGRAM_VERIFY=1` (independent of `UARM_ENGRAM_ENABLED`) enables only the
+   operator's **Verify with Engram** action on a TV cycle's disc-contents view.
+   The host supervisor copies one verified angle per main playlist into
+   `UARM_ENGRAM_STAGING` as `<stage>/<Series> Season <N>/<file>` (Engram reads
+   the series and season from that folder), imports it with
+   `destination_mode: in_place`, records Engram's episode as
+   `engram_verification`, then deletes the stage before the next playlist. A
+   copy is staged only when the disk keeps `UARM_MIN_FREE_GB` free afterwards.
+   Published files are read in place and never changed. Engram's answer is
+   shown as agree / disagree / no match; a disagreement blocks the one-click
+   confirmation until the operator confirms again with an explicit override.
+   It never publishes. Engram's import also remembers the last import path and
+   mode as its own import-dialog defaults. Default Web Compose mounts no
    devices and has hardware explicitly disabled. `docker compose config --quiet`
    validates Compose without starting any service. Set `UARM_WEB_HOST` to an
    explicit trusted interface for LAN access; Basic authentication is not TLS.
