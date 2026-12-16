@@ -28,7 +28,7 @@ services:
     # No ARM mounts, camera, optical or production media mapping.
   engram:
     profiles: [engram]
-    image: ghcr.io/jsakkos/engram:v0.44.0@sha256:6f9e2f42de4bfbaf9118e205ff71dffca18e906c8cb53fdeea96f60ed363d901
+    image: ghcr.io/jsakkos/engram:v0.47.0@sha256:60235ea619a0cfa9529741ee9737aeddb65f98448c82c77836ae9c4fed5a6aa1
     network_mode: host
     # The upstream image's CMD hardcodes 0.0.0.0:8000 and ignores HOST/PORT.
     command: ["uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "${UARM_ENGRAM_PORT:-18737}"]

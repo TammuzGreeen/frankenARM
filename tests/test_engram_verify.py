@@ -29,7 +29,7 @@ class FakeEngram:
     """In-place import: Engram renames the staged file inside the stage folder."""
 
     def __init__(self, staging, *, matches=None, config=None, leftover=False, review=False):
-        self.staging, self.calls, self.jobs = Path(staging), [], {}
+        self.staging, self.calls, self.jobs, self.cleared = Path(staging), [], {}, []
         self.matches = matches or {}
         self.config = {**PRIVATE, 'tmdb_configured': True, **(config or {})}
         self.leftover, self.review = leftover, review
@@ -63,6 +63,9 @@ class FakeEngram:
             return {'job_ids': [job], 'blocked': []}
         if route.startswith('/api/jobs/') and route.endswith('/titles'):
             return self.jobs[int(route.split('/')[3])]['titles']
+        if route.startswith('/api/jobs/') and method == 'DELETE':
+            self.cleared.append(int(route.split('/')[3]))
+            return {'status': 'cleared'}
         if route.startswith('/api/jobs/') and route.endswith('/cancel'):
             self.jobs[int(route.split('/')[3])]['job']['state'] = 'failed'
             return {'status': 'cancelled'}
@@ -146,6 +149,19 @@ class EngramVerifyTests(unittest.TestCase):
         path = next(c[2]['path'] for c in fake.calls if c[1] == '/api/import/start')
         self.assertIn('/Star Trek Season 1/', path)
 
+    def test_catalogue_series_year_is_added_to_the_hint(self):
+        refs = [{'facts': {'series': 'Star Trek: The Original Series', 'series_year': 1966,
+                           'season': 1, 'disc': 4}}]
+        fake = FakeEngram(self.staging, matches={0: 16, 2: 14, 4: 17, 6: 15})
+        engram_verify.request(self.root, self.store, self.cycle)
+        engram_verify.process_requests(self.root, self.client(fake), references=refs,
+                                       store_factory=lambda: Store(self.root / 'uarm.db'))
+        path = next(c[2]['path'] for c in fake.calls if c[1] == '/api/import/start')
+        self.assertIn('/Star Trek (1966) Season 1/', path)
+        self.assertEqual(fake.cleared, [])  # completed jobs stay in Engram's job list
+        self.assertIsNone(engram_verify.series_year({'series': 'Star Trek', 'season': 1, 'disc': 4},
+                                                    refs + [{'facts': {**refs[0]['facts'], 'series_year': 2009}}]))
+
     def test_disagreement_blocks_one_click_confirmation(self):
         _, saved = self.run_request(FakeEngram(self.staging, matches={0: 16, 2: 15, 4: 17, 6: 18}))
         body = {'series': 'Star Trek', 'season': 1, 'disc': 4, 'assignments': [
@@ -199,6 +215,7 @@ class EngramVerifyTests(unittest.TestCase):
         self.assertEqual(row['cleanup']['status'], 'residual')
         self.assertEqual(row['cleanup']['leftovers'], ['/media/tv/Show/Season 1/x.mkv'])
         self.assertTrue(any(c[1].endswith('/cancel') for c in fake.calls))
+        self.assertEqual(fake.cleared, [1, 2, 3, 4])  # cancelled jobs leave Engram's job list
         self.assertEqual(list(self.staging.iterdir()), [])
 
     def test_insufficient_space_skips_copy(self):

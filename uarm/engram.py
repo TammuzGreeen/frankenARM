@@ -290,9 +290,15 @@ class EngramVerifier(EngramClient):
         if type(job_id) is int:
             try:
                 job = self.request('GET', f'/api/jobs/{job_id}')
-                if isinstance(job, dict) and job.get('state') not in TERMINAL:
+                cancelled = isinstance(job, dict) and job.get('state') not in TERMINAL
+                if cancelled:
                     self.request('POST', f'/api/jobs/{job_id}/cancel', {})
                 self.request('DELETE', f'/api/staging/job/{job_id}')
+                if cancelled:
+                    # A job UARM had to cancel is only noise in the operator's Engram
+                    # job list; clearing moves it to Engram's history.
+                    self.request('DELETE', f'/api/jobs/{job_id}')
+                    report['engram_job_cleared'] = True
             except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
                 report['engram_cleanup_error'] = type(exc).__name__
         if (result.get('owned') is True and stage.parent == self.staging and

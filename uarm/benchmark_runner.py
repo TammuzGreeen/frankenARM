@@ -808,7 +808,7 @@ def main():
         engram = EngramClient(config.engram_url, config.engram_staging,
                                max_wait=config.engram_timeout,
                                poll_seconds=config.engram_poll_seconds)
-    from .engram_verify import verifier, process_requests as engram_requests
+    from .engram_verify import verifier, load_references, process_requests as engram_requests
     verify_client = verifier(config)
 
     async def engram_verifications():
@@ -817,7 +817,7 @@ def main():
         while True:
             try:
                 await asyncio.to_thread(engram_requests, config.path('state'), verify_client,
-                                        margin=margin)
+                                        margin=margin, references=lambda: load_references(config))
             except Exception as exc:  # Never take the drive supervisor down.
                 print(json.dumps({'engram_verification_error': type(exc).__name__,
                                   'detail': str(exc)[:160]}), flush=True)

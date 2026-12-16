@@ -85,8 +85,21 @@ def pick_source(store, cycle, group, detention):
     return None
 
 
+def series_year(disc, references):
+    """First-air year from the one catalogue entry for this disc; Engram needs it to
+    tell same-name shows apart ("Star Trek" 1966 vs 2009) without a review prompt."""
+    from .catalogue_search import compatible
+    years = {(r.get('facts') or {}).get('series_year') for r in references
+             if isinstance(disc.get('series'), str) and (r.get('facts') or {}).get('series') and
+             compatible(disc['series'], r['facts']['series']) and
+             r['facts'].get('season') == disc.get('season') and r['facts'].get('disc') == disc.get('disc')}
+    years.discard(None)
+    year = years.pop() if len(years) == 1 else None
+    return year if type(year) is int and 1900 <= year <= 2100 else None
+
+
 def verify_cycle(store, cycle, client, request_id, *, free_bytes=None, on_progress=None,
-                 margin=MARGIN_BYTES):
+                 margin=MARGIN_BYTES, references=()):
     """Check every main playlist once; return the per-playlist results."""
     row = store.cycle(cycle)
     evidence = json.loads(row['evidence'])
@@ -98,6 +111,9 @@ def verify_cycle(store, cycle, client, request_id, *, free_bytes=None, on_progre
     series = next((name for name in (label.get('identity'), disc['series']) if isinstance(name, str)
                    and name.strip()), None)
     season = disc['season'] if type(disc['season']) is int else None
+    year = series_year(disc, references)
+    if series and year and str(year) not in series:
+        series = f'{series} ({year})'
     hint = {'series': series, 'season': season}
     detention = evidence.get('detention_root')
     free_bytes = free_bytes or (lambda: shutil.disk_usage(client.staging).free)
@@ -178,7 +194,7 @@ def disagreements(evidence, assignments, season):
     return found
 
 
-def process_requests(state, client, *, store_factory=None, margin=MARGIN_BYTES):
+def process_requests(state, client, *, store_factory=None, margin=MARGIN_BYTES, references=None):
     """Run queued requests one at a time. A request interrupted mid-run is not replayed."""
     from .store import Store
     folder = _folder(state)
@@ -217,6 +233,7 @@ def process_requests(state, client, *, store_factory=None, margin=MARGIN_BYTES):
                 row = store.cycle(cycle)
                 eligible(json.loads(row['evidence']), row['category'])
                 results = verify_cycle(store, cycle, client, entry['id'], margin=margin,
+                    references=references() if callable(references) else (references or ()),
                     on_progress=lambda r: store.record(cycle, RECORD, {**base, 'playlists': r}))
                 final = {**base, 'state': 'completed', 'finished_at': _now(), 'playlists': results}
             except Exception as exc:  # Recorded for the operator; the request is not retried.
@@ -247,7 +264,14 @@ def main(argv=None):
     client = verifier(config, EngramVerifier)
     if client is None:
         raise SystemExit('UARM_ENGRAM_VERIFY=1 with UARM_ENGRAM_URL and UARM_ENGRAM_STAGING required')
-    print(json.dumps(process_requests(state, client, margin=int(config.min_free_gb * 1024 ** 3)), indent=1))
+    print(json.dumps(process_requests(state, client, margin=int(config.min_free_gb * 1024 ** 3),
+                                      references=lambda: load_references(config)), indent=1))
+
+
+def load_references(config):
+    from .masterlists import load
+    folder = config.path('masterlist_dir') or config.path('state') / 'masterlists'
+    return load(folder) if folder.is_dir() and not folder.is_symlink() else []
 
 
 def verifier(config, cls=None):
