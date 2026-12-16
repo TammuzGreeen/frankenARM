@@ -280,7 +280,9 @@ class Handler(BaseHTTPRequestHandler):
         """Built v0.4 UI (uarm/static/ui); the legacy console at / stays untouched."""
         root = (Path(__file__).parent / 'static' / 'ui').resolve()
         rel = path.removeprefix('/ui').lstrip('/')
-        static = rel.startswith('assets/') or rel in ('manifest.webmanifest', 'icon.svg')
+        static = rel.startswith('assets/') or rel in (
+            'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png',
+            'icon-maskable-512.png', 'sw.js')
         target = (root / rel).resolve() if static else root / 'index.html'
         if root not in target.parents or not target.is_file():
             self._send({'error': 'ui not built'}, 404)
@@ -288,7 +290,8 @@ class Handler(BaseHTTPRequestHandler):
         data = target.read_bytes()
         kind = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
                 '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml',
-                '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2'}.get(
+                '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2',
+                '.png': 'image/png'}.get(
                     target.suffix, 'application/octet-stream')
         self.send_response(200)
         self.send_header('Content-Type', kind)
