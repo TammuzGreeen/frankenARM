@@ -451,7 +451,7 @@
       "enhanced",
       "original"
     ],
-    "status": "operator_confirmed_prior",
+    "status": "operator_verified",
     "source": {
       "by": "Linus (operator)",
       "comments": [
@@ -461,6 +461,7 @@
       "quote": "first is alwas enhanced vfx, second original; use this as reference for the whole three season masterlist"
     },
     "use": "Prefills the angle labels of an operator confirmation proposal only. Not a footage comparison, not a source mapping and not publication authority; the operator confirms every label.",
-    "authorizes_publication": false
+    "authorizes_publication": false,
+    "verification": "AILA-380: Linus compared S1D4 00000.mpls angle 1 (source 0) vs angle 2 (source 1), angle 1 = Enhanced, angle 2 = Original; applies to the whole box"
   }
 }

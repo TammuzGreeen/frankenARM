@@ -68,6 +68,17 @@ class ReconciledCatalogueTests(unittest.TestCase):
         self.assertFalse(s1d4['trusted'])  # descriptive prior only, nothing published
         self.assertEqual(s1d4['sources'], {})
 
+    def test_vfx_rule_is_operator_verified_but_still_never_publication_authority(self):
+        for path in FILES:
+            rule = json.loads(path.read_text())['vfx_order_rule']
+            self.assertEqual(rule['status'], 'operator_verified')
+            self.assertIn('AILA-380', rule['verification'])
+            self.assertIn('angle 1 = Enhanced, angle 2 = Original', rule['verification'])
+            self.assertIn('applies to the whole box', rule['verification'])
+            self.assertEqual(rule['angle_versions'], ['enhanced', 'original'])
+            self.assertIn('angle 1) is EnhancedVFX', rule['rule'])
+            self.assertFalse(rule['authorizes_publication'])
+
     def test_vfx_rule_and_owned_pressing_are_descriptive_priors_only(self):
         for ref in self.refs:
             disc = ref['descriptive_disc']
