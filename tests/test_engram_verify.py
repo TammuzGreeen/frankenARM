@@ -162,6 +162,33 @@ class EngramVerifyTests(unittest.TestCase):
         self.assertIsNone(engram_verify.series_year({'series': 'Star Trek', 'season': 1, 'disc': 4},
                                                     refs + [{'facts': {**refs[0]['facts'], 'series_year': 2009}}]))
 
+    def test_engram_match_prefills_rows_and_picks_the_year_matching_catalogue(self):
+        from uarm.disc_mapping import propose
+        tos = {'facts': {'series': 'Star Trek: The Original Series', 'series_year': 1966, 'season': 1, 'disc': 4},
+               'episode_names': {'14': 'Balance of Terror', '15': 'Shore Leave', '16': 'The Galileo Seven',
+                                 '17': 'The Squire of Gothos'},
+               'descriptive_disc': {'angle_versions': ['enhanced', 'original']}}
+        voyager = {'facts': {'series': 'Star Trek: Voyager', 'season': 1, 'disc': 4},
+                   'episode_names': {'14': 'Faces'}, 'descriptive_disc': {}}
+        refs = [tos, voyager]
+        fake = FakeEngram(self.staging, matches={0: 16, 2: 14, 4: 17})  # 00003 has no match
+        engram_verify.request(self.root, self.store, self.cycle)
+        engram_verify.process_requests(self.root, self.client(fake), references=refs,
+                                       store_factory=lambda: Store(self.root / 'uarm.db'))
+        saved = json.loads(self.store.cycle(self.cycle)['evidence'])
+        proposal = engram_verify.annotate(propose(saved, refs), saved, refs)
+        self.assertEqual((proposal['status'], proposal['order_basis']), ('proposed', 'engram'))
+        self.assertEqual(proposal['disc']['series'], 'Star Trek: The Original Series')
+        self.assertEqual([(r['number'], r['title']) for r in proposal['rows']],
+                         [(16, 'The Galileo Seven'), (14, 'Balance of Terror'), (17, 'The Squire of Gothos'),
+                          (None, '')])
+        self.assertEqual(proposal['rows'][0]['versions'], {'0': 'enhanced', '1': 'original'})
+        self.assertEqual([r['engram']['verdict'] for r in proposal['rows']],
+                         ['agree', 'agree', 'agree', 'no_match'])
+        body = {'series': proposal['disc']['series'], 'season': 1, 'disc': 4, 'assignments': [
+            {k: r[k] for k in ('sources', 'title', 'number', 'versions')} for r in proposal['rows'] if r['title']]}
+        self.assertFalse(confirm(self.store, self.cycle, body, actor='op')['mapping']['engram_overridden'])
+
     def test_disagreement_blocks_one_click_confirmation(self):
         _, saved = self.run_request(FakeEngram(self.staging, matches={0: 16, 2: 15, 4: 17, 6: 18}))
         body = {'series': 'Star Trek', 'season': 1, 'disc': 4, 'assignments': [
