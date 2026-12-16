@@ -20,7 +20,6 @@ from .extract import AudioCD, MakeMKV, audio_inventory, unlock_drive
 from .real import run_real
 from .scan import IncompleteScanError, scan_problems, unknown_disc_key
 from .store import Store
-from .vision import two_local
 
 
 class QualificationError(RuntimeError):
@@ -364,10 +363,9 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
         if missing:
             raise QualificationError('required runtime tools unavailable: ' + ', '.join(missing))
         photo = checked_snapshot(state_root, snapshot) if snapshot else None
-        if photo and ((not ollama and any(
-                getattr(config, f'engine_{i}_provider') == 'ollama' for i in (1, 2))) or
-                len(models) != 2 or not all(models) or models[0] == models[1]):
-            raise QualificationError('two distinct vision models required for photo')
+        if photo and ((not ollama and getattr(config, 'engine_1_provider', 'ollama') == 'ollama') or
+                not models or not models[0]):
+            raise QualificationError('a primary recognition model is required for photo')
         settings = None
         audio_toc = None
         if category in ('movie', 'tv'):
@@ -485,13 +483,8 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
         async def no_identity(_cycle):
             return {}  # Never fabricate recognition from category alone.
         async def local_identity(_cycle):
-            from .recognition import two_engines, uses_configured_engines
-            if uses_configured_engines(config):
-                return await two_engines(config, [photo])
-            return await two_local(ollama, models, [photo], timeout=config.model_timeout,
-                                     prompt_file=config.path('prompt_file'),
-                                     max_image_bytes=config.image_max_bytes,
-                                     retries=config.engine_retries)
+            from .recognition import recognize
+            return await recognize(config, [photo])
         async def recover(_cycle):
             return await asyncio.to_thread(recover_drive, drive, generic, qualify=qualify)
         async def safe_eject(cycle_id):
@@ -562,6 +555,7 @@ async def rip_once(store, state_root, *, category, drive, generic, makemkv,
         await assess(store, cycle, publish_root=config.path('library_dir'),
                      masterlist=masterlist, engram=engram,
                      publication_mapping=config.publication_mapping,
+                     engram_threshold=config.engram_mapping_threshold,
                      third=ThirdEngine(config) if config.third_provider != 'none' else None)
         return cycle, plan
 
@@ -599,7 +593,7 @@ def main():
                                            snapshot=args.snapshot,
                                            confirm_photo_disc=args.confirm_photo_disc, engram=engram,
                                             ollama=config.ollama_url, manual_rerip=args.rerip_of,
-                                            models=(config.vision_model_1, config.vision_model_2),
+                                            models=(config.vision_model_1,),
                                             config=config))
     print(json.dumps({'cycle': cycle, 'state': 'review',
                       'selected': list(plan.selected) if plan else 'physical TOC tracks'}))

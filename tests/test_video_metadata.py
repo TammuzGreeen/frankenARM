@@ -25,6 +25,11 @@ def vision(engine, **fields):
             'raw': json.dumps(fields)}
 
 
+def supported(observation, text):
+    """The primary reading plus an independent GLM-OCR transcription (AILA-396)."""
+    return {**observation, 'ocr': [{'raw_text': text}]}
+
+
 class FixtureExtractor:
     enabled = True
 
@@ -186,21 +191,18 @@ class VideoMetadataTests(unittest.TestCase):
         return cycle, path
 
     def test_policy_confidence_precedence_and_reference_requirements_unchanged(self):
+        film = supported(vision('primary', category='movie', title='Film'), 'FILM')
+        show = supported(vision('primary', category='tv', series='Show', season=1, disc=1, episodes=[1]),
+                         'SHOW SEASON 1 DISC 1')
         cases = [
-            ('movie', [vision('engine_1', category='movie', title='Film'),
-                       vision('engine_2', category='movie', title='Film')], True, 'HIGH', 'AUTO_PUBLISH'),
-            ('movie', [vision('engine_1', category='movie', title='Film')], True, 'MEDIUM', 'REMAIN_DETAINED'),
-            ('movie', [vision('engine_1', category='movie', title='Film'),
-                       vision('engine_2', category='movie', title='Other')], True, 'LOW', 'REMAIN_DETAINED'),
+            ('movie', [film], True, 'HIGH', 'AUTO_PUBLISH'),
+            ('movie', [vision('primary', category='movie', title='Film')], True, 'MEDIUM', 'REMAIN_DETAINED'),
+            ('movie', [supported(vision('primary', category='movie', title='Film', season=2),
+                                 'FILM SEASON 2')], True, 'LOW', 'REMAIN_DETAINED'),
             ('movie', [], True, 'MEDIUM', 'REMAIN_DETAINED'),
-            ('movie', [vision('engine_1', category='movie', title='Film'),
-                       vision('engine_2', category='movie', title='Film')], False, 'HIGH', 'REMAIN_DETAINED'),
-            ('tv', [vision('engine_1', category='tv', series='Show', season=1, episodes=[1]),
-                    vision('engine_2', category='tv', series='Show', season=1, episodes=[1])],
-             False, 'HIGH', 'REMAIN_DETAINED'),
-            ('tv', [vision('engine_1', category='tv', series='Show', season=1, episodes=[1]),
-                    vision('engine_2', category='tv', series='Show', season=1, episodes=[1])],
-             True, 'HIGH', 'AUTO_PUBLISH'),
+            ('movie', [film], False, 'HIGH', 'REMAIN_DETAINED'),
+            ('tv', [show], False, 'HIGH', 'REMAIN_DETAINED'),
+            ('tv', [show], True, 'HIGH', 'AUTO_PUBLISH'),
         ]
         for index, (category, observations, reference, confidence, classification) in enumerate(cases):
             with self.subTest(case=index):
@@ -233,13 +235,13 @@ class VideoMetadataTests(unittest.TestCase):
         self.store.record(cycle, 'manual_rerip', prior)
         calls = []
         class Third:
-            def verify(inner, store, cycle, current, photos, *, contradiction, history):
-                calls.append((current, contradiction, history))
-                return {'status': 'unresolved'}
+            def verify(inner, store, cycle, current, photos, *, history, **_):
+                calls.append((current, history))
+                return {'status': 'unavailable', 'reason': 'fixture'}
         outcome = asyncio.run(assess(
             self.store, cycle, publish_root=self.root / 'released', third=Third()))[0]
-        self.assertEqual(calls, [(observations, True, original)])
-        self.assertEqual(outcome['confidence'], 'LOW')
+        self.assertEqual(calls, [(observations, original)])
+        self.assertEqual(outcome['confidence'], 'MEDIUM')  # Engine 2's disagreement is history only.
         self.assertEqual(outcome['classification'], 'REMAIN_DETAINED')
         # Only the disclosed copy is filtered; the durable review archive stays.
         self.assertIn(KEY, json.loads(self.store.cycle(prior)['evidence']))

@@ -17,7 +17,7 @@ from uarm.production_policy import assess, previous_disc, completeness
 from uarm.store import Store
 from uarm.third_engine import ThirdEngine
 from uarm.vision import PROMPT, observe, recover
-from uarm.recognition import two_engines
+from uarm.recognition import recognize
 from uarm.hardware import video_format
 from uarm.config import load
 
@@ -27,6 +27,26 @@ STATE.mkdir(exist_ok=True)
 
 def obs(engine, **fields):
     return {'engine':engine, 'model':engine, 'raw':json.dumps(fields), 'fields':fields}
+
+
+def primary(ocr=None, **fields):
+    """The one primary engine; ``ocr`` is the independent GLM-OCR transcription."""
+    found = obs('primary', **fields)
+    if ocr:
+        found['ocr'] = [{'raw_text': ocr, 'ocr': 'glm-ocr:q8_0'}]
+    return found
+
+
+def engram_record(source_id, *, season=1, episode=16, confidence=.92, votes=9, runner_ups=None,
+                  series='Star Trek'):
+    """An operator-requested Engram verification, as recorded by AILA-378."""
+    return {'state': 'completed', 'playlists': [{
+        'playlist': '00000.mpls', 'sources': [source_id], 'source_id': source_id,
+        'status': 'matched', 'tmdb_name': series, 'match_source': 'engram',
+        'confidence': confidence, 'season': season, 'episode': episode,
+        'code': f'S{season:02d}E{episode:02d}',
+        'details': {'vote_count': votes, 'target_votes': 10, 'matches_found': votes,
+                    'reference_count': 29, 'runner_ups': runner_ups or [f'S{season}E{episode}']}}]}
 
 
 class EvidenceTests(unittest.TestCase):
@@ -45,72 +65,139 @@ class EvidenceTests(unittest.TestCase):
                     "SELECT name FROM sqlite_master WHERE name='source_actions'").fetchone()[0],
                     'source_actions')
 
-    def test_high_medium_low_and_missing_masterlist(self):
-        movie = [obs('engine_1',category='movie',title='Film'),
-                 obs('engine_2',category='movie',title='Film')]
-        self.assertEqual(reconcile(movie,category='movie',disc_format='dvd')['confidence'],'HIGH')
-        self.assertEqual(reconcile(movie,category='movie',disc_format='dvd')['masterlist'],'unavailable')
-        self.assertEqual(reconcile([movie[0],obs('engine_2',category='movie')],
-            category='movie',disc_format='dvd')['confidence'],'MEDIUM')
-        self.assertEqual(reconcile([movie[0],obs('engine_2',category='movie',title='Other')],
-            category='movie',disc_format='dvd')['confidence'],'LOW')
-        self.assertIn('disc_format',reconcile(movie,category='movie',disc_format=None)['missing'])
+    def test_one_engine_high_needs_independent_support_not_a_second_model(self):
+        grounded = [primary('FILM\nA motion picture', category='movie', title='Film')]
+        decision = reconcile(grounded, category='movie', disc_format='dvd')
+        self.assertEqual(decision['confidence'], 'HIGH', decision['insufficient'])
+        self.assertEqual(decision['support']['title']['sources'], ['primary'])
+        self.assertEqual(decision['masterlist'], 'unavailable')
+        # A complete model answer without independent support is not HIGH.
+        bare = reconcile([primary(category='movie', title='Film')], category='movie', disc_format='dvd')
+        self.assertEqual(bare['confidence'], 'MEDIUM')
+        self.assertEqual(bare['unsupported'], ['title'])
+        # A historical Engine 2 record is kept for audit but never decides.
+        legacy = [obs('engine_1', category='movie', title='Film'),
+                  obs('engine_2', category='movie', title='Other')]
+        legacy[0]['ocr'] = [{'raw_text': 'FILM'}]
+        old = reconcile(legacy, category='movie', disc_format='dvd')
+        self.assertEqual(old['confidence'], 'HIGH')
+        self.assertEqual(old['historical_observations'][0]['fields']['title'], 'Other')
+        self.assertIn('disc_format', reconcile(grounded, category='movie', disc_format=None)['missing'])
+        failed = reconcile([{'engine': 'primary', 'model': 'q', 'error': 'timeout'}],
+                           category='movie', disc_format='dvd')
+        self.assertIn('primary recognition failed or malformed', failed['insufficient'])
 
-    def test_season_episode_disc_conflicts_and_optional_metadata(self):
-        a = obs('engine_1',category='tv',series='Star Trek: Voyager',season=2,disc=1,episodes=[1,2])
-        b = obs('engine_2',category='tv',series='Star Trek: Voyager',season=2,disc=1,episodes=[2,3])
-        self.assertIn('episodes',reconcile([a,b],category='tv',disc_format='dvd')['unresolved'])
-        self.assertIn('season',reconcile([a,obs('engine_2',category='tv',
-            series='Star Trek: Voyager',season=3,disc=1)],category='tv',disc_format='dvd')['unresolved'])
-        self.assertIn('disc',reconcile([a,obs('engine_2',category='tv',
-            series='Star Trek: Voyager',season=2,disc=2)],category='tv',disc_format='dvd')['unresolved'])
-        self.assertNotIn('year',reconcile([a,obs('engine_2',category='tv',
-            series='Star Trek: Voyager',season=2,disc=1,episodes=[1,2])],
-            category='tv',disc_format='dvd')['missing'])
+    def test_collection_rules_and_film_versus_tv(self):
+        tv_on_cd = reconcile([primary('STAR TREK SEASON 1 DISC 1', category='tv', series='Star Trek',
+                                      season=1, disc=1)], category='tv', disc_format='cd')
+        self.assertEqual(tv_on_cd['confidence'], 'LOW')
+        self.assertIn('category', tv_on_cd['unresolved'])
+        film_with_season = reconcile([primary('ALIEN SEASON 2', category='movie', title='Alien',
+                                              season=2)], category='movie', disc_format='bluray')
+        self.assertIn('category', film_with_season['unresolved'])
+        wrong = reconcile([primary('ALIEN', category='movie', title='Alien')], category='tv',
+                          disc_format='bluray')
+        self.assertIn('category', wrong['unresolved'])
 
-    def test_strong_engram_conflict_weak_ignored_and_shared_identifiers(self):
-        a = [obs('engine_1',category='tv',series='Star Trek: Voyager',season=2,disc=1),
-             obs('engine_2',category='tv',series='Star Trek: Voyager',season=2,disc=1)]
-        result = {'status':'complete','sources':{'1':{'source_mapping_verified':True,
-            'facts':{'series':'Star Trek: Voyager','season':3,'episode':1},
-            'support':{'independent':True,'kind':'subtitle-match','confidence':.98}}}}
-        self.assertIn('season',reconcile(a,category='tv',disc_format='dvd',
-            source_id=1,engram=result)['unresolved'])
-        result['sources']['1']['support']['confidence'] = .2
-        self.assertFalse(reconcile(a,category='tv',disc_format='dvd',
-            source_id=1,engram=result)['unresolved'])
-        # A common volume ID never enters identity reconciliation as proof.
-        a[0]['fields']['disc'] = 2
-        self.assertIn('disc',reconcile(a,category='tv',disc_format='dvd')['unresolved'])
+    def test_drive_metadata_supports_or_contradicts_season_and_disc(self):
+        metadata = {'2': 'Star Trek Season 1: Disc 6', '32': 'STAR_TREK_S1D6'}
+        # S1D6 read as "Season 6 Disc 2": the photo reading is unsupported; the disc's
+        # own metadata is independent evidence and settles it, with the loser recorded.
+        misread = [primary(category='tv', series='Star Trek', season=6, disc=2)]
+        decision = reconcile(misread, category='tv', disc_format='bluray', drive_metadata=metadata)
+        self.assertEqual((decision['fields']['season'], decision['fields']['disc']), (1, 6))
+        self.assertEqual(decision['overruled']['season'][0]['value'], 6)
+        self.assertEqual(decision['confidence'], 'HIGH', decision['insufficient'])
+        # When OCR supports the photo reading too, two supported sources disagree: LOW.
+        both = [primary('STAR TREK SEASON 2 DISC 2', category='tv', series='Star Trek', season=2, disc=2)]
+        conflict = reconcile(both, category='tv', disc_format='bluray',
+                             drive_metadata={'2': 'Star Trek Season 2: Disc 1'})
+        self.assertEqual(conflict['unresolved'], ['disc'])
+        self.assertEqual(conflict['confidence'], 'LOW')
+
+    def test_workflow_e_stage_contradiction_needs_independent_evidence(self):
+        observed = primary(category='tv', series='Star Trek', season=1, disc=6)
+        observed['workflow_e'] = {'contradicted': [{'field': 'disc', 'stage_a': 6, 'stage_b': 2,
+                                                    'decisive': True}]}
+        self.assertIn('disc', reconcile([observed], category='tv', disc_format='bluray')['unresolved'])
+        settled = reconcile([observed], category='tv', disc_format='bluray',
+                            drive_metadata={'2': 'Star Trek Season 1: Disc 6'})
+        self.assertNotIn('disc', settled['unresolved'])
+        self.assertEqual(settled['fields']['disc'], 6)
+
+    def test_engram_identity_evidence_strong_and_weak(self):
+        observed = [primary('STAR TREK', category='tv', series='Star Trek', season=1, disc=4)]
+        strong = {'engram_verification': engram_record(0)}
+        decision = reconcile(observed, category='tv', disc_format='bluray', source_id=0, scope=strong)
+        self.assertEqual(decision['engram']['strength'], 'strong')
+        self.assertEqual(decision['engram']['mapping'], 16)
+        self.assertEqual(decision['engram']['role'], 'both')
+        # Engram establishes the season and the episode, but never the disc number.
+        self.assertIn('engram', decision['support']['season']['sources'])
+        self.assertEqual(decision['support']['season']['tier'], 2)
+        self.assertEqual(decision['support']['episodes']['tier'], 2)
+        self.assertEqual(decision['support']['disc']['tier'], 1)
+        self.assertEqual(decision['confidence'], 'HIGH', decision['insufficient'])
+        # Strong content evidence overrules an unsupported photo reading ...
+        wrong = [primary('STAR TREK', category='tv', series='Star Trek', season=4, disc=1)]
+        fixed = reconcile(wrong, category='tv', disc_format='bluray', source_id=0, scope=strong)
+        self.assertEqual(fixed['fields']['season'], 1)
+        # ... but not an OCR-supported one: that is a contradiction to escalate.
+        read = [primary('STAR TREK SEASON 4', category='tv', series='Star Trek', season=4, disc=1)]
+        self.assertIn('season', reconcile(read, category='tv', disc_format='bluray',
+                                          source_id=0, scope=strong)['unresolved'])
+        # Galileo Seven (0.726, 6/10): a proposal, never a mapping or support.
+        weak = {'engram_verification': engram_record(0, confidence=.726, votes=6)}
+        thin = reconcile(observed, category='tv', disc_format='bluray', source_id=0, scope=weak)
+        self.assertEqual(thin['engram']['strength'], 'weak')
+        self.assertIsNone(thin['engram']['mapping'])
+        self.assertEqual(thin['engram']['proposal'], 16)
+        self.assertEqual(thin['support']['season']['tier'], 1)
+        self.assertNotEqual(thin['confidence'], 'HIGH')
+        # A weak suggestion does not override the photo; disagreeing, it blocks.
+        self.assertIn('season', reconcile(wrong, category='tv', disc_format='bluray',
+                                          source_id=0, scope=weak)['unresolved'])
+
+    def test_engram_mapping_criteria(self):
+        from uarm.engram_evidence import evaluate, ambiguous_mappings
+        def grade(**kw):
+            return evaluate({'engram_verification': engram_record(0, **kw)}, 0, .85)
+        self.assertEqual(grade()['strength'], 'strong')
+        self.assertEqual(grade(confidence=.84)['strength'], 'weak')
+        self.assertEqual(grade(votes=5)['strength'], 'weak')
+        self.assertEqual(grade(runner_ups=['S1E16', 'S1E17'])['competitors'], ['S1E17'])
+        self.assertEqual(grade(runner_ups=['S1E16', 'S1E17'])['strength'], 'weak')
+        self.assertEqual(evaluate({}, 0, .85)['strength'], 'none')
+        clash = ambiguous_mappings({0: {'mapping': 16}, 1: {'mapping': 16}, 2: {'mapping': 17}},
+                                   {0: 'a.mpls', 1: 'b.mpls', 2: 'c.mpls'})
+        self.assertEqual(clash, {0, 1})
+        self.assertEqual(ambiguous_mappings({0: {'mapping': 16}, 1: {'mapping': 16}},
+                                            {0: 'a.mpls', 1: 'a.mpls'}), set())
 
     def test_recover_one_embedded_object_not_two_guesses(self):
         self.assertEqual(recover('```json\\n{\"title\":\"Film\",\"category\":\"movie\"}\\n```')[0]['title'],'Film')
         with self.assertRaises(ValueError):
             recover('maybe {\"title\":\"A\"} or {\"title\":\"B\"}')
 
-    def test_ocr_engine_one_keeps_engine_two_blind_and_retries(self):
+    def test_ocr_pipeline_runs_one_engine(self):
         with tempfile.TemporaryDirectory(dir=STATE) as temp:
             root=Path(temp)
             cfg=load(root/'.missing',environ={'UARM_STATE':str(root),
                 'UARM_ENGINE_1_PIPELINE':'ocr-multimodal',
-                'UARM_OLLAMA_URL':'http://127.0.0.1:11434',
-                'UARM_VISION_MODEL_1':'one','UARM_VISION_MODEL_2':'two'})
+                'UARM_OLLAMA_URL':'http://127.0.0.1:11434','UARM_VISION_MODEL_1':'one'})
             image=root/'disc.jpg'
             image.write_bytes(b'\xff\xd8'+b'fixture'*30+b'\xff\xd9')
             prompts=[]
             def mocked(endpoint, model, images, *, prompt_file=None, **kwargs):
-                text=Path(prompt_file).read_text() if prompt_file else ''
-                prompts.append((model,text))
-                return obs('engine_1' if model=='one' else 'engine_2',
-                           category='movie',title='Fixture')
+                prompts.append((model,Path(prompt_file).read_text() if prompt_file else ''))
+                return obs('primary',category='movie',title='Fixture')
             with patch('uarm.recognition.ocr',return_value=[{
                     'image_sha256':'1'*64,'raw_text':'SECRET OCR', 'ocr':'mock'}]), patch(
-                    'uarm.recognition.observe',side_effect=mocked), patch(
                     'uarm.vision.observe',side_effect=mocked):
-                results=asyncio.run(two_engines(cfg,[image]))
-            self.assertEqual(len(results),2)
-            self.assertIn('SECRET OCR',next(text for model,text in prompts if model=='one'))
-            self.assertNotIn('SECRET OCR',next(text for model,text in prompts if model=='two'))
+                results=asyncio.run(recognize(cfg,[image]))
+            self.assertEqual(len(results),1)
+            self.assertEqual([m for m,_ in prompts],['one'])
+            self.assertIn('SECRET OCR',prompts[0][1])
 
     def test_format_cannot_be_guessed_from_label(self):
         self.assertEqual(video_format({1:'Blu-ray disc', 2:'Movie title'}),'blu-ray')
@@ -133,13 +220,16 @@ class EvidenceTests(unittest.TestCase):
                     prompts.append(prompt)
                     if len(prompts)==2:
                         self.assertIn('third_blind',json.loads(store.cycle(cycle)['evidence']))
-                        self.assertIn('"current":', prompt)
+                        self.assertIn('"your_blind_answer":', prompt)
+                        self.assertIn('Authoritative physical constraints', prompts[0])
                         return json.dumps({'category':'movie','title':'Film',
                             'reasoning':'The photographed cover visibly spells out Film.'})
-                    self.assertNotIn('"current":',prompt)
+                    self.assertNotIn('"your_blind_answer":',prompt)
+                    self.assertNotIn('engine_1',prompt)
                     return '{"category":"movie","title":"Film"}'
                 outcome=ThirdEngine(cfg,request=provider).verify(store,cycle,[
-                    obs('engine_1',category='movie',title='Film')],[photo])
+                    obs('engine_1',category='movie',title='Film')],[photo],
+                    constraints={'disc_format':'dvd'})
                 self.assertEqual(outcome['status'],'resolved')
                 self.assertEqual(len(outcome['image_sha256'][0]),64)
 
@@ -169,7 +259,8 @@ class EvidenceTests(unittest.TestCase):
                 photo=root/'disc.jpg'
                 photo.write_bytes(b'\xff\xd8'+b'f'*200+b'\xff\xd9')
                 history={'notes':'x'*30000}
-                claims=json.dumps({'current':[],'previous':history})[:20000]
+                claims=json.dumps({'your_blind_answer':{'category':'movie','title':'Film'},
+                    'primary_recognition':[],'evidence':{},'earlier_cycle':history},default=str)[:20000]
                 with Store(root/'uarm.db') as store:
                     cycle=store.create('/dev/fixture','movie',{'simulated':False})
                     outcome=ThirdEngine(cfg).verify(store,cycle,[],[photo],history=history)
@@ -245,9 +336,9 @@ class LifecycleTests(unittest.TestCase):
         return cycle,path
 
     def test_high_publishes_undated_and_external_helper_can_move_it(self):
-        cycle,path=self.cycle([obs('engine_1',category='movie',title='Film'),
-                               obs('engine_2',category='movie',title='Film')])
+        cycle,path=self.cycle([primary('FILM',category='movie',title='Film')])
         result=asyncio.run(assess(self.store,cycle,publish_root=self.released))[0]
+        self.assertIsNone(result['third'])  # Supported identity: no fallback needed.
         self.assertEqual(result['classification'],'AUTO_PUBLISH',result['blockers'])
         published=Path(result['published_path'])
         self.assertEqual(published.parents[1].name, 'movies')
@@ -258,7 +349,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertIn('published_path',json.loads(self.store.cycle(cycle)['evidence'])['policy_source_1'])
 
     def test_incomplete_and_manual_detention_block_automatic_release(self):
-        observations=[obs('engine_1',category='movie',title='A'),obs('engine_2',category='movie',title='A')]
+        observations=[primary('ALPHA',category='movie',title='Alpha')]
         cycle,path=self.cycle(observations,complete=False)
         result=asyncio.run(assess(self.store,cycle,publish_root=self.released))[0]
         self.assertEqual(result['classification'],'REMAIN_DETAINED')
@@ -295,8 +386,8 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(previous_disc(self.store,second)['id'],first)
 
     def test_required_failed_sibling_prevents_partial_automatic_publication(self):
-        observed=[obs('engine_1',category='tv',series='Series',season=1,disc=1,episodes=[1,2]),
-                  obs('engine_2',category='tv',series='Series',season=1,disc=1,episodes=[1,2])]
+        observed=[primary('SERIES SEASON 1 DISC 1',category='tv',series='Series',season=1,disc=1,
+                          episodes=[1,2])]
         cycle,path=self.cycle(observed)
         self.store.db.execute("UPDATE cycles SET category='tv' WHERE id=?", (cycle,))
         self.store.db.commit()
@@ -338,28 +429,69 @@ class LifecycleTests(unittest.TestCase):
         record=json.loads(self.store.cycle(cycle)['evidence'])
         self.assertEqual(record['publication_recovery_1']['status'],'requires_manual_review')
 
-    def test_blind_answer_saved_before_context_and_both_disagree_detained(self):
-        config=load(self.root/'.env',environ={'UARM_STATE':str(self.root),
-            'UARM_THIRD_PROVIDER':'openai-compatible','UARM_THIRD_MODEL':'third',
-            'UARM_THIRD_URL':'http://127.0.0.1:12345/v1/chat/completions',
-            'UARM_THIRD_API_KEY_FILE':str(self.root/'key')})
+    def fallback_config(self):
+        return load(self.root/'.env',environ={'UARM_STATE':str(self.root),
+            'UARM_IDENTITY_FALLBACK_PROVIDER':'openai-compatible',
+            'UARM_IDENTITY_FALLBACK_MODEL':'stronger',
+            'UARM_IDENTITY_FALLBACK_URL':'https://fallback.invalid/v1/chat/completions',
+            'UARM_IDENTITY_FALLBACK_API_KEY_FILE':str(self.root/'key')})
+
+    def test_blind_answer_saved_before_context_and_unexplained_reconciliation_is_blind_only(self):
         cycle,_=self.cycle([])
         calls=[]
-        def request_mock(prompt, photos):
+        def answer(prompt, photos):
             calls.append(prompt)
-            if len(calls)==1:
-                self.assertIn('third_blind',json.loads(self.store.cycle(cycle)['evidence']) or {})
+            if len(calls)==2:
+                self.assertIn('third_blind',json.loads(self.store.cycle(cycle)['evidence']))
             return '{"category":"movie","title":"Third"}'
-        # First answer is persisted before any second request. If it differs
-        # from both original claims, disclosure/adjudication must not occur.
-        third=ThirdEngine(config,request=lambda prompt,photos: (
-            calls.append(prompt) or '{"category":"movie","title":"Third"}'))
-        result=third.verify(self.store,cycle,[
-            obs('engine_1',category='movie',title='One'),
-            obs('engine_2',category='movie',title='Two')],[],contradiction=True)
-        self.assertEqual(result['status'],'unresolved')
-        self.assertEqual(len(calls),1)
+        third=ThirdEngine(self.fallback_config(),request=answer)
+        result=third.verify(self.store,cycle,[obs('primary',category='movie',title='One')],[],
+                            constraints={'disc_format':'dvd'})
+        self.assertEqual(result['status'],'blind_only')
+        self.assertEqual(len(calls),2)
+        self.assertNotIn('One',calls[0])  # Blind: the primary answer is not shown.
         self.assertIn('third_blind',json.loads(self.store.cycle(cycle)['evidence']))
+
+    def test_unavailable_required_fallback_detains(self):
+        cycle,path=self.cycle([primary(category='movie',title='Film')])  # No OCR support.
+        result=asyncio.run(assess(self.store,cycle,publish_root=self.released))[0]
+        self.assertEqual(result['classification'],'REMAIN_DETAINED')
+        self.assertTrue(any('identity fallback required but unavailable' in b for b in result['blockers']))
+        self.assertTrue(path.exists())
+        broken=ThirdEngine(self.fallback_config(),request=lambda *_: (_ for _ in ()).throw(OSError('down')))
+        other,path=self.cycle([primary(category='movie',title='Film')],photo_content=b'other')
+        result=asyncio.run(assess(self.store,other,publish_root=self.released,third=broken))[0]
+        self.assertEqual(result['classification'],'REMAIN_DETAINED')
+        self.assertEqual(result['third']['status'],'unavailable')
+        self.assertTrue(path.exists())
+
+    def test_fallback_blind_confirmation_supports_publication(self):
+        cycle,path=self.cycle([primary(category='movie',title='Film')])
+        answers=iter(['{"category":"movie","title":"Film"}',
+            json.dumps({'category':'movie','title':'Film',
+                        'reasoning':'The photographed label spells FILM in large letters.'})])
+        third=ThirdEngine(self.fallback_config(),request=lambda *_: next(answers))
+        result=asyncio.run(assess(self.store,cycle,publish_root=self.released,third=third))[0]
+        self.assertEqual(result['classification'],'AUTO_PUBLISH',result['blockers'])
+        self.assertEqual(result['field_evidence']['support']['title']['sources'],['fallback','primary'])
+
+    def test_fallback_that_changes_its_mind_does_not_support(self):
+        cycle,path=self.cycle([primary(category='movie',title='Film')])
+        answers=iter(['{"category":"movie","title":"Other Film"}',
+            json.dumps({'category':'movie','title':'Film',
+                        'reasoning':'After seeing the evidence I agree with the label reading.'})])
+        third=ThirdEngine(self.fallback_config(),request=lambda *_: next(answers))
+        result=asyncio.run(assess(self.store,cycle,publish_root=self.released,third=third))[0]
+        self.assertEqual(result['classification'],'REMAIN_DETAINED')
+        self.assertTrue(path.exists())
+
+    def test_fallback_is_not_called_when_identity_is_supported(self):
+        cycle,_=self.cycle([primary('FILM',category='movie',title='Film')])
+        called=[]
+        third=ThirdEngine(self.fallback_config(),request=lambda *a: called.append(a) or '{}')
+        result=asyncio.run(assess(self.store,cycle,publish_root=self.released,third=third))[0]
+        self.assertEqual(result['classification'],'AUTO_PUBLISH',result['blockers'])
+        self.assertEqual(called,[])
 
     def test_pending_manual_action_rejects_double_click(self):
         cycle, path = self.cycle([])

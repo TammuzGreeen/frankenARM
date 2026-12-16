@@ -5,7 +5,7 @@ from pathlib import Path
 
 from uarm.config import load
 from uarm.evidence import reconcile as evidence_reconcile
-from uarm.recognition import two_engines
+from uarm.recognition import recognize
 from uarm.vision import observe, prefix_pairs, printed_episode_range, salvage, validate
 
 from vision_serving import STATE, fake_model
@@ -174,19 +174,18 @@ class PartialObservationTests(unittest.TestCase):
     def engines(self, flag):
         with fake_model(self.TRUNCATED, done_reason='length') as (url, image):
             config = self.config(UARM_OLLAMA_URL=url, UARM_ENGINE_RETRIES='0',
-                                 UARM_VISION_MODEL_1='model-a', UARM_VISION_MODEL_2='model-b',
-                                 UARM_SALVAGE_PARTIAL=flag)
-            return asyncio.run(two_engines(config, [image]))
+                                 UARM_VISION_MODEL_1='model-a', UARM_SALVAGE_PARTIAL=flag)
+            return asyncio.run(recognize(config, [image]))
 
     def test_partial_engine_stays_a_failed_engine(self):
-        first, second = self.engines('1')
-        for result in (first, second):
+        (first,) = self.engines('1')
+        for result in (first,):
             self.assertEqual(result['error'], 'ValueError: incomplete vision response')
             self.assertEqual(result['partial']['fields']['title'], 'Synthetic')
             self.assertNotIn('fields', result)
             self.assertEqual(result['raw'], self.TRUNCATED)
 
-    def test_flag_off_two_engines_carry_no_partial(self):
+    def test_flag_off_engine_carries_no_partial(self):
         for result in self.engines('0'):
             self.assertNotIn('partial', result)
             self.assertEqual(result['raw'], self.TRUNCATED)
@@ -197,10 +196,12 @@ class PartialObservationTests(unittest.TestCase):
         # Alone: nothing is established.
         decision = evidence_reconcile([partial, partial], category='tv', disc_format='dvd')
         self.assertEqual(set(decision['fields']) - {'category', 'disc_format'}, set())
-        # Next to one complete engine: a single source, never two-engine agreement.
+        # A failed primary with a salvaged partial is a failed engine: nothing else
+        # (even a legacy Engine 2 record) is promoted in its place.
         complete = {'engine': 'engine_2', 'model': 'b', 'fields': {'category': 'tv', 'title': 'Synthetic', 'season': 2}}
         decision = evidence_reconcile([partial, complete], category='tv', disc_format='dvd')
-        self.assertEqual(decision['fields'].get('season'), 2)
+        self.assertIsNone(decision['fields'].get('season'))
+        self.assertIn('primary recognition failed or malformed', decision['insufficient'])
         self.assertNotEqual(decision.get('confidence'), 'HIGH')
 
 

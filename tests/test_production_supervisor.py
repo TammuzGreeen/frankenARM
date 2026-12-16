@@ -164,12 +164,12 @@ class SupervisorIntegrationTests(unittest.TestCase):
                   patch('uarm.benchmark_runner.TrayMonitor', Monitor),
                   patch('uarm.benchmark_runner.qualify_drive', lambda *_: None),
                   patch('uarm.benchmark_runner.load_masterlists', lambda *_: {}),
-                  patch('uarm.benchmark_runner.two_local', vision),
+                  patch('uarm.benchmark_runner.recognize', vision),
                   patch('uarm.benchmark_runner.rip_once', rip),
                   patch('uarm.benchmark_runner.eject_scsi', eject)):
                 with self.assertRaises(asyncio.CancelledError):
                     asyncio.run(run_forever(makemkv='unused', makemkv_settings='unused',
-                        ollama='http://127.0.0.1:11434', models=('one', 'two'),
+                        ollama='http://127.0.0.1:11434', models=('one',),
                         engram=None, poll_seconds=0, config=config))
             self.assertEqual(events.count('close'), 1)
             self.assertEqual(events.count('rip'), 1)

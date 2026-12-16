@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 from .evidence import reconcile
+from .vision import compatible
 from .workflow import release
 
 
@@ -91,12 +92,9 @@ def release_facts(category, fields, source, selected, *, explicit=None, engram=N
     elif category == 'tv':
         facts.update(series=fields['series'], season=fields['season'])
         episode = presentation['episode'] if presentation else (explicit or {}).get(source)
-        entry = (engram or {}).get('sources', {}).get(str(source), {})
-        support = entry.get('support', {})
-        if (episode is None and entry.get('source_mapping_verified') and
-                support.get('independent') is True and
-                support.get('confidence', 0) >= .9):
-            episode = entry.get('facts', {}).get('episode')
+        if episode is None and type(engram) is int:
+            # A strong, unambiguous Engram mapping accepted by assess() (AILA-396).
+            episode = engram
         if episode is None and len(selected) == 1 and len(fields.get('episodes', [])) == 1:
             episode = fields['episodes'][0]
         if type(episode) is not int or episode < 1:
@@ -141,8 +139,36 @@ def release_facts(category, fields, source, selected, *, explicit=None, engram=N
     return facts
 
 
+def engram_can_help(decision, category, mapping_needed):
+    """Engram establishes TV series/season/episode from content; nothing else."""
+    if category != 'tv':
+        return False  # Film matches are title lookups, never content-proven here.
+    helpful = {'series', 'season', 'episodes', 'disc or episodes'}
+    gaps = set(decision['missing']) | set(decision['unresolved']) | set(decision.get('unsupported', []))
+    return mapping_needed or bool(gaps & helpful)
+
+
+def fallback_evidence(observations, decision_by_source, scope):
+    """What the identity fallback may see after its blind answer."""
+    from .evidence import _primary, _ocr_text, drive_claims
+    primary = _primary(observations) or {}
+    stages = primary.get('stages') or {}
+    return {'primary_stage_a': (stages.get('A') or primary).get('fields'),
+            'primary_stage_b': (stages.get('B') or {}).get('fields'),
+            'workflow_e': {k: v for k, v in (primary.get('workflow_e') or {}).items()
+                           if k in ('confirmed', 'added', 'corrected', 'contradicted')},
+            'ocr_text': _ocr_text(primary)[:6000],
+            'disc_metadata': drive_claims(scope.get('drive_disc_metadata'))[0],
+            'disc_format': scope.get('disc_format'),
+            'masterlist': next((d['masterlist'] for d in decision_by_source.values()), None),
+            'engram': {str(sid): {k: (d.get('engram') or {}).get(k) for k in
+                                  ('strength', 'identity', 'mapping', 'proposal', 'confidence')}
+                       for sid, d in decision_by_source.items() if d.get('engram')}}
+
+
 async def assess(store, cycle, *, publish_root, masterlist=None, engram=None,
-                 third=None, explicit_assignments=None, publication_mapping='strict'):
+                 third=None, explicit_assignments=None, publication_mapping='strict',
+                 engram_threshold=0.85):
     from .store import Store
     import asyncio
     row = store.cycle(cycle)
@@ -198,21 +224,29 @@ async def assess(store, cycle, *, publish_root, masterlist=None, engram=None,
         problems.append(checklist_error)
     if scope.get('simulated') is not False:
         problems.append('physical extraction evidence missing')
-    results = []
-    for row_source in store.sources(cycle):
+    from .engram_evidence import ambiguous_mappings
+    drive = scope.get('drive_disc_metadata')
+    authoritative = catalogue_identity(scope, category)
+    def decide(sid, automatic=None, adjudication=None):
+        return reconcile(observations, category=category, disc_format=scope.get('disc_format'),
+                         masterlists=masterlist or (), engram=automatic, adjudication=adjudication,
+                         source_id=sid, drive_metadata=drive, engram_threshold=engram_threshold,
+                         scope=scope)
+    rows = list(store.sources(cycle))
+    decisions, automatic = {}, {}
+    # 1. Primary engine + deterministic evidence; Engram only where it can help.
+    for row_source in rows:
         sid = row_source['source_id']
-        source_evidence = json.loads(row_source['evidence'])
-        source_problems = list(problems)
-        if row_source['state'] != 'complete' or source_evidence.get('verified') is not True:
-            source_problems.append('source failed technical verification')
-        result = None
-        authoritative = catalogue_identity(scope, category)
-        decision = authoritative or reconcile(observations, category=category,
-            disc_format=scope.get('disc_format'), masterlists=masterlist or (),
-            source_id=sid)
-        if category in ('movie', 'tv') and engram is not None and (
-                decision['confidence'] != 'HIGH' or decision['missing']):
-            def import_copy():
+        if authoritative:
+            decisions[sid] = authoritative
+            continue
+        decision = decide(sid)
+        presented = (presentation_report or {}).get('sources', {}).get(sid) if presentation_report else None
+        mapping_needed = (category == 'tv' and sid not in (explicit_assignments or {}) and not presented
+                          and (decision.get('engram') or {}).get('mapping') is None)
+        if engram is not None and engram_can_help(decision, category, mapping_needed) and (
+                decision['confidence'] != 'HIGH' or mapping_needed):
+            def import_copy(sid=sid):
                 with Store(store.path) as reader:
                     return engram.analyze(reader, cycle, sid)
             try:
@@ -220,34 +254,56 @@ async def assess(store, cycle, *, publish_root, masterlist=None, engram=None,
             except Exception as exc:
                 result = {'status': 'unavailable', 'error': type(exc).__name__}
             store.record(cycle, f'engram_source_{sid}', result)
-            decision = reconcile(observations, category=category,
-                disc_format=scope.get('disc_format'), masterlists=masterlist or (),
-                engram=result, source_id=sid)
-        support = (result or {}).get('sources', {}).get(str(sid), {}).get('support', {})
-        engram_sufficient = (not decision['missing'] and not decision['unresolved'] and
-            support.get('independent') is True and
-            support.get('kind') in ('subtitle-match','audio-fingerprint') and
-            isinstance(support.get('confidence'), (float,int)) and
-            support['confidence'] >= .9)
-        requires_third = not authoritative and bool(previous or decision['unresolved'] or decision['missing'] or
-                              (decision['confidence'] != 'HIGH' and not engram_sufficient))
-        adjudication = None
-        if requires_third:
-            photo = scope.get('snapshot_reference')
-            photos = [photo] if photo else []
-            second = Path(photo).with_name(Path(photo).stem + '-second.jpg') if photo else None
-            if second and second.is_file():
-                photos.append(str(second))
-            if third and photos:
-                adjudication = await asyncio.to_thread(third.verify, store, cycle,
-                    observations, photos, contradiction=bool(decision['unresolved']), history=prior)
-            else:
-                adjudication = {'status': 'unavailable', 'reason': 'third vision engine unavailable'}
-            store.record(cycle, f'third_source_{sid}', adjudication)
-            if adjudication.get('status') == 'resolved':
-                decision = reconcile(observations, category=category,
-                    disc_format=scope.get('disc_format'), masterlists=masterlist or (),
-                    engram=result, adjudication=adjudication, source_id=sid)
+            automatic[sid] = result
+            decision = decide(sid, result)
+        decisions[sid] = decision
+    # 2. An Engram episode claimed by two different playlists maps neither.
+    playlists = {}
+    try:
+        from .disc_mapping import playlists as playlist_groups
+        for group in playlist_groups(scope) or []:
+            for member in group.get('sources') or []:
+                playlists[member] = group.get('playlist')
+    except (OSError, ValueError, KeyError, TypeError):
+        playlists = {}  # Unknown grouping: every source is its own playlist (stricter).
+    clash = ambiguous_mappings({sid: d.get('engram') or {} for sid, d in decisions.items()}, playlists)
+    # 3. The identity fallback runs at most once per cycle, only when needed.
+    fallback = None
+    needing = [sid for sid, d in decisions.items() if not authoritative and d['confidence'] != 'HIGH']
+    if needing:
+        photo = scope.get('snapshot_reference')
+        photos = [photo] if photo else []
+        if third and photos:
+            constraints = {'disc_format': scope.get('disc_format'),
+                           'allowed_categories': list({'cd': ('music', 'audiobook')}.get(
+                               scope.get('disc_format'), ('movie', 'tv')))}
+            context = fallback_evidence(observations, decisions, scope)
+            def run_fallback():
+                # SQLite connections are per thread: the fallback records through its own.
+                with Store(store.path) as writer:
+                    return third.verify(writer, cycle, observations, photos,
+                                        constraints=constraints, evidence=context, history=prior)
+            try:
+                fallback = await asyncio.to_thread(run_fallback)
+            except Exception as exc:
+                fallback = {'status': 'unavailable', 'reason': type(exc).__name__}
+        else:
+            fallback = {'status': 'unavailable', 'reason': 'identity fallback not configured' if not third
+                        else 'retained disc photograph missing'}
+        for sid in needing:
+            store.record(cycle, f'third_source_{sid}', fallback)
+            if fallback.get('status') in ('resolved', 'blind_only'):
+                decisions[sid] = decide(sid, automatic.get(sid), fallback)
+    results = []
+    for row_source in rows:
+        sid = row_source['source_id']
+        source_evidence = json.loads(row_source['evidence'])
+        source_problems = list(problems)
+        if row_source['state'] != 'complete' or source_evidence.get('verified') is not True:
+            source_problems.append('source failed technical verification')
+        decision = decisions[sid]
+        result = automatic.get(sid)
+        adjudication = fallback if sid in needing else None
         blockers = source_problems
         if scope.get('photo_scan_associated') is not True:
             blockers.append('fresh photo and scan association missing')
@@ -257,6 +313,12 @@ async def assess(store, cycle, *, publish_root, masterlist=None, engram=None,
             blockers.append('mandatory identity fields missing: ' + ', '.join(decision['missing']))
         if decision['unresolved']:
             blockers.append('identity contradictions unresolved: ' + ', '.join(decision['unresolved']))
+        if not authoritative and decision['confidence'] != 'HIGH':
+            if decision.get('insufficient'):
+                blockers.append('identity evidence insufficient: ' + '; '.join(decision['insufficient']))
+            if not adjudication or adjudication.get('status') not in ('resolved', 'blind_only'):
+                blockers.append('identity fallback required but unavailable: ' +
+                                str((adjudication or {}).get('reason') or 'not run'))
         if category == 'tv' and presentation_report['status'] in ('verified', 'accepted_assumption') and decision['fields'].get('episodes'):
             covered = {p['episode'] for p in presentation_report['sources'].values()}
             if covered != set(decision['fields']['episodes']):
@@ -266,28 +328,40 @@ async def assess(store, cycle, *, publish_root, masterlist=None, engram=None,
             for key in ('artist', 'album') if category == 'music' else ('author', 'book', 'disc'):
                 if key in metadata and key in decision['fields'] and metadata[key] != decision['fields'][key]:
                     blockers.append('audio catalogue disagrees on ' + key)
-        if requires_third and (not adjudication or adjudication.get('status') != 'resolved'):
-            blockers.append('additional verification unavailable or inconclusive')
         if previous and any(s['state'] == 'released' for s in store.sources(previous['id'])):
             blockers.append('previously published disc re-rip requires manual publication')
         intent = store.intent(cycle, sid)
         if intent and intent['intent'] in ('detain', 'delete'):
             blockers.append('manual detention override')
+        engram_view = decision.get('engram') or {}
+        engram_episode = engram_view.get('mapping')
+        if engram_episode is not None:
+            from .evidence import normalize as norm
+            identity = engram_view.get('identity', {})
+            fields_now = decision['fields']
+            consistent = (sid not in clash and
+                fields_now.get('season') == identity.get('season', {}).get('value') and
+                compatible('series', fields_now.get('series'), identity.get('series', {}).get('value')))
+            if not consistent:
+                engram_episode = None
+                blockers.append('Engram mapping not accepted: ambiguous or inconsistent with the disc identity')
         facts = None
         if not blockers:
             try:
                 facts = release_facts(category, decision['fields'], sid, selected,
-                    explicit=explicit_assignments, engram=result,
+                    explicit=explicit_assignments, engram=engram_episode,
                     presentation=presentation_report['sources'].get(sid) if presentation_report else None)
                 release(store, cycle, sid, publish_root, category, facts, dry_run=True)
             except (ValueError, KeyError, OSError) as exc:
                 blockers.append(str(exc)[:160])
         outcome = {'cycle': cycle, 'source_id': sid, 'confidence': decision['confidence'],
                    'field_evidence': decision, 'engram': result, 'third': adjudication,
+                   'engram_role': engram_view.get('role'),
+                   'engram_mapping_accepted': engram_episode,
                    'rerip_of': previous['id'] if previous else None, 'facts': facts,
                    'reused_from': source_evidence.get('reused_from'),
                    'classification': 'REMAIN_DETAINED' if blockers else 'AUTO_PUBLISH',
-                   'blockers': blockers}
+                   'blockers': blockers, 'policy': 'one-engine-evidence-v1'}
         if not blockers:
             try:
                 outcome['published_path'] = str(release(store, cycle, sid, publish_root, category, facts))

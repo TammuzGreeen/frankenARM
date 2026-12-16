@@ -253,7 +253,7 @@ class HardwareTests(unittest.TestCase):
         self.assertEqual(photo.with_name(photo.stem+'-full.jpg').read_bytes(),original)
         self.assertEqual(photo.with_name(photo.stem+'-inspection.jpg').read_bytes(),inspection)
 
-    def test_two_photo_models_are_called_but_do_not_auto_publish_unbound_disc(self):
+    def test_primary_model_is_called_but_does_not_auto_publish_unbound_disc(self):
         photo = self.root / 'snapshots' / ('disc-' + 'a' * 32 + '.jpg')
         photo.parent.mkdir()
         photo.write_bytes(b'\xff\xd8' + b'x' * 500 + b'\xff\xd9')
@@ -277,23 +277,23 @@ class HardwareTests(unittest.TestCase):
         executable.write_text('fixture')
         executable.chmod(0o700)
         called = []
-        async def fake_models(endpoint, models, images, **kwargs):
-            called.append((endpoint, models, images))
-            return [{'model': model, 'fields': {'category': 'movie', 'title': 'Film'}}
-                    for model in models]
+        async def fake_models(config, images):
+            called.append((config.vision_model_1, images))
+            return [{'engine': 'primary', 'model': config.vision_model_1,
+                     'fields': {'category': 'movie', 'title': 'Film'}}]
         with Store(self.root / 'uarm.db') as store, \
              patch('uarm.hardware.MakeMKV', FakeMaker), \
-             patch('uarm.hardware.two_local', fake_models), \
+             patch('uarm.recognition.recognize', fake_models), \
              patch('uarm.hardware.subprocess.run', return_value=SimpleNamespace(returncode=0, stdout='ok')), \
              patch('uarm.hardware.require_space'), \
              patch('uarm.hardware.shutil.which', return_value='/mock/tool'):
             cycle, _ = asyncio.run(rip_once(store, self.root, category='movie',
                 drive='/dev/sr0', generic='/dev/sg0', makemkv=str(executable),
                 makemkv_settings=self.video_settings(),
-                snapshot=photo.name, ollama='http://127.0.0.1:11434', models=('one', 'two'),
+                snapshot=photo.name, ollama='http://127.0.0.1:11434', models=('one',),
                 qualify=lambda *_: {'drive':'/dev/sr0', 'generic':'/dev/sg0', 'disc_index':0},
                 config=self.config))
-            self.assertEqual(called, [('http://127.0.0.1:11434', ('one', 'two'), [photo])])
+            self.assertEqual(called, [(self.config.vision_model_1, [photo])])
             self.assertEqual(store.source(cycle, 2)['state'], 'complete')
             self.assertEqual(list((self.root / 'released').iterdir()), [])
 

@@ -21,8 +21,7 @@ from .masterlists import load as load_masterlists
 from .runtime import InsertionGate, durable_json, free_space_report, is_storage_error, runtime_dir
 from .tray import LinuxTrayReader, TrayTransitionError
 from .version import software
-from .recognition import two_engines, uses_configured_engines
-from .vision import two_local
+from .recognition import recognize
 
 
 async def retain_pair(state, samples):
@@ -362,11 +361,9 @@ async def keep_reporting(config, work, activity, *, interval=5):
 
 async def run_forever(*, makemkv, makemkv_settings, ollama, models, engram,
                        samples=3, poll_seconds=2, masterlist_dir=None, config=None):
-    if ((not ollama and (not config or any(
-            getattr(config, f'engine_{i}_provider') == 'ollama' for i in (1, 2)))) or
-            len(models) != 2 or not all(models) or
-             models[0] == models[1]):
-        raise ValueError('hardware supervisor requires two distinct recognition models')
+    if ((not ollama and (not config or config.engine_1_provider == 'ollama')) or
+            not models or not models[0]):
+        raise ValueError('hardware supervisor requires a primary recognition model')
     drive, generic, camera = config.drive, config.generic, config.camera
     production = config.path('state')
     state = runtime_dir(production)
@@ -478,14 +475,8 @@ async def run_forever(*, makemkv, makemkv_settings, ollama, models, engram,
             """Start recognition once, only when something actually needs it."""
             nonlocal vision_task
             if vision_task is None:
-                if config and uses_configured_engines(config):
-                    vision_task = asyncio.create_task(two_engines(config, [photo, second]))
-                else:
-                    vision_task = asyncio.create_task(two_local(ollama, models, [photo, second],
-                        timeout=config.model_timeout if config else 90,
-                        prompt_file=config.path('prompt_file') if config else None,
-                        max_image_bytes=config.image_max_bytes if config else 8 * 1024 * 1024,
-                        retries=config.engine_retries if config else 0))
+                # One primary engine (AILA-396); Workflow E uses the first photo only.
+                vision_task = asyncio.create_task(recognize(config, [photo, second]))
             return vision_task
 
         async def stop_vision():
@@ -665,7 +656,7 @@ async def run_forever(*, makemkv, makemkv_settings, ollama, models, engram,
             elif event == 'disc_photo_captured':
                 report_status({'state': 'disc_photo_captured',
                     'operator_action': 'photograph retained; automatic close pending' if config.tray_auto
-                                       else 'photograph retained; close tray to run both vision models'})
+                                       else 'photograph retained; close tray to run recognition'})
                 if config.tray_auto:
                     if (diagnostic_file.is_file() and
                             json.loads(diagnostic_file.read_text()).get('enabled') is True):
@@ -832,7 +823,7 @@ def main():
             await run_forever(makemkv=selected.makemkv_path,
                 makemkv_settings=selected.makemkv_settings,
                 ollama=selected.ollama_url,
-                models=(selected.vision_model_1, selected.vision_model_2),
+                models=(selected.vision_model_1,),
                 engram=engram, samples=selected.tray_samples,
                 poll_seconds=selected.poll_seconds,
                 masterlist_dir=selected.path('masterlist_dir'), config=selected)

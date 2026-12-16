@@ -139,8 +139,8 @@ class PresentationWorkflowTests(unittest.TestCase):
                 return {'process_exit':0, 'lines':['MSG:synthetic optical extraction complete']}
         async def recognize(_):
             return [{'engine':f'engine_{i}', 'model':f'fixture-model-{i}', 'fields':{
-                'category':'tv', 'series':'Star Trek TOS','season':1,'disc':1,'episodes':[1]}}
-                for i in (1,2)]
+                'category':'tv', 'series':'Star Trek TOS','season':1,'disc':1,'episodes':[1]},
+                'ocr':[{'raw_text':'STAR TREK TOS SEASON 1 DISC 1'}]} for i in (1,)]
         with Store(self.root/'uarm.db') as store:
             async def reads_finished(cycle):
                 owner.seen.append('reads_finished')

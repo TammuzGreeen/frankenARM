@@ -10,6 +10,7 @@ import re
 import shutil
 import stat
 import urllib.request
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -93,7 +94,18 @@ FIELDS = {
     'UARM_CLAUDE_EXECUTABLE': ('command', 'claude'),
     'UARM_OPENCODE_EXECUTABLE': ('command', 'opencode'),
     'UARM_RECOGNITION_PROFILE': ('choice:custom,current-nuc,gpu-performance,gpu-qwen-alternative', 'custom'),
-    'UARM_ENGINE_1_PIPELINE': ('choice:multimodal,ocr,ocr-text,ocr-multimodal,glm-ocr-multimodal', 'multimodal'),
+    'UARM_ENGINE_1_PIPELINE': ('choice:multimodal,workflow-e,ocr,ocr-text,ocr-multimodal,glm-ocr-multimodal', 'multimodal'),
+    # Model roles (AILA-396). primary_recognition is the one local engine;
+    # ocr_enrichment is Workflow E stage B; engram_evidence is UARM_ENGRAM_ENABLED;
+    # identity_fallback is the on-demand stronger engine (formerly "third").
+    'UARM_PRIMARY_RECOGNITION_MODEL': ('text', ''),
+    'UARM_PRIMARY_THINKING': ('bool', '1'),
+    'UARM_OCR_ENRICHMENT': ('bool', '1'),
+    'UARM_IDENTITY_FALLBACK_PROVIDER': ('choice:,none,openai-compatible,ollama,claude-code,opencode', ''),
+    'UARM_IDENTITY_FALLBACK_MODEL': ('text', ''),
+    'UARM_IDENTITY_FALLBACK_URL': ('endpoint', ''),
+    'UARM_IDENTITY_FALLBACK_API_KEY_FILE': ('path', ''),
+    'UARM_ENGRAM_MAPPING_THRESHOLD': ('fraction', '0.85'),
     'UARM_OCR_MODEL': ('text', 'glm-ocr:q8_0'),
     'UARM_RECOGNITION_SEQUENTIAL': ('bool', '1'),
     'UARM_MODEL_THREADS': ('positive', '4'),
@@ -174,6 +186,11 @@ def _convert(key, kind, value):
             if value not in ('0', '1', 'true', 'false'):
                 raise ValueError()
             return value in ('1', 'true')
+        if kind == 'fraction':
+            number = float(value)
+            if not 0 < number <= 1:
+                raise ValueError()
+            return number
         if kind in ('positive', 'nonnegative', 'port'):
             number = int(value)
             if number < (0 if kind == 'nonnegative' else 1) or (kind == 'port' and number > 65535):
@@ -248,7 +265,7 @@ class Config:
             raise ConfigurationError('local third engine needs an Ollama URL')
         if v['UARM_ENGINE_1_PROVIDER'] != 'ollama' and v['UARM_ENGINE_1_PIPELINE'] != 'multimodal':
             raise ConfigurationError('subscription Engine 1 requires multimodal; OCR pipelines stay local')
-        for i in (1, 2, 3):
+        for i in (1, 3):
             provider, model = v[f'UARM_ENGINE_{i}_PROVIDER'], v[f'UARM_ENGINE_{i}_MODEL']
             if provider != 'none' and provider != 'ollama' and not model:
                 raise ConfigurationError(f'Engine {i} needs an explicit model')
@@ -304,11 +321,11 @@ class Config:
             raise ConfigurationError('UARM_OLLAMA_BRIDGE_TIMEOUT must exceed the model timeout')
         if v['UARM_VERIFY_ENABLED'] and (not v['UARM_VERIFY_MODEL'] or not v['UARM_OLLAMA_URL']):
             raise ConfigurationError('local verification needs a model and an Ollama URL')
-        configured = v['UARM_OLLAMA_URL'] or any(
-            v[f'UARM_ENGINE_{i}_PROVIDER'] != 'ollama' for i in (1, 2))
-        if configured and (not v['UARM_VISION_MODEL_1'] or not v['UARM_VISION_MODEL_2'] or
-                           v['UARM_VISION_MODEL_1'] == v['UARM_VISION_MODEL_2']):
-            raise ConfigurationError('recognition requires two distinct configured models')
+        configured = v['UARM_OLLAMA_URL'] or v['UARM_ENGINE_1_PROVIDER'] != 'ollama'
+        if configured and not v['UARM_VISION_MODEL_1']:
+            raise ConfigurationError('recognition requires a configured primary model')
+        if v['UARM_ENGINE_1_PIPELINE'] == 'workflow-e' and v['UARM_OCR_ENRICHMENT'] and not v['UARM_OCR_MODEL']:
+            raise ConfigurationError('Workflow E OCR enrichment needs UARM_OCR_MODEL')
         if v['UARM_OLLAMA_URL']:
             host = urlsplit(v['UARM_OLLAMA_URL']).hostname
             try:
@@ -319,9 +336,8 @@ class Config:
             if not local:
                 raise ConfigurationError('Ollama URL must use a verified local address')
         if hardware or v['UARM_HARDWARE_ENABLED']:
-            required = ('UARM_DRIVE', 'UARM_GENERIC', 'UARM_CAMERA',
-                        'UARM_VISION_MODEL_1', 'UARM_VISION_MODEL_2')
-            if any(v[f'UARM_ENGINE_{i}_PROVIDER'] == 'ollama' for i in (1, 2, 3)):
+            required = ('UARM_DRIVE', 'UARM_GENERIC', 'UARM_CAMERA', 'UARM_VISION_MODEL_1')
+            if v['UARM_ENGINE_1_PROVIDER'] == 'ollama' or v['UARM_THIRD_PROVIDER'] == 'ollama':
                 required += ('UARM_OLLAMA_URL',)
             missing = [key for key in required if not v[key]]
             if not v['UARM_HARDWARE_ENABLED']:
@@ -331,19 +347,44 @@ class Config:
         return self
 
 
+# The routine second local engine was removed in AILA-396 (one primary engine
+# plus on-demand fallbacks). Its keys are still parsed so old .env files load.
+ENGINE_2_KEYS = ('UARM_VISION_MODEL_2', 'UARM_ENGINE_2_PROVIDER', 'UARM_ENGINE_2_MODEL')
+
+
+def deprecated(source, profile_values=()):
+    """Warnings for obsolete Engine 2 keys an operator set explicitly."""
+    found = [key for key in ENGINE_2_KEYS if source.get(key) and key not in profile_values
+             and not (key == 'UARM_ENGINE_2_PROVIDER' and source[key] == 'ollama')]
+    return tuple(f'{key} is deprecated and ignored: Engine 2 no longer runs. The on-demand '
+                 'stronger engine is UARM_IDENTITY_FALLBACK_PROVIDER/MODEL.' for key in found)
+
+
 def load(path=None, *, environ=None, hardware=False, validate=True):
     file_values = parse_env(path or os.environ.get('UARM_ENV_FILE', '.env'))
     source = {**file_values, **{k: value for k, value in (os.environ if environ is None else environ).items()
                               if k in FIELDS}}
     profile = source.get('UARM_RECOGNITION_PROFILE', 'custom')
+    profile_values = {}
     if profile != 'custom':
         import json
         profiles = json.loads(Path(__file__).with_name('recognition_profiles.json').read_text())
         if profile not in profiles:
             raise ConfigurationError('unknown recognition profile')
-        source = {**profiles[profile], **source}
+        profile_values = profiles[profile]
+        source = {**profile_values, **source}
     values = {key: _convert(key, kind, source.get(key, default))
               for key, (kind, default) in FIELDS.items()}
+    # Role names (AILA-396) override the older engine names they replace.
+    if values['UARM_PRIMARY_RECOGNITION_MODEL']:
+        values['UARM_ENGINE_1_MODEL'] = values['UARM_PRIMARY_RECOGNITION_MODEL']
+    if values['UARM_IDENTITY_FALLBACK_MODEL']:
+        values['UARM_ENGINE_3_MODEL'] = values['UARM_IDENTITY_FALLBACK_MODEL']
+    if values['UARM_IDENTITY_FALLBACK_PROVIDER']:
+        values['UARM_ENGINE_3_PROVIDER'] = values['UARM_IDENTITY_FALLBACK_PROVIDER']
+    for role, legacy in (('URL', 'THIRD_URL'), ('API_KEY_FILE', 'THIRD_API_KEY_FILE')):
+        if values['UARM_IDENTITY_FALLBACK_' + role]:
+            values['UARM_' + legacy] = values['UARM_IDENTITY_FALLBACK_' + role]
     # New names override legacy/profile names only for the selected engine.
     for engine, legacy in ((1, 'VISION_MODEL_1'), (2, 'VISION_MODEL_2'), (3, 'THIRD_MODEL')):
         if values[f'UARM_ENGINE_{engine}_MODEL']:
@@ -352,6 +393,12 @@ def load(path=None, *, environ=None, hardware=False, validate=True):
     if values['UARM_ENGINE_3_PROVIDER']:
         values['UARM_THIRD_PROVIDER'] = values['UARM_ENGINE_3_PROVIDER']
     values['UARM_ENGINE_3_PROVIDER'] = values['UARM_THIRD_PROVIDER']
+    values['UARM_PRIMARY_RECOGNITION_MODEL'] = values['UARM_VISION_MODEL_1']
+    values['UARM_IDENTITY_FALLBACK_PROVIDER'] = values['UARM_THIRD_PROVIDER']
+    values['UARM_IDENTITY_FALLBACK_MODEL'] = values['UARM_THIRD_MODEL']
+    values['UARM_DEPRECATED'] = deprecated(source, profile_values)
+    for message in values['UARM_DEPRECATED']:
+        warnings.warn(message, DeprecationWarning, stacklevel=2)
     config = Config(values)
     return config.validate(hardware=hardware) if validate else config
 
@@ -407,11 +454,12 @@ def preflight(config, *, check_hardware=False, check_models=False):
              'place detention and publication on the same filesystem for exclusive hardlink release')
     if check_models:
         url = config.ollama_url
-        local_models = {getattr(config, f'engine_{i}_model') for i in (1, 2, 3)
+        local_models = {getattr(config, f'engine_{i}_model') for i in (1, 3)
                         if getattr(config, f'engine_{i}_provider') == 'ollama'}
-        if config.engine_1_pipeline == 'glm-ocr-multimodal':
+        if config.engine_1_pipeline == 'glm-ocr-multimodal' or (
+                config.engine_1_pipeline == 'workflow-e' and config.ocr_enrichment):
             local_models.add(config.ocr_model)
-        for provider in {config.engine_1_provider, config.engine_2_provider, config.third_provider}:
+        for provider in {config.engine_1_provider, config.third_provider}:
             if provider == 'opencode':
                 from .opencode_isolation import qualified_request
                 try:

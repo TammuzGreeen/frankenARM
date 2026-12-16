@@ -54,7 +54,7 @@ elif 'debug' in args:
         {{'type': 'document', 'path': config, 'info': info}}]
     print(json.dumps(sources + {extra_sources!r}))
 else:
-    text = {adjudication!r} if '"current":' in stdin else {blind!r}
+    text = {adjudication!r} if '"your_blind_answer":' in stdin else {blind!r}
     print(json.dumps({{'type': 'text', 'part': {{'text': text}}}}))
     print(json.dumps({{'type': 'step_finish', 'part': {{'reason': 'stop'}}}}))
 '''
@@ -357,7 +357,7 @@ class ThirdBlindOrderingTests(Fixture):
     def test_blind_answer_is_committed_before_adjudication(self):
         seen = []
         outcome, prompts = self.verify(lambda _: seen.append(self.evidence()))
-        self.assertEqual(outcome['status'], 'resolved')
+        self.assertEqual(outcome['status'], 'resolved', outcome)
         self.assertEqual(len(prompts), 2)
         self.assertNotIn('third_blind', seen[0])
         self.assertEqual(seen[1]['third_blind']['raw'].strip(), BLIND)
@@ -426,7 +426,7 @@ class EngineSelectionTests(unittest.TestCase):
                 store, self.root, category='music', drive='/dev/fixture-sr',
                 generic='/dev/fixture-sg', makemkv='unused', snapshot=photo.name,
                 ollama=config.ollama_url,
-                models=(config.vision_model_1, config.vision_model_2),
+                models=(config.vision_model_1,),
                 config=config, qualify=qualify))
 
     def supervise(self, config):
@@ -435,52 +435,46 @@ class EngineSelectionTests(unittest.TestCase):
             asyncio.run(run_forever(
                 makemkv='unused', makemkv_settings='unused', engram=None,
                 ollama=config.ollama_url,
-                models=(config.vision_model_1, config.vision_model_2), config=config))
+                models=(config.vision_model_1,), config=config))
 
     def test_legacy_model_names_carry_the_subscription_engine_models(self):
         config = self.config()
-        self.assertEqual((config.vision_model_1, config.vision_model_2),
-                         ('fixture-claude', MODEL))
-        self.assertEqual((config.engine_1_model, config.engine_2_model),
-                         (config.vision_model_1, config.vision_model_2))
+        self.assertEqual(config.vision_model_1, 'fixture-claude')
+        self.assertEqual(config.engine_1_model, config.vision_model_1)
+        # Engine 2 keys still parse, but are deprecated and never run (AILA-396).
+        self.assertTrue(any('UARM_ENGINE_2_PROVIDER' in m for m in config.deprecated))
 
-    def test_two_subscription_engines_need_no_ollama_url(self):
-        for start in (self.rip, self.supervise):
-            with self.subTest(start=start.__name__), self.assertRaises(Reached):
-                start(self.config())
+    def test_subscription_primary_engine_needs_no_ollama_url(self):
+        for local in ((), (2,)):  # A leftover local Engine 2 needs nothing either.
+            for start in (self.rip, self.supervise):
+                with self.subTest(local=local, start=start.__name__), self.assertRaises(Reached):
+                    start(self.config(*local))
 
     def test_local_engine_without_ollama_url_is_rejected(self):
-        for local in ((1,), (2,), (1, 2)):
-            for start, error, reason in (
-                    (self.rip, QualificationError, 'two distinct vision models'),
-                    (self.supervise, ValueError, 'two distinct recognition models')):
-                with self.subTest(local=local, start=start.__name__):
-                    with self.assertRaisesRegex(error, reason):
-                        start(self.config(*local))
+        for start, error, reason in (
+                (self.rip, QualificationError, 'primary recognition model is required'),
+                (self.supervise, ValueError, 'requires a primary recognition model')):
+            with self.subTest(start=start.__name__):
+                with self.assertRaisesRegex(error, reason):
+                    start(self.config(1))
 
     def status(self, config):
         return App.model_status(SimpleNamespace(config=config, lock=threading.Lock(),
                                                 _model_checked=float('-inf'),
                                                 _model_status=''))
 
-    def test_model_status_reports_subscription_engines_without_querying_ollama(self):
-        for local, expected in (
-                ((), f'claude-code:fixture-claude, opencode:{MODEL}'),
-                ((1,), f'ollama:fixture-local-1, opencode:{MODEL}'),
-                ((2,), 'claude-code:fixture-claude, ollama:fixture-local-2')):
-            with self.subTest(local=local), \
-                    patch('uarm.web.urllib.request.urlopen') as query:
-                status = self.status(self.config(*local, url='http://127.0.0.1:9'))
-                self.assertTrue(status.startswith('configured ('), status)
-                self.assertTrue(status.endswith(': ' + expected), status)
-                query.assert_not_called()
+    def test_model_status_reports_subscription_engine_without_querying_ollama(self):
+        with patch('uarm.web.urllib.request.urlopen') as query:
+            status = self.status(self.config(2, url='http://127.0.0.1:9'))
+        self.assertEqual(status, 'configured (CLI sign-in/model access checked on request): '
+                                 'claude-code:fixture-claude')
+        query.assert_not_called()
 
-    def test_model_status_still_queries_ollama_for_two_local_engines(self):
+    def test_model_status_still_queries_ollama_for_a_local_primary_engine(self):
         with patch('uarm.web.urllib.request.urlopen', side_effect=OSError) as query:
-            status = self.status(self.config(1, 2, url='http://127.0.0.1:9'))
+            status = self.status(self.config(1, url='http://127.0.0.1:9'))
         self.assertEqual(status, 'unavailable')
         query.assert_called_once()
-
 
 if __name__ == '__main__':
     unittest.main()
