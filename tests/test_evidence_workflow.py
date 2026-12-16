@@ -99,6 +99,45 @@ class EvidenceTests(unittest.TestCase):
                           disc_format='bluray')
         self.assertIn('category', wrong['unresolved'])
 
+    def test_title_grounding_rejects_franchise_and_sequel_prefixes(self):
+        from uarm.evidence import grounded
+        for field, short, full in (
+                ('title', 'Toy Story', 'Toy Story 3'),
+                ('title', 'The Matrix', 'The Matrix Reloaded'),
+                ('series', 'Star Trek', 'Star Trek: The Next Generation'),
+                ('book', 'Dune', 'Dune Messiah')):
+            with self.subTest(full=full):
+                self.assertFalse(grounded(field, short, full))
+                self.assertTrue(grounded(field, full, full))
+        decision = reconcile([primary('Star Trek: The Next Generation\nSeason 1\nDisc 1',
+            category='tv', series='Star Trek', season=1, disc=1)],
+            category='tv', disc_format='bluray')
+        self.assertNotEqual(decision['confidence'], 'HIGH')
+
+    def test_fallback_only_and_prefix_agreement_are_not_supported(self):
+        for status in ('resolved', 'blind_only'):
+            fallback = {'status': status, 'blind': {'fields': {'title': 'Other'}},
+                        'fields': {'title': 'Other'}}
+            decision = reconcile([primary(category='movie', title='Film')],
+                category='movie', disc_format='dvd', adjudication=fallback)
+            self.assertNotEqual(decision['confidence'], 'HIGH')
+            self.assertEqual(next(r for r in decision['observations']
+                if r['engine'] == 'fallback')['tier'], 1)
+        decision = reconcile([primary(category='tv', series='Star Trek', season=1, disc=1)],
+            category='tv', disc_format='bluray', adjudication={
+                'status': 'resolved', 'blind': {'fields': {'series': 'Star Trek: Voyager'}},
+                'fields': {'series': 'Star Trek: Voyager'}})
+        self.assertIn('series', decision['unresolved'])
+
+    def test_both_ocr_supported_stage_readings_remain_a_contradiction(self):
+        observed = primary('STAR TREK\nSEASON 1\nDISC 6\nDISC 2',
+                           category='tv', series='Star Trek', season=1, disc=6)
+        observed['workflow_e'] = {'contradicted': [
+            {'field': 'disc', 'stage_a': 6, 'stage_b': 2, 'decisive': True}]}
+        decision = reconcile([observed], category='tv', disc_format='bluray')
+        self.assertIn('disc', decision['unresolved'])
+        self.assertEqual(decision['confidence'], 'LOW')
+
     def test_drive_metadata_supports_or_contradicts_season_and_disc(self):
         metadata = {'2': 'Star Trek Season 1: Disc 6', '32': 'STAR_TREK_S1D6'}
         # S1D6 read as "Season 6 Disc 2": the photo reading is unsupported; the disc's
@@ -492,6 +531,68 @@ class LifecycleTests(unittest.TestCase):
         result=asyncio.run(assess(self.store,cycle,publish_root=self.released,third=third))[0]
         self.assertEqual(result['classification'],'AUTO_PUBLISH',result['blockers'])
         self.assertEqual(called,[])
+
+    def test_reassessment_reuses_fallback_and_changed_photo_cannot_retry(self):
+        cycle, path = self.cycle([primary(category='movie', title='Film')], complete=False)
+        calls = []
+        def answer(*_):
+            calls.append(1)
+            return json.dumps({'category': 'movie', 'title': 'Film',
+                               'reasoning': 'The photographed label visibly spells FILM.'})
+        third = ThirdEngine(self.fallback_config(), request=answer)
+        first = asyncio.run(assess(self.store, cycle, publish_root=self.released, third=third))[0]
+        self.assertEqual(first['third']['status'], 'resolved')
+        # Reopen the store to exercise durable reuse rather than process-local caching.
+        self.store.close()
+        self.store = Store(self.root/'uarm.db')
+        second = asyncio.run(assess(self.store, cycle, publish_root=self.released, third=third))[0]
+        self.assertEqual(second['third'], first['third'])
+        self.assertEqual(len(calls), 2)  # Blind plus reconciliation, once total.
+        scope = json.loads(self.store.cycle(cycle)['evidence'])
+        Path(scope['snapshot_reference']).write_bytes(b'changed photo')
+        third_result = asyncio.run(assess(self.store, cycle,
+            publish_root=self.released, third=third))[0]
+        self.assertEqual(third_result['third']['status'], 'unavailable')
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(path.exists())
+
+    def test_interrupted_fallback_is_not_retried(self):
+        cycle, _ = self.cycle([primary(category='movie', title='Film')])
+        self.store.record(cycle, 'identity_fallback_attempt',
+                          {'status': 'started', 'input_sha256': 'unknown'})
+        calls = []
+        third = ThirdEngine(self.fallback_config(), request=lambda *a: calls.append(a))
+        result = asyncio.run(assess(self.store, cycle, publish_root=self.released, third=third))[0]
+        self.assertEqual(result['classification'], 'REMAIN_DETAINED')
+        self.assertEqual(calls, [])
+
+    def test_recorded_weak_or_interrupted_engram_is_not_reimported(self):
+        from unittest.mock import Mock
+        for recorded in ('weak', 'started', 'unavailable'):
+            with self.subTest(recorded=recorded):
+                cycle, _ = self.cycle([primary(category='tv', series='Star Trek', season=1, disc=1)],
+                                      complete=False, photo_content=recorded.encode())
+                self.store.db.execute("UPDATE cycles SET category='tv' WHERE id=?", (cycle,))
+                self.store.db.commit()
+                if recorded == 'weak':
+                    self.store.record(cycle, 'engram_verification',
+                                      engram_record(1, confidence=.726, votes=6))
+                else:
+                    self.store.record(cycle, 'engram_source_1', {'status': recorded})
+                engram = Mock()
+                asyncio.run(assess(self.store, cycle, publish_root=self.released, engram=engram))
+                engram.analyze.assert_not_called()
+
+    def test_engram_mapping_cannot_disagree_with_explicit_assignment(self):
+        cycle, _ = self.cycle([primary('STAR TREK\nSEASON 1\nDISC 1',
+            category='tv', series='Star Trek', season=1, disc=1)], complete=False)
+        self.store.db.execute("UPDATE cycles SET category='tv' WHERE id=?", (cycle,))
+        self.store.db.commit()
+        self.store.record(cycle, 'engram_verification', engram_record(1))
+        result = asyncio.run(assess(self.store, cycle, publish_root=self.released,
+                                    explicit_assignments={1: 17}))[0]
+        self.assertIn('Engram mapping contradicts explicit or presentation episode', result['blockers'])
+        self.assertIsNone(result['engram_mapping_accepted'])
 
     def test_pending_manual_action_rejects_double_click(self):
         cycle, path = self.cycle([])

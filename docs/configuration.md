@@ -112,6 +112,20 @@ stronger self-hosted `ollama` model. With thinking on, Workflow E takes two
 primary passes plus OCR; `current-nuc` allows 1500 s per pass, so
 `UARM_OLLAMA_BRIDGE_TIMEOUT` must be larger (1800 in the production example).
 
+Identity support is field-specific. OCR/metadata title grounding requires the
+complete title line (explicit trailing season/disc labels are allowed); a
+franchise prefix is not a match. Two OCR-supported contradictory stage readings
+remain unresolved. A blind fallback field is supported only if independently
+grounded or corroborated by the primary reading of the same complete value;
+repeating its own blind answer alone is insufficient.
+
+Automatic Engram attempts and the cycle's fallback attempt are persisted before
+execution. Reassessment does not repeat imports or paid inference, including
+after a crash or an unavailable result. Fallback reuse requires matching photo
+content and evidence; changed inputs or an interrupted attempt require manual
+review rather than an automatic retry. Engram can itself establish identity,
+but its mapping must also agree with explicit/presentation episode assignments.
+
 ## Disc safety
 
 A drive hardware error reported by MakeMKV, a reader that stops responding, or a

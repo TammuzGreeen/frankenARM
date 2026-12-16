@@ -26,6 +26,14 @@ NUMBER_LABELS = {
     'part': r'part|teil|disc|disk|cd',
 }
 TEXT_FIELDS = ('title', 'series', 'album', 'artist', 'author', 'book', 'edition')
+TITLE_FIELDS = ('title', 'series', 'album', 'book')
+
+
+def same_identity(field, a, b):
+    """Series prefixes are different identities, not corroborating readings."""
+    if field in TEXT_FIELDS and isinstance(a, str) and isinstance(b, str):
+        return _text_key(a) == _text_key(b)
+    return compatible(field, a, b)
 
 
 def _text_key(text):
@@ -45,6 +53,17 @@ def grounded(field, value, text):
     haystack = _text_key(text)
     if field in TEXT_FIELDS and isinstance(value, str):
         needle = _text_key(value).strip()
+        if field in TITLE_FIELDS:
+            # Match an entire printed line, not a franchise prefix or a sequel's
+            # base title. Only explicit disc/season metadata may trail the title.
+            for line in str(text).splitlines():
+                segment = _text_key(line).strip()
+                segment = re.split(
+                    r'\s+(?:(?:season|staffel|disc|disk|dvd|bd|cd)\s+\d|s\d+\s*d\d+)',
+                    segment, maxsplit=1)[0].strip()
+                if len(needle) >= 2 and needle == segment:
+                    return True
+            return False
         return len(needle) >= 2 and ' ' + needle + ' ' in haystack
     if field in NUMBER_LABELS and type(value) is int:
         words = '|'.join((str(value),) + NUMBER_WORDS.get(value, ()))
@@ -70,7 +89,7 @@ FORMAT_CATEGORIES = {'cd': ('music', 'audiobook'), 'dvd': ('movie', 'tv'),
                      'bluray': ('movie', 'tv'), 'bd': ('movie', 'tv'), 'blu-ray': ('movie', 'tv'),
                      'uhd': ('movie', 'tv')}
 # Tier 3 = operator; 2 = independently supported (OCR-grounded primary reading,
-# disc metadata, exact-disc masterlist, strong Engram, blind fallback); 1 = an
+# disc metadata, exact-disc masterlist, strong Engram, anchored blind fallback); 1 = an
 # uncorroborated reading or suggestion. Model self-confidence is never a tier.
 TIER_NAMES = {1: 'uncertain suggestion', 2: 'supported', 3: 'authoritative'}
 _TV_LABEL = re.compile(r'^(?P<series>.+?)[\s:,\-–]*(?:season|staffel|series)\s*(?P<season>\d{1,2})'
@@ -143,7 +162,7 @@ def reconcile(observations, *, category, disc_format, masterlists=(), engram=Non
             if item.get('decisive'):
                 stage_conflicts.append(item['field'])
                 add(item['field'], item['stage_b'], 'primary_stage_b', primary.get('model'),
-                    'ocr_enrichment', 1)
+                    'ocr_enrichment', 2 if grounded(item['field'], item['stage_b'], ground_text) else 1)
     historical = [o for o in observations if isinstance(o, dict) and o is not primary]
     if category in ('tv',):
         for field, value in metadata.items():
@@ -167,20 +186,26 @@ def reconcile(observations, *, category, disc_format, masterlists=(), engram=Non
     if adjudication and adjudication.get('status') in ('resolved', 'blind_only'):
         blind = (adjudication.get('blind') or {}).get('fields') or {}
         final = adjudication.get('fields') or {}
+        def anchored(field, value):
+            return grounded(field, value, ground_text) or (
+                operational and field in primary['fields'] and
+                same_identity(field, primary['fields'][field], value))
         for field in set(blind) | set(final):
             if field in final and field in blind:
-                same = compatible(field, blind[field], final[field])
+                same = same_identity(field, blind[field], final[field])
                 add(field, final[field], 'fallback', adjudication.get('model'),
-                    'fallback_blind_confirmed' if same else 'fallback_reconciled', 2 if same else 1)
+                     'fallback_blind_confirmed' if same else 'fallback_reconciled',
+                     2 if same and anchored(field, final[field]) else 1)
             elif field in blind and adjudication['status'] == 'blind_only':
-                add(field, blind[field], 'fallback', adjudication.get('model'), 'fallback_blind', 2)
+                add(field, blind[field], 'fallback', adjudication.get('model'), 'fallback_blind',
+                    2 if anchored(field, blind[field]) else 1)
             elif field in final:
                 add(field, final[field], 'fallback', adjudication.get('model'), 'fallback_reconciled', 1)
     fields, conflicts, support, overruled = {}, {}, {}, {}
     def agree(field, a, b):
         if field in ('episodes', 'episode_names'):
             return a == b or (field == 'episodes' and compatible(field, a, b))
-        return compatible(field, a, b)
+        return same_identity(field, a, b)
     for field in sorted({r['field'] for r in rows}):
         claims = [r for r in rows if r['field'] == field]
         top = max(r['tier'] for r in claims)

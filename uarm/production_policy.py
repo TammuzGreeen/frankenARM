@@ -3,7 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from .evidence import reconcile
+from .evidence import reconcile, same_identity
 from .vision import compatible
 from .workflow import release
 
@@ -244,12 +244,18 @@ async def assess(store, cycle, *, publish_root, masterlist=None, engram=None,
         presented = (presentation_report or {}).get('sources', {}).get(sid) if presentation_report else None
         mapping_needed = (category == 'tv' and sid not in (explicit_assignments or {}) and not presented
                           and (decision.get('engram') or {}).get('mapping') is None)
-        if engram is not None and engram_can_help(decision, category, mapping_needed) and (
+        from .engram_evidence import matches
+        recorded_engram = f'engram_source_{sid}' in scope or matches(scope, sid)
+        if f'engram_source_{sid}' in scope:
+            automatic[sid] = scope[f'engram_source_{sid}']
+        if engram is not None and not recorded_engram and engram_can_help(decision, category, mapping_needed) and (
                 decision['confidence'] != 'HIGH' or mapping_needed):
             def import_copy(sid=sid):
                 with Store(store.path) as reader:
                     return engram.analyze(reader, cycle, sid)
             try:
+                # Persist before invoking: a crash is not permission to import again.
+                store.record(cycle, f'engram_source_{sid}', {'status': 'started'})
                 result = await asyncio.to_thread(import_copy)
             except Exception as exc:
                 result = {'status': 'unavailable', 'error': type(exc).__name__}
@@ -284,8 +290,30 @@ async def assess(store, cycle, *, publish_root, masterlist=None, engram=None,
                     return third.verify(writer, cycle, observations, photos,
                                         constraints=constraints, evidence=context, history=prior)
             try:
-                fallback = await asyncio.to_thread(run_fallback)
-            except Exception as exc:
+                fingerprint = hashlib.sha256(json.dumps({
+                    'photos': [hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in photos],
+                    'observations': observations, 'constraints': constraints,
+                    'evidence': context, 'history': prior, 'masterlists': masterlist,
+                }, sort_keys=True, default=str).encode()).hexdigest()
+                attempt = scope.get('identity_fallback_attempt')
+                legacy = any(k.startswith('third_source_') for k in scope)
+                if attempt:
+                    fallback = (attempt.get('result') if attempt.get('input_sha256') == fingerprint
+                                else None) or {'status': 'unavailable',
+                        'reason': 'previous fallback attempt incomplete or evidence changed; manual review required'}
+                elif legacy:
+                    fallback = {'status': 'unavailable',
+                                'reason': 'historical fallback attempt lacks input association; manual review required'}
+                else:
+                    attempt = {'input_sha256': fingerprint, 'status': 'started'}
+                    store.record(cycle, 'identity_fallback_attempt', attempt)
+                    try:
+                        fallback = await asyncio.to_thread(run_fallback)
+                    except Exception as exc:
+                        fallback = {'status': 'unavailable', 'reason': type(exc).__name__}
+                    store.record(cycle, 'identity_fallback_attempt',
+                                 {**attempt, 'status': 'completed', 'result': fallback})
+            except (OSError, ValueError, TypeError) as exc:
                 fallback = {'status': 'unavailable', 'reason': type(exc).__name__}
         else:
             fallback = {'status': 'unavailable', 'reason': 'identity fallback not configured' if not third
@@ -341,10 +369,18 @@ async def assess(store, cycle, *, publish_root, masterlist=None, engram=None,
             fields_now = decision['fields']
             consistent = (sid not in clash and
                 fields_now.get('season') == identity.get('season', {}).get('value') and
-                compatible('series', fields_now.get('series'), identity.get('series', {}).get('value')))
+                same_identity('series', fields_now.get('series'), identity.get('series', {}).get('value')))
             if not consistent:
                 engram_episode = None
                 blockers.append('Engram mapping not accepted: ambiguous or inconsistent with the disc identity')
+            # Engram may independently establish identity; consistency with that
+            # identity is not an independent vote. Explicit mappings still must agree.
+            mapped = (explicit_assignments or {}).get(sid)
+            presented = (presentation_report or {}).get('sources', {}).get(sid)
+            if ((mapped is not None and mapped != engram_view['mapping']) or
+                    (presented and presented.get('episode') != engram_view['mapping'])):
+                engram_episode = None
+                blockers.append('Engram mapping contradicts explicit or presentation episode')
         facts = None
         if not blockers:
             try:
