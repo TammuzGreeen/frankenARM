@@ -4,6 +4,7 @@ import { api } from '../lib/api'
 import type { Overview } from '../lib/types'
 import { JobDetails } from './JobDetails'
 import { PublishControl } from './PublishControl'
+import { ReripButton } from './Rerip'
 import { SourceReview, type CycleRecord } from './SourceReview'
 import { Badge, Button, Card, cx, Pre } from './ui'
 
@@ -50,6 +51,7 @@ function Entry({ row }: { row: Row }) {
             <>
               <div className="flex flex-wrap items-center gap-3 px-4 pt-3">
                 {!row.simulated && <PublishControl job={overview.job} onChanged={load} />}
+                <ReripButton job={overview.job} armed={overview.rerip} onChanged={load} />
               </div>
               <JobDetails job={overview.job} overview={overview} onChanged={load} />
               <div className="border-t border-border px-4 py-4">

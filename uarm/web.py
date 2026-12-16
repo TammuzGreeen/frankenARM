@@ -412,10 +412,11 @@ class Handler(BaseHTTPRequestHandler):
                         pass
             return
         if route.path == '/api/rerip':
-            from .rerip import armed
+            from .rerip import summary
             try:
-                self._send({'armed': armed(self.server.state_root)})
-            except (OSError, ValueError):
+                with self._store() as store:
+                    self._send({'armed': summary(self.server.state_root, store)})
+            except (OSError, ValueError, sqlite3.Error):
                 self._send({'error': 're-rip request unavailable'}, 409)
             return
         if route.path.startswith('/api/drive/eject/'):
@@ -435,7 +436,12 @@ class Handler(BaseHTTPRequestHandler):
                 if chosen is not None and not re.fullmatch(r'[0-9a-f]{32}', chosen):
                     self._send({'error': 'invalid cycle'}, 400)
                     return
-                self._send(overview(store, chosen))
+                from .rerip import summary
+                try:
+                    pending = summary(self.server.state_root, store)
+                except (OSError, ValueError, sqlite3.Error):
+                    pending = None
+                self._send({**overview(store, chosen), 'rerip': pending})
             return
         if route.path == '/ui' or route.path.startswith('/ui/'):
             self._serve_ui(route.path)

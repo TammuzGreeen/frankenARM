@@ -9,6 +9,7 @@ import { HardwareSupervisorCard } from './components/HardwareSupervisorCard'
 import { SettingsView } from './components/SettingsView'
 import { StatusRow } from './components/StatusRow'
 import { WebcamCard } from './components/WebcamCard'
+import { ReripBanner } from './components/Rerip'
 
 export function App() {
   const [settings, setSettings] = useState(false)
@@ -25,6 +26,7 @@ export function App() {
       <AppHeader settingsOpen={settings} onToggle={() => setSettings(s => !s)} />
       <StatusRow system={systemLight(status, statusPoll.reachable)}
         drive={driveLight(status, job)} />
+      {overview?.rerip && <ReripBanner armed={overview.rerip} onChanged={reload} />}
       {settings ? <SettingsView status={status} onChanged={reload} /> : (
         <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
           <div className="grid gap-4">
