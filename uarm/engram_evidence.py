@@ -56,7 +56,14 @@ def strength(match, threshold):
 
 
 def _from_auto(result, source_id):
-    entry = (result or {}).get('sources', {}).get(str(source_id))
+    if not isinstance(result, dict):
+        return None
+    if isinstance(result.get('sources'), list):
+        # "Verify with Engram" stores its per-playlist row under the same key.
+        if result.get('source_id') == source_id or source_id in result['sources']:
+            return {**result, 'origin': 'operator-requested verification'}
+        return None
+    entry = (result.get('sources') or {}).get(str(source_id))
     if not isinstance(entry, dict):
         return None
     match = entry.get('match')
