@@ -96,6 +96,35 @@ class LiveCameraTests(unittest.TestCase):
             rejected.observe(blur, b'blur', i)
         self.assertEqual(rejected.report()['status'], 'rejected')
 
+    def test_label_sharpness_recorded_and_soft_frames_rejected(self):
+        import random
+        from uarm.capture_quality import fine_sharpness
+        rng = random.Random(5)
+        texture = bytes(rng.randrange(50, 190) for _ in range(WIDTH * HEIGHT))
+        selection = Selection(warmup=0)
+        for i in range(40):
+            # Frames 3 and 9 are soft (autofocus hunting); the rest are sharp.
+            fine = 12. if i in (3, 9) else 400. + i
+            selection.observe(texture, b'jpeg%d' % i, i, fine)
+        report = selection.report()
+        self.assertGreaterEqual(report['soft_frames_rejected'], 2)
+        self.assertEqual(report['peak_label_sharpness'], 439.)
+        self.assertIn('label_sharpness', report['selected_metrics'])
+        self.assertGreaterEqual(report['selected_metrics']['label_sharpness'], 400.)
+        self.assertEqual(report['status'], 'qualified')
+        self.assertTrue(callable(fine_sharpness))
+
+    @unittest.skipUnless(shutil.which('ffmpeg'), 'FFmpeg unavailable')
+    def test_fine_sharpness_distinguishes_blur_at_native_resolution(self):
+        import cv2
+        import numpy as np
+        rng = np.random.default_rng(1)
+        sharp = (rng.integers(0, 256, (2160, 3840), dtype=np.uint8))
+        soft = cv2.GaussianBlur(sharp, (0, 0), 4)
+        from uarm.capture_quality import fine_sharpness
+        enc = lambda img: cv2.imencode('.jpg', img)[1].tobytes()
+        self.assertGreater(fine_sharpness(enc(sharp)), 10 * fine_sharpness(enc(soft)))
+
     def test_motion_breaks_qualification_streak(self):
         import random
         rng = random.Random(3)

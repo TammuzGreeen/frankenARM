@@ -219,6 +219,45 @@ class InsertionGateTests(unittest.TestCase):
         self.assertEqual({sample[2] for sample in retained},
                          {b'original'+bytes([12]), b'original'+bytes([15])})
 
+    def _focus_run(self, fine_values):
+        from uarm.camera import WIDTH, HEIGHT
+        empty = bytes([100] * (WIDTH * HEIGHT))
+        disc = bytes([70, 130] * (WIDTH * HEIGHT // 2))
+        readings = [(empty, b'empty', b'empty-jpeg',
+                     {'usable': True, 'sharpness': 30., 'motion_view': bytes([100]*16000)})
+                    for _ in range(10)]
+        for i, fine in enumerate(fine_values):
+            readings.append((disc, b'crop'+bytes([i]), b'original'+bytes([i]),
+                             {'usable': True, 'sharpness': 30., 'label_sharpness': fine,
+                              'motion_view': bytes([130]*16000)}))
+        stream = iter(readings)
+        retained = []
+        async def sample():
+            return next(stream)
+        async def save_pair(rows):
+            retained.extend(rows)
+            return 'pair.jpg'
+        signals = iter([4, 4, 2, 2] + [2] * (len(readings) + 5))
+        monitor = TrayMonitor(lambda: next(signals), lambda: None, lambda _: None, samples=2,
+                              sample=sample, capture_pair=save_pair, calibration_samples=10)
+        events = asyncio.run(self._steps(monitor, 4 + len(readings) - 1))
+        return events, retained
+
+    def test_pair_prefers_highest_label_sharpness(self):
+        fine = [100.] * 17
+        fine[12], fine[15] = 150., 140.
+        events, retained = self._focus_run(fine)
+        self.assertEqual(events.count('disc_photo_captured'), 1)
+        self.assertEqual({sample[2] for sample in retained},
+                         {b'original'+bytes([12]), b'original'+bytes([15])})
+
+    def test_soft_frames_in_streak_are_retaken_not_retained(self):
+        fine = [100.] * 17
+        fine[13] = 20.  # autofocus hunting: far softer than the streak's best
+        events, retained = self._focus_run(fine)
+        self.assertNotIn('disc_photo_captured', events)
+        self.assertEqual(retained, [])
+
     def test_sparse_label_change_fraction_detects_disc_without_high_whole_scene_difference(self):
         from uarm.camera import WIDTH, HEIGHT
         empty=bytes([100]*(WIDTH*HEIGHT))

@@ -18,7 +18,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from .capture_quality import Selection, analyze, metrics
+from .capture_quality import Selection, analyze, fine_sharpness, metrics
 from . import focus
 from .version import software
 
@@ -347,7 +347,9 @@ class PreviewHandler(socketserver.BaseRequestHandler):
         small = cv2.resize(gray, (64, 64)).tobytes()
         motion = cv2.resize(gray, (160, 100)).tobytes()
         crop = derivative(original, rotation=self.server.rotation, roi=self.server.roi, width=1280)
-        report = {'negotiated': negotiated, 'metrics': {k:v for k,v in metrics(gray).items() if k != 'small'},
+        row = {k:v for k,v in metrics(gray).items() if k != 'small'}
+        row['label_sharpness'] = fine_sharpness(original, rotation=self.server.rotation, roi=self.server.roi)
+        report = {'negotiated': negotiated, 'metrics': row,
                   'rotation': self.server.rotation, 'roi': self.server.roi}
         metadata = json.dumps(report).encode()
         self.request.sendall(b'SAMP\n' + len(metadata).to_bytes(4,'big') + metadata +
@@ -367,7 +369,11 @@ class PreviewHandler(socketserver.BaseRequestHandler):
                 gray = analyze(original, rotation=self.server.rotation, roi=self.server.roi)
             except ValueError:
                 continue
-            if selection.observe(gray, original, time.monotonic()):
+            try:
+                fine = fine_sharpness(original, rotation=self.server.rotation, roi=self.server.roi)
+            except ValueError:
+                continue
+            if selection.observe(gray, original, time.monotonic(), fine):
                 break
         report = selection.report()
         if report['status'] != 'qualified':

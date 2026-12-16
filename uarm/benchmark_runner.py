@@ -24,6 +24,9 @@ from .version import software
 from .recognition import recognize
 
 
+from .capture_quality import FINE_SOFT_RATIO as SOFT_RATIO
+
+
 async def retain_pair(state, samples):
     """Retain both stable originals/crops before any tray close command."""
     from .camera import Webcam
@@ -190,7 +193,16 @@ class TrayMonitor:
                     self.disc_samples.clear()
                     return 'disc_detected_settling'
                 if row is not None:
-                    selected = sorted(self.disc_samples, key=lambda sample: sample[3]['sharpness'], reverse=True)[:2]
+                    def fine(sample):
+                        return sample[3].get('label_sharpness') or 0.
+                    best = max(map(fine, self.disc_samples))
+                    if best and min(map(fine, self.disc_samples)) < best * SOFT_RATIO:
+                        # Focus still moving inside the streak: retake instead of keeping soft frames.
+                        self.disc_samples.clear()
+                        self.stable_disc_frames = 0
+                        return 'disc_detected_settling'
+                    selected = sorted(self.disc_samples, key=lambda sample: (fine(sample), sample[3]['sharpness']),
+                                      reverse=True)[:2]
                     self.gate.photo = await self.capture_pair(selected)
                 else:
                     # Preserve legacy fixture behavior; real camera samples use
