@@ -8,31 +8,69 @@ video format is rechecked a bounded number of times, recorded under
 `state/insertions/` or `state/format-attempts/`, and **not ripped**. A CDDA TOC
 proves audio format; vision cannot select the physical rip mechanism.
 
-The two independent configurable engines run on retained photographs (local
-Ollama by default). Opt-in per-engine Claude Code/OpenCode subscription backends
-are described in [subscription recognition](subscription-recognition.md).
-Engine 1 supports `multimodal`, `ocr`, `ocr-text`, or `ocr-multimodal`;
-Engine 2 sees only the photographs. `ocr` alone returns text without a claimed
-identity. An unavailable OCR tool or model produces recorded uncertainty, not
-fabricated fields. Both engines retain prompt, raw response, image hashes and
-parse method; retries are bounded. Default engine choice is **not** a claim that
-Benchmark V6 has selected optimal models. API third-engine credentials must
-be in a private, non-Git file; subscription credentials stay client-managed.
-The third engine is disabled by default, answers
-blind before prior claims are disclosed, and must provide a separate explanatory
-adjudication; ambiguous and unavailable answers detain.
+### Recognition and identity acceptance (AILA-396, UARM 1.2)
 
-`uarm/evidence.py` keeps each field's claim, source and conflict. `HIGH` requires
-two distinct model agreements on core identity; `MEDIUM` represents partial
-evidence, `LOW` a decisive contradiction. Only unique trusted anchored masterlists
-can add descriptive fields, and old source IDs alone cannot map episodes. Engram
-receives only verified staging **copies**, checks privacy first, and its current
-subtitle-match provenance is **not independently verified**; it cannot silently
-settle episode identity. An unverified matching vote, unknown episode/source
-mapping, incomplete CD TOC or selected movie source, physical extraction failure,
-missing snapshot/scan association or unresolved re-rip stays detained. Technically
-complete individual TV sources may publish independently if their episode mapping
-is proven; failed siblings remain detained.
+**One primary local engine.** The routine second engine is gone; its old keys
+are deprecated and ignored, and historical Engine 2 results stay in the audit
+view only. The primary engine (`current-nuc`: `qwen3.5:9b-q4_K_M`, thinking on)
+runs Workflow E: stage A sees the original photograph only; stage B gets the
+photograph, stage A's findings and an independent GLM-OCR transcription and may
+verify, correct or supplement. Both stages, the OCR text and the merge report
+(confirmed / added / corrected / contradicted) are kept. A stage B value replaces
+a stage A value only when the OCR text literally supports it and does not
+support stage A; a decisive disagreement otherwise stays a contradiction. The
+same model twice is one vote, never two.
+
+`uarm/evidence.py` decides deterministically, per field, with provenance:
+
+| Tier | Meaning | Sources |
+|---|---|---|
+| authoritative | operator | manual identification and publication (separate audited path) |
+| supported | independent evidence | primary reading literally present in GLM-OCR text or the disc's own metadata; disc metadata (`Star Trek Season 1: Disc 6`, `STAR_TREK_S1D6`); exact-disc masterlist; strong Engram match; blind-confirmed fallback answer |
+| suggestion | not corroborated | an unsupported model reading, a descriptive masterlist, a weak Engram match, a fallback answer changed after disclosure |
+
+For each field the highest tier wins; a lower-tier disagreement is recorded as
+*overruled*. Disagreement within the highest tier, or between suggestions only,
+is a contradiction. `HIGH` needs every mandatory field (TV: series, season, disc
+or episodes; film: title and drive format; music: album, artist; audiobook:
+book, author, disc when multi-disc) at *supported*, the category consistent with
+the drive format (CD = music/audiobook; DVD/Blu-ray/UHD = film/TV; a supported
+season or episode on a "film" is a TV-versus-film contradiction), a working
+primary result and no decisive contradiction. Model self-confidence is never
+evidence. `MEDIUM` = complete or partial but not sufficiently supported; `LOW` =
+decisive contradiction.
+
+**Engram** (`UARM_ENGRAM_ENABLED`, on demand, TV only) is content evidence for
+series, season and episode, and the file-to-episode mapping. It runs only where
+it can still help (missing/unsupported series, season or episodes, a
+contradiction, or an unmapped source). It never establishes a disc number; film
+title matches stay suggestions. A match is *strong* (identity support and an
+automatic mapping) only with confidence >= `UARM_ENGRAM_MAPPING_THRESHOLD`
+(0.85, not a calibrated probability), at least 6 of 10 sampled chunks for the
+same episode, no competing runner-up, external reference subtitles, series and
+season consistent with the accepted identity and no other playlist mapped to
+the same episode. Anything less is a proposal for the operator. Results from
+"Verify with Engram" (AILA-378) count as recorded evidence too.
+
+**Identity fallback** (`UARM_IDENTITY_FALLBACK_*`, formerly the third engine;
+`none` by default, no paid API is called unless configured) runs at most once per
+cycle and only when the evidence above is insufficient. It answers blind first
+(photograph plus the drive's format constraint), that answer is saved, then it
+sees the primary stages, OCR, disc metadata, masterlist and Engram findings and
+reconciles field by field with a written reason. Only fields it kept from its
+blind answer count as *supported*. If it is required but unavailable, the disc
+stays detained; if it is not required, its absence blocks nothing.
+
+UARM alone publishes. Automatic publication additionally needs the drive-proven
+format, complete technical verification, a complete and unambiguous
+source-to-episode/track mapping and presentation manifest, no manual detention
+and no published-re-rip restriction. A missing snapshot/scan association or an
+unverified source stays detained. Technically complete individual TV sources may
+publish independently if their mapping is proven; failed siblings remain detained.
+
+`tools/replay_policy.py` replays recorded production cycles through any policy
+checkout on a copied database with publication stubbed and recorded
+presentation reports, and compares two runs against the operator's actions.
 
 If production can select no video title at all, every deferred title of at least
 10 minutes is extracted as `technical_fallback` and always stays detained. With
@@ -58,10 +96,10 @@ Historical benchmark and synthetic releases do **not** qualify physical media.
 
 Software qualification: `PYTHONPATH=state/.camera-deps:. python3 -m unittest
 discover -s tests -q` and the synthetic lifecycle in `tests/test_evidence_workflow.py`.
-Neither proves physical video/audio completeness, OCR accuracy, third-engine
+Neither proves physical video/audio completeness, OCR accuracy, fallback
 provenance, optional external credentials or optical acceptance; these require
-known test discs and a qualified drive. Missing third service and unproven Engram
-results cause detention, not automatic publication.
+known test discs and a qualified drive. A required but missing fallback and weak
+Engram results cause detention, not automatic publication.
 
 ## Partial re-rip of a re-inserted disc (AILA-395)
 

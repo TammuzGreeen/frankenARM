@@ -1,10 +1,12 @@
 # Per-engine subscription recognition
 
-Each recognition engine independently selects a provider and model. Existing
-deployments stay unchanged: engines 1/2 use local Ollama and their
-`UARM_VISION_MODEL_1/2`; engine 3 uses `UARM_THIRD_PROVIDER/MODEL` (disabled by
-default). Nonblank `UARM_ENGINE_N_MODEL` overrides only that engine's legacy or
-profile model. Nonblank `UARM_ENGINE_3_PROVIDER` overrides `UARM_THIRD_PROVIDER`.
+Each engine role selects its own provider and model. Since AILA-396 there are
+two roles: the primary engine (engine 1, local Ollama and `UARM_VISION_MODEL_1`
+by default) and the on-demand identity fallback (engine 3,
+`UARM_IDENTITY_FALLBACK_PROVIDER/MODEL`, alias `UARM_THIRD_*`, disabled by
+default). Engine 2 is deprecated and never runs. Nonblank `UARM_ENGINE_N_MODEL`
+overrides only that engine's legacy or profile model. Nonblank
+`UARM_ENGINE_3_PROVIDER` overrides `UARM_THIRD_PROVIDER`.
 
 **OpenCode is enabled only for the host-qualified Linux 2.4.1 launcher.**
 `uarm/opencode_isolation.py` pins the exact qualified client binary and the one

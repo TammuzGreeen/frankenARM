@@ -793,7 +793,10 @@ def main():
         parser.error('UARM_MODE=production required for shared hardware supervisor')
     config.validate(hardware=True)
     print(json.dumps({'uarm_startup': deployment_status(config),
-                      'engram': 'enabled' if config.engram_enabled else 'disabled'}), flush=True)
+                      'engram': 'enabled' if config.engram_enabled else 'disabled',
+                      'identity_fallback': config.third_provider,
+                      **({'deprecated_configuration': list(config.deprecated)} if config.deprecated else {})}),
+          flush=True)
     engram = None
     if config.engram_enabled:
         engram = EngramClient(config.engram_url, config.engram_staging,

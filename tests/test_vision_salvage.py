@@ -164,6 +164,18 @@ class PartialObservationTests(unittest.TestCase):
         self.assertEqual(result['fields'], {'category': 'movie', 'title': 'Film'})
         self.assertNotIn('partial', result)
 
+    def test_thinking_is_sent_and_its_trace_preserved(self):
+        requests = []
+        with fake_model('{"category": "movie", "title": "Film"}', thinking='I read FILM.',
+                        requests=requests) as (url, image):
+            result = observe(url, 'm', [image], think=True)
+            plain = observe(url, 'm', [image])
+            ocr = observe(url, 'ocr', [image], think=True, ocr_only=True)
+        self.assertEqual([r['think'] for r in requests], [True, False, False])
+        self.assertEqual((result['think'], result['thinking']), (True, 'I read FILM.'))
+        self.assertNotIn('thinking', plain)
+        self.assertFalse(ocr['think'])  # OCR transcription never reasons.
+
     def config(self, **values):
         return load(STATE / '.no-salvage-env', environ={'UARM_STATE': str(STATE), **values})
 
