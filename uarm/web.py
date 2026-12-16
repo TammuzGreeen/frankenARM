@@ -146,7 +146,8 @@ class App(ThreadingHTTPServer):
         return {'web': self.software, 'supervisor': supervisor, 'camera': camera,
                 'consistent': consistent(self.software, supervisor, camera),
                 'recognition_profile': monitor_status.get('recognition_profile'),
-                'engram_enabled': monitor_status.get('engram_enabled')}
+                'engram_enabled': monitor_status.get('engram_enabled'),
+                'engram_verify': monitor_status.get('engram_verify')}
 
     def preview_token(self, cycle, source, category, facts, evidence):
         payload = json.dumps([cycle, source, category, facts, evidence],
@@ -264,6 +265,15 @@ class Handler(BaseHTTPRequestHandler):
 
     def _store(self):
         return Store(self.server.state_root / 'uarm.db')
+
+    def _engram_verify_available(self):
+        """Only the host supervisor runs Engram verification; it reports whether it can."""
+        monitor = runtime_dir(self.server.state_root) / 'monitor-status.json'
+        try:
+            status = json.loads(monitor.read_text()) if monitor.is_file() and not monitor.is_symlink() else {}
+        except (OSError, ValueError):
+            return False
+        return status.get('engram_verify') is True
 
     def _send(self, value, status=200):
         data = json.dumps(value).encode()
@@ -615,6 +625,37 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, OSError):
                 self._send({'error':'request unreadable'}, 500)
             return
+        if route.path == '/api/disc-mapping':
+            from .disc_mapping import propose
+            args = parse_qs(route.query)
+            cycle = args.get('cycle', [''])[0]
+            typed = {}
+            try:
+                for key in ('season', 'disc'):
+                    if args.get(key, [''])[0]:
+                        typed[key] = int(args[key][0])
+                if args.get('series', [''])[0]:
+                    typed['series'] = args['series'][0][:200]
+            except ValueError:
+                self._send({'error': 'season and disc must be numbers'}, 400)
+                return
+            folder = self._masterlists()
+            if folder is None:
+                return
+            try:
+                with self._store() as store:
+                    row = store.cycle(cycle) if re.fullmatch(r'[0-9a-f]{32}', cycle) else None
+                    if row is None:
+                        self._send({'error': 'cycle not found'}, 404)
+                        return
+                    from .engram_verify import annotate
+                    evidence = json.loads(row['evidence'])
+                    proposal = annotate(propose(evidence, load_references(folder), typed), evidence)
+                    proposal['engram_verify_available'] = self._engram_verify_available()
+                    self._send(proposal)
+            except (OSError, ValueError, sqlite3.Error):
+                self._send({'error': 'disc mapping unavailable'}, 409)
+            return
         if route.path == '/api/masterlists':
             folder = self._masterlists()
             if folder is None:
@@ -864,7 +905,7 @@ class Handler(BaseHTTPRequestHandler):
                         'monitor': 'a fresh empty close and open is required after photography'})
             return
         if self.path == '/api/masterlists/import':
-            from .masterlists import expand
+            from .masterlists import import_document
             if (set(body) not in ({'document'}, {'text', 'format'}) or
                     ('document' in body and not isinstance(body['document'], dict))):
                 self._send({'error': 'JSON/YAML masterlist document required'}, 400)
@@ -883,20 +924,8 @@ class Handler(BaseHTTPRequestHandler):
                         document = json.loads(body['text'])
                 else:
                     document = body['document']
-                refs = expand(document, 'web-import')
-                if not refs or len(refs) > 100:
-                    raise ValueError('empty or oversized masterlist')
-                # Preserve original provenance losslessly. The importer file
-                # prefix is an explicit unverified policy gate, not approval.
-                record = dict(document)
-                import uuid
-                folder.mkdir(parents=True, exist_ok=True)
-                existing = {ref['id'] for ref in load_references(folder)}
-                if any(ref['id'] in existing for ref in refs):
-                    raise ValueError('masterlist ID already exists; no overwrite')
-                name = 'import-' + uuid.uuid4().hex + '.json'
-                durable_json(folder / name, record)
-                self._send({'file': name, 'references': len(refs),
+                imported = import_document(document, folder)
+                self._send({**imported,
                             'publication_status': 'unverified; no publication authority'}, 201)
             except (ValueError, OSError, TypeError):
                 self._send({'error': 'invalid masterlist'}, 400)
@@ -1038,6 +1067,39 @@ class Handler(BaseHTTPRequestHandler):
             except sqlite3.Error:
                 self._send({'error': 'state storage unavailable'}, 409)
             except (OSError, ValueError) as exc:
+                self._send({'error': str(exc)[:180]}, 409)
+            return
+        if self.path == '/api/engram/verify':
+            from .engram_verify import request as engram_request
+            try:
+                if set(body) != {'cycle'}:
+                    raise ValueError('cycle required')
+                if not self._engram_verify_available():
+                    raise ValueError('Engram verification is not enabled on the host supervisor')
+                with self._store() as store:
+                    self._send(engram_request(self.server.state_root, store, body['cycle'],
+                        actor=self.server.config.web_auth_user if self.server.password else 'local-operator'), 202)
+            except sqlite3.Error:
+                self._send({'error': 'state storage unavailable; verification not queued'}, 409)
+            except (OSError, ValueError, TypeError) as exc:
+                self._send({'error': str(exc)[:180]}, 409)
+            return
+        if self.path == '/api/disc-mapping/confirm':
+            from .disc_mapping import confirm
+            try:
+                if set(body) - {'cycle', 'series', 'season', 'disc', 'assignments', 'override_engram'} or 'cycle' not in body:
+                    raise ValueError('cycle, disc and assignments required')
+                folder = self._masterlists()
+                if folder is None:
+                    return
+                with self._store() as store:
+                    result = confirm(store, body['cycle'],
+                        {k: v for k, v in body.items() if k != 'cycle'}, load_references(folder),
+                        actor=self.server.config.web_auth_user if self.server.password else 'local-operator')
+                self._send(result)
+            except sqlite3.Error:
+                self._send({'error': 'state storage unavailable; confirmation not saved'}, 409)
+            except (KeyError, OSError, ValueError, TypeError) as exc:
                 self._send({'error': str(exc)[:180]}, 409)
             return
         if self.path == '/api/manual/action':

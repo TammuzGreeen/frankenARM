@@ -75,9 +75,10 @@ class CatalogueSearchTests(unittest.TestCase):
         self.assertEqual(conflict['filters'], [])
 
     def test_actual_disagreement_is_not_catalogue_gap(self):
-        result = search({2: 'Star Trek Season 2: Disc 1'}, [TOS])
+        # Another series is still a conflict; season/disc numbering is label-first.
+        result = search({2: 'Borgia Season 1: Disc 1'}, [TOS])
         self.assertEqual(result['status'], 'conflict')
-        self.assertEqual(result['disagreements'][0]['field'], 'season')
+        self.assertEqual(result['disagreements'][0]['field'], 'identity')
         self.assertEqual(result['disagreements'][0]['source'], 'engine_1')
         result = search({2: 'Star Trek Season 1: Disc 1'}, [TOS],
                         correction={'category': 'tv', 'facts': {'series': 'Borgia'}})
@@ -113,3 +114,42 @@ class CatalogueSearchTests(unittest.TestCase):
         result = search({2: 'Star Trek Season 1: Disc 1'}, refs=[])
         self.assertEqual(result['status'], 'missing_reference')
         self.assertEqual(result['before_count'], 0)
+
+
+class LabelPrecedenceTests(unittest.TestCase):
+    SWAPPED = {'engine': 'engine_1', 'model': 'fixture',
+               'fields': {'category': 'tv', 'series': 'Star Trek: The Original Series',
+                          'season': 4, 'disc': 1}}
+    LABELS = {2: 'Star Trek Season 1: Disc 4', 32: 'STAR_TREK_S1D4'}
+
+    def test_explicit_label_numbering_outranks_swapped_vision_numbers(self):
+        result = search(self.LABELS, [self.SWAPPED], [reference('Star Trek: The Original Series', 1, 4)])
+        self.assertEqual(result['disagreements'], [])
+        self.assertEqual({row['field']: row['label_value'] for row in result['label_precedence']},
+                         {'season': 1, 'disc': 4})
+        self.assertEqual(result['parsed']['season'], 1)
+        self.assertEqual(result['parsed']['disc'], 4)
+        self.assertEqual(result['status'], 'search_leads')
+        self.assertEqual(result['candidate_count'], 1)
+        self.assertFalse(result['authoritative'])
+
+    def test_vision_engines_disagreeing_with_each_other_do_not_beat_the_label(self):
+        other = {'engine': 'engine_2', 'model': 'fixture',
+                 'fields': {'category': 'tv', 'series': 'Star Trek: The Original Series', 'season': 1, 'disc': 1}}
+        result = search(self.LABELS, [self.SWAPPED, other])
+        self.assertEqual(result['disagreements'], [])
+        self.assertTrue(result['label_precedence'])
+
+    def test_label_with_only_a_disc_number_gets_no_precedence(self):
+        result = search({2: 'Star Trek Disc 4'}, [self.SWAPPED])
+        self.assertEqual(result['label_precedence'], [])
+        self.assertEqual(result['status'], 'conflict')
+
+    def test_recognized_season_selects_tv(self):
+        from uarm.catalogue_search import recognized_season
+        label = search(self.LABELS)
+        self.assertEqual(recognized_season(label), (1, 'disc label'))
+        self.assertEqual(recognized_season({}, [self.SWAPPED]), (4, 'engine_1'))
+        self.assertEqual(recognized_season({}, [{'engine': 'e', 'fields': {'category': 'movie', 'season': 2}}]),
+                         (None, None))
+        self.assertEqual(recognized_season(search({2: 'Star Trek Disc 4'})), (None, None))

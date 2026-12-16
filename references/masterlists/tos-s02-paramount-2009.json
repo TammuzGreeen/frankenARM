@@ -2,10 +2,13 @@
   "schema_version": 2,
   "id": "tos_s02_paramount_2009_catalogue",
   "series": "Star Trek: The Original Series",
+  "series_year": 1966,
   "season": 2,
   "edition": "CBS/Paramount 2009 seven-disc Season 2 Blu-ray; ISBN 9781415750582",
   "edition_name": "External release inventory; physical pressing not established",
-  "title_aliases": ["Star Trek TOS"],
+  "title_aliases": [
+    "Star Trek TOS"
+  ],
   "approved": false,
   "reference_origin": {
     "kind": "external-catalogue",
@@ -13,7 +16,13 @@
     "url": "https://trekmovie.com/2009/08/05/full-details-on-star-trek-season-two-blu-ray-set/",
     "accessed": "2026-12-06",
     "independence": "external-to-uarm",
-    "fields": ["series", "season", "disc", "edition", "media_type"],
+    "fields": [
+      "series",
+      "season",
+      "disc",
+      "edition",
+      "media_type"
+    ],
     "description": "Reproduced CBS/Paramount September 22, 2009 Blu-ray release announcement with all seven disc positions.",
     "limitations": "Not the user's pressing or current-disc inventory. Descriptive catalogue order cannot identify scanned sources, episodes or VFX angles."
   },
@@ -21,7 +30,10 @@
     "All seven positions checked against the edition-specific release announcement reproduced by TrekMovie.",
     "Regular episode titles/positions and ISBN cross-checked against https://aadl.org/catalog/record/10288349 on 2026-12-06.",
     "Canonical names are generated review names, not observed optical labels. Content classifications follow the operator's instruction on AILA-297.",
-    "Only regular episodes and the two requested crossover extras are enumerated, not the complete bonus inventory."
+    "Only regular episodes and the two requested crossover extras are enumerated, not the complete bonus inventory.",
+    "AILA-370 (2026-12-15): episode numbers added in original NBC aired order from https://en.wikipedia.org/wiki/Star_Trek:_The_Original_Series_season_2; they are descriptive catalogue numbers, not a scanned-source assignment.",
+    "AILA-370: linked as candidate inventory for the owned edition tos_de_2019_ean_5053083086268; per-disc owned-pressing evidence is recorded separately under owned_pressing.",
+    "AILA-370: angle_versions carries the operator-confirmed VFX order rule as a proposal prior only."
   ],
   "discrepancies": [
     "The reproduced press release says 'Journal to Babel' on D3; AADL says 'Journey to Babel'. Canonical title uses Journey; disc position agrees.",
@@ -30,64 +42,471 @@
   ],
   "discs": [
     {
-      "id": "s2d1", "number": 1, "canonical_name": "TOS S2D1",
+      "id": "s2d1",
+      "number": 1,
+      "canonical_name": "TOS S2D1",
       "catalogue_contents_kind": "episode",
       "edition": "CBS/Paramount 2009 Season 2 Blu-ray; ISBN 9781415750582",
       "catalogue_source": "https://trekmovie.com/2009/08/05/full-details-on-star-trek-season-two-blu-ray-set/",
       "observed_volume_labels": [],
-      "catalogue_contents": ["Amok Time", "Who Mourns for Adonais?", "The Changeling", "Mirror, Mirror"]
-    },
-    {
-      "id": "s2d2", "number": 2, "canonical_name": "TOS S2D2",
-      "catalogue_contents_kind": "episode",
-      "edition": "CBS/Paramount 2009 Season 2 Blu-ray; ISBN 9781415750582",
-      "catalogue_source": "https://trekmovie.com/2009/08/05/full-details-on-star-trek-season-two-blu-ray-set/",
-      "observed_volume_labels": [],
-      "catalogue_contents": ["The Apple", "The Doomsday Machine", "Catspaw", "I, Mudd", "Metamorphosis"]
-    },
-    {
-      "id": "s2d3", "number": 3, "canonical_name": "TOS S2D3",
-      "catalogue_contents_kind": "episode",
-      "edition": "CBS/Paramount 2009 Season 2 Blu-ray; ISBN 9781415750582",
-      "catalogue_source": "https://trekmovie.com/2009/08/05/full-details-on-star-trek-season-two-blu-ray-set/",
-      "observed_volume_labels": [],
-      "catalogue_contents": ["Journey to Babel", "Friday's Child", "The Deadly Years", "Obsession", "Wolf in the Fold"]
-    },
-    {
-      "id": "s2d4", "number": 4, "canonical_name": "TOS S2D4",
-      "edition": "CBS/Paramount 2009 Season 2 Blu-ray; ISBN 9781415750582",
-      "catalogue_source": "https://trekmovie.com/2009/08/05/full-details-on-star-trek-season-two-blu-ray-set/",
-      "observed_volume_labels": [],
-      "catalogue_contents": ["The Trouble with Tribbles", "More Tribbles, More Troubles", "Trials and Tribble-ations"],
+      "catalogue_contents": [
+        "Amok Time",
+        "Who Mourns for Adonais?",
+        "The Changeling",
+        "Mirror, Mirror"
+      ],
+      "episodes": [
+        {
+          "number": 1,
+          "title": "Amok Time"
+        },
+        {
+          "number": 2,
+          "title": "Who Mourns for Adonais?"
+        },
+        {
+          "number": 3,
+          "title": "The Changeling"
+        },
+        {
+          "number": 4,
+          "title": "Mirror, Mirror"
+        }
+      ],
       "catalogue_items": [
-        {"kind": "episode", "title": "The Trouble with Tribbles"},
-        {"kind": "Extras", "title": "More Tribbles, More Troubles", "origin_series": "Star Trek: The Animated Series"},
-        {"kind": "Extras", "title": "Trials and Tribble-ations", "origin_series": "Star Trek: Deep Space Nine"}
-      ]
+        {
+          "kind": "episode",
+          "title": "Amok Time"
+        },
+        {
+          "kind": "episode",
+          "title": "Who Mourns for Adonais?"
+        },
+        {
+          "kind": "episode",
+          "title": "The Changeling"
+        },
+        {
+          "kind": "episode",
+          "title": "Mirror, Mirror"
+        }
+      ],
+      "angle_versions": [
+        "enhanced",
+        "original"
+      ],
+      "vfx_order_rule_ref": "vfx_order_rule",
+      "owned_pressing": {
+        "edition_id": "tos_de_2019_ean_5053083086268",
+        "status": "candidate_unapproved",
+        "note": "Inventory taken from this external catalogue; not yet observed on the owned pressing."
+      }
     },
     {
-      "id": "s2d5", "number": 5, "canonical_name": "TOS S2D5",
+      "id": "s2d2",
+      "number": 2,
+      "canonical_name": "TOS S2D2",
       "catalogue_contents_kind": "episode",
       "edition": "CBS/Paramount 2009 Season 2 Blu-ray; ISBN 9781415750582",
       "catalogue_source": "https://trekmovie.com/2009/08/05/full-details-on-star-trek-season-two-blu-ray-set/",
       "observed_volume_labels": [],
-      "catalogue_contents": ["The Gamesters of Triskelion", "A Piece of the Action", "The Immunity Syndrome", "A Private Little War"]
+      "catalogue_contents": [
+        "The Apple",
+        "The Doomsday Machine",
+        "Catspaw",
+        "I, Mudd",
+        "Metamorphosis"
+      ],
+      "episodes": [
+        {
+          "number": 5,
+          "title": "The Apple"
+        },
+        {
+          "number": 6,
+          "title": "The Doomsday Machine"
+        },
+        {
+          "number": 7,
+          "title": "Catspaw"
+        },
+        {
+          "number": 8,
+          "title": "I, Mudd"
+        },
+        {
+          "number": 9,
+          "title": "Metamorphosis"
+        }
+      ],
+      "catalogue_items": [
+        {
+          "kind": "episode",
+          "title": "The Apple"
+        },
+        {
+          "kind": "episode",
+          "title": "The Doomsday Machine"
+        },
+        {
+          "kind": "episode",
+          "title": "Catspaw"
+        },
+        {
+          "kind": "episode",
+          "title": "I, Mudd"
+        },
+        {
+          "kind": "episode",
+          "title": "Metamorphosis"
+        }
+      ],
+      "angle_versions": [
+        "enhanced",
+        "original"
+      ],
+      "vfx_order_rule_ref": "vfx_order_rule",
+      "owned_pressing": {
+        "edition_id": "tos_de_2019_ean_5053083086268",
+        "status": "candidate_unapproved",
+        "note": "Inventory taken from this external catalogue; not yet observed on the owned pressing."
+      }
     },
     {
-      "id": "s2d6", "number": 6, "canonical_name": "TOS S2D6",
+      "id": "s2d3",
+      "number": 3,
+      "canonical_name": "TOS S2D3",
       "catalogue_contents_kind": "episode",
       "edition": "CBS/Paramount 2009 Season 2 Blu-ray; ISBN 9781415750582",
       "catalogue_source": "https://trekmovie.com/2009/08/05/full-details-on-star-trek-season-two-blu-ray-set/",
       "observed_volume_labels": [],
-      "catalogue_contents": ["Return to Tomorrow", "Patterns of Force", "By Any Other Name", "The Omega Glory"]
+      "catalogue_contents": [
+        "Journey to Babel",
+        "Friday's Child",
+        "The Deadly Years",
+        "Obsession",
+        "Wolf in the Fold"
+      ],
+      "episodes": [
+        {
+          "number": 10,
+          "title": "Journey to Babel"
+        },
+        {
+          "number": 11,
+          "title": "Friday's Child"
+        },
+        {
+          "number": 12,
+          "title": "The Deadly Years"
+        },
+        {
+          "number": 13,
+          "title": "Obsession"
+        },
+        {
+          "number": 14,
+          "title": "Wolf in the Fold"
+        }
+      ],
+      "catalogue_items": [
+        {
+          "kind": "episode",
+          "title": "Journey to Babel"
+        },
+        {
+          "kind": "episode",
+          "title": "Friday's Child"
+        },
+        {
+          "kind": "episode",
+          "title": "The Deadly Years"
+        },
+        {
+          "kind": "episode",
+          "title": "Obsession"
+        },
+        {
+          "kind": "episode",
+          "title": "Wolf in the Fold"
+        }
+      ],
+      "angle_versions": [
+        "enhanced",
+        "original"
+      ],
+      "vfx_order_rule_ref": "vfx_order_rule",
+      "owned_pressing": {
+        "edition_id": "tos_de_2019_ean_5053083086268",
+        "status": "candidate_unapproved",
+        "note": "Inventory taken from this external catalogue; not yet observed on the owned pressing."
+      }
     },
     {
-      "id": "s2d7", "number": 7, "canonical_name": "TOS S2D7",
+      "id": "s2d4",
+      "number": 4,
+      "canonical_name": "TOS S2D4",
+      "edition": "CBS/Paramount 2009 Season 2 Blu-ray; ISBN 9781415750582",
+      "catalogue_source": "https://trekmovie.com/2009/08/05/full-details-on-star-trek-season-two-blu-ray-set/",
+      "observed_volume_labels": [],
+      "catalogue_contents": [
+        "The Trouble with Tribbles",
+        "More Tribbles, More Troubles",
+        "Trials and Tribble-ations"
+      ],
+      "catalogue_items": [
+        {
+          "kind": "episode",
+          "title": "The Trouble with Tribbles"
+        },
+        {
+          "kind": "Extras",
+          "title": "More Tribbles, More Troubles",
+          "origin_series": "Star Trek: The Animated Series"
+        },
+        {
+          "kind": "Extras",
+          "title": "Trials and Tribble-ations",
+          "origin_series": "Star Trek: Deep Space Nine"
+        }
+      ],
+      "episodes": [
+        {
+          "number": 15,
+          "title": "The Trouble with Tribbles"
+        }
+      ],
+      "angle_versions": [
+        "enhanced",
+        "original"
+      ],
+      "vfx_order_rule_ref": "vfx_order_rule",
+      "owned_pressing": {
+        "edition_id": "tos_de_2019_ean_5053083086268",
+        "status": "candidate_unapproved",
+        "note": "Inventory taken from this external catalogue; not yet observed on the owned pressing."
+      }
+    },
+    {
+      "id": "s2d5",
+      "number": 5,
+      "canonical_name": "TOS S2D5",
       "catalogue_contents_kind": "episode",
       "edition": "CBS/Paramount 2009 Season 2 Blu-ray; ISBN 9781415750582",
       "catalogue_source": "https://trekmovie.com/2009/08/05/full-details-on-star-trek-season-two-blu-ray-set/",
       "observed_volume_labels": [],
-      "catalogue_contents": ["The Ultimate Computer", "Bread and Circuses", "Assignment: Earth"]
+      "catalogue_contents": [
+        "The Gamesters of Triskelion",
+        "A Piece of the Action",
+        "The Immunity Syndrome",
+        "A Private Little War"
+      ],
+      "episodes": [
+        {
+          "number": 16,
+          "title": "The Gamesters of Triskelion"
+        },
+        {
+          "number": 17,
+          "title": "A Piece of the Action"
+        },
+        {
+          "number": 18,
+          "title": "The Immunity Syndrome"
+        },
+        {
+          "number": 19,
+          "title": "A Private Little War"
+        }
+      ],
+      "catalogue_items": [
+        {
+          "kind": "episode",
+          "title": "The Gamesters of Triskelion"
+        },
+        {
+          "kind": "episode",
+          "title": "A Piece of the Action"
+        },
+        {
+          "kind": "episode",
+          "title": "The Immunity Syndrome"
+        },
+        {
+          "kind": "episode",
+          "title": "A Private Little War"
+        }
+      ],
+      "angle_versions": [
+        "enhanced",
+        "original"
+      ],
+      "vfx_order_rule_ref": "vfx_order_rule",
+      "owned_pressing": {
+        "edition_id": "tos_de_2019_ean_5053083086268",
+        "status": "candidate_unapproved",
+        "note": "Inventory taken from this external catalogue; not yet observed on the owned pressing."
+      }
+    },
+    {
+      "id": "s2d6",
+      "number": 6,
+      "canonical_name": "TOS S2D6",
+      "catalogue_contents_kind": "episode",
+      "edition": "CBS/Paramount 2009 Season 2 Blu-ray; ISBN 9781415750582",
+      "catalogue_source": "https://trekmovie.com/2009/08/05/full-details-on-star-trek-season-two-blu-ray-set/",
+      "observed_volume_labels": [],
+      "catalogue_contents": [
+        "Return to Tomorrow",
+        "Patterns of Force",
+        "By Any Other Name",
+        "The Omega Glory"
+      ],
+      "episodes": [
+        {
+          "number": 20,
+          "title": "Return to Tomorrow"
+        },
+        {
+          "number": 21,
+          "title": "Patterns of Force"
+        },
+        {
+          "number": 22,
+          "title": "By Any Other Name"
+        },
+        {
+          "number": 23,
+          "title": "The Omega Glory"
+        }
+      ],
+      "catalogue_items": [
+        {
+          "kind": "episode",
+          "title": "Return to Tomorrow"
+        },
+        {
+          "kind": "episode",
+          "title": "Patterns of Force"
+        },
+        {
+          "kind": "episode",
+          "title": "By Any Other Name"
+        },
+        {
+          "kind": "episode",
+          "title": "The Omega Glory"
+        }
+      ],
+      "angle_versions": [
+        "enhanced",
+        "original"
+      ],
+      "vfx_order_rule_ref": "vfx_order_rule",
+      "owned_pressing": {
+        "edition_id": "tos_de_2019_ean_5053083086268",
+        "status": "candidate_unapproved",
+        "note": "Inventory taken from this external catalogue; not yet observed on the owned pressing."
+      }
+    },
+    {
+      "id": "s2d7",
+      "number": 7,
+      "canonical_name": "TOS S2D7",
+      "catalogue_contents_kind": "episode",
+      "edition": "CBS/Paramount 2009 Season 2 Blu-ray; ISBN 9781415750582",
+      "catalogue_source": "https://trekmovie.com/2009/08/05/full-details-on-star-trek-season-two-blu-ray-set/",
+      "observed_volume_labels": [],
+      "catalogue_contents": [
+        "The Ultimate Computer",
+        "Bread and Circuses",
+        "Assignment: Earth"
+      ],
+      "episodes": [
+        {
+          "number": 24,
+          "title": "The Ultimate Computer"
+        },
+        {
+          "number": 25,
+          "title": "Bread and Circuses"
+        },
+        {
+          "number": 26,
+          "title": "Assignment: Earth"
+        }
+      ],
+      "catalogue_items": [
+        {
+          "kind": "episode",
+          "title": "The Ultimate Computer"
+        },
+        {
+          "kind": "episode",
+          "title": "Bread and Circuses"
+        },
+        {
+          "kind": "episode",
+          "title": "Assignment: Earth"
+        }
+      ],
+      "angle_versions": [
+        "enhanced",
+        "original"
+      ],
+      "vfx_order_rule_ref": "vfx_order_rule",
+      "owned_pressing": {
+        "edition_id": "tos_de_2019_ean_5053083086268",
+        "status": "candidate_unapproved",
+        "note": "Inventory taken from this external catalogue; not yet observed on the owned pressing."
+      }
     }
-  ]
+  ],
+  "numbering": "aired-NBC",
+  "numbering_source": {
+    "url": "https://en.wikipedia.org/wiki/Star_Trek:_The_Original_Series_season_2",
+    "accessed": "2026-12-15",
+    "decision": "Operator decision on AILA-293 (comment 01a24b91-927c-78e5-9a98-fd297ed480a0): original NBC aired order."
+  },
+  "owned_edition": {
+    "id": "tos_de_2019_ean_5053083086268",
+    "ean": "5053083086268",
+    "packaging_code": "DE141971BSVR1",
+    "released": "2019-12-05",
+    "distributor": "Universal Pictures Germany",
+    "media": {
+      "blu_rays": 20,
+      "seasons": 3,
+      "regular_episodes": 79,
+      "season_disc_counts": {
+        "1": 7,
+        "2": 7,
+        "3": 6
+      }
+    },
+    "source": "Operator-supplied box observation (Linus), AILA-293 comment 01a24b94-bc5b-7e0f-8376-d2cf78df8176; edition record tos_de_2019_ean_5053083086268.edition.json schema 0.2-draft (AILA-293 comment 01a24c2b-41b6-710a-beb0-4a79301057bc).",
+    "relationship": "This external catalogue is the candidate disc inventory for the owned German 20-disc box. Same disc count per season (7 + 7 + 6 = 20) and 79 regular episodes; same_edition is not established. Each disc records its own owned-pressing evidence separately.",
+    "same_edition": false,
+    "authorizes_publication": false
+  },
+  "vfx_order_rule": {
+    "applies_to": "all regular-episode discs of seasons 1-3 of tos_de_2019_ean_5053083086268",
+    "rule": "Within each episode playlist, the first version (angle 1) is EnhancedVFX and the second (angle 2) is OriginalVFX.",
+    "angle_versions": [
+      "enhanced",
+      "original"
+    ],
+    "status": "operator_verified",
+    "source": {
+      "by": "Linus (operator)",
+      "comments": [
+        "AILA-293 01a24be9-1b6a-7235-b4a3-27edd7dbcfc3",
+        "AILA-293 01a24c2a-6c33-7b16-a44f-3b05197d2609"
+      ],
+      "quote": "first is alwas enhanced vfx, second original; use this as reference for the whole three season masterlist"
+    },
+    "use": "Prefills the angle labels of an operator confirmation proposal only. Not a footage comparison, not a source mapping and not publication authority; the operator confirms every label.",
+    "authorizes_publication": false,
+    "verification": "AILA-380: Linus compared S1D4 00000.mpls angle 1 (source 0) vs angle 2 (source 1), angle 1 = Enhanced, angle 2 = Original; applies to the whole box"
+  }
 }

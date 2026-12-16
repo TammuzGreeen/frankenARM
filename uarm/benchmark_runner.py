@@ -242,7 +242,8 @@ def deployment_status(config):
     """Release and recognition facts carried by every supervisor status report."""
     return {'software': software(),
             'recognition_profile': getattr(config, 'recognition_profile', None),
-            'engram_enabled': bool(getattr(config, 'engram_enabled', False))}
+            'engram_enabled': bool(getattr(config, 'engram_enabled', False)),
+            'engram_verify': bool(getattr(config, 'engram_verify', False))}
 
 
 class CycleFailed(RuntimeError):
@@ -807,7 +808,25 @@ def main():
         engram = EngramClient(config.engram_url, config.engram_staging,
                                max_wait=config.engram_timeout,
                                poll_seconds=config.engram_poll_seconds)
+    from .engram_verify import verifier, load_references, process_requests as engram_requests
+    verify_client = verifier(config)
+
+    async def engram_verifications():
+        # AILA-378: operator-requested checks run beside the drive loop, never inside it.
+        margin = int(config.min_free_gb * 1024 ** 3)
+        while True:
+            try:
+                await asyncio.to_thread(engram_requests, config.path('state'), verify_client,
+                                        margin=margin, references=lambda: load_references(config))
+            except Exception as exc:  # Never take the drive supervisor down.
+                print(json.dumps({'engram_verification_error': type(exc).__name__,
+                                  'detail': str(exc)[:160]}), flush=True)
+            await asyncio.sleep(10)
+
     async def serve():
+        background = set()  # asyncio keeps only weak references to tasks
+        if verify_client is not None:
+            background.add(asyncio.get_running_loop().create_task(engram_verifications()))
         while True:
             selected = await wait_for_readiness(config)
             await run_forever(makemkv=selected.makemkv_path,

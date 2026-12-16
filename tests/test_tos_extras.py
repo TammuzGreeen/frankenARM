@@ -35,7 +35,8 @@ class TOSExtrasTests(unittest.TestCase):
             self.assertEqual(disc['catalogue_source'], ref['reference_origin']['url'])
             self.assertFalse(ref['trusted'])
             self.assertFalse(ref['presentation_authorized'])
-            self.assertEqual(ref['facts']['episodes'], [])
+            self.assertEqual(len(ref['facts']['episodes']),
+                             sum(row['kind'] == 'episode' for row in preview(ref)))
             self.assertEqual(ref['sources'], {})
             self.assertIsNone(scoped_source(ref, 0, 'not-a-real-scan'))
         self.assertEqual(sum(row['kind'] == 'episode' for ref in s2 for row in preview(ref)), 26)

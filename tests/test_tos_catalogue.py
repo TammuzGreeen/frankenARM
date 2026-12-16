@@ -33,10 +33,11 @@ class TOSCatalogueTests(unittest.TestCase):
             self.assertEqual(ref['reference_origin']['kind'], 'external-catalogue')
             self.assertEqual(ref['descriptive_disc']['catalogue_source'],
                              ref['reference_origin']['url'])
-            self.assertEqual(ref['descriptive_disc']['observed_volume_labels'], [])
+            self.assertEqual(ref['descriptive_disc']['observed_volume_labels'],
+                             {1: ['STAR_TREK_S1D1'], 4: ['STAR_TREK_S1D4']}.get(disc, []))
             self.assertFalse(ref['trusted'])
             self.assertFalse(ref['presentation_authorized'])
-            self.assertEqual(ref['facts']['episodes'], [])
+            self.assertEqual(ref['facts']['episodes'], sorted(int(n) for n in ref['episode_names']))
             self.assertEqual(ref['sources'], {})
             self.assertIsNone(ref['presentation_plan'])
             self.assertIsNone(scoped_source(ref, 0, 'not-a-real-scan'))

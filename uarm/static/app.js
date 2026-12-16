@@ -385,6 +385,129 @@ function findings(job, parent) {
       notice('Correction saved. Publish each title from its review form.');
     } catch (error) { message.textContent = error.message; }
   });
+  discMapping(job, section);
+}
+// Proposal from the catalogue's episode order; nothing is saved until one confirmation.
+async function discMapping(job, parent) {
+  if (job.evidence?.simulated !== false || !job.evidence?.video_metadata_observations) return;
+  const box = element('details', '', parent);
+  element('summary', job.evidence.operator_mapping ? 'Disc contents (confirmed by you)' : 'Disc contents: confirm episodes', box);
+  const body = element('div', '', box);
+  const typed = {series: '', season: '', disc: ''};
+  async function load() {
+    body.replaceChildren();
+    const query = new URLSearchParams({cycle: job.id});
+    for (const [key, value] of Object.entries(typed)) if (value) query.set(key, value);
+    let proposal;
+    try { proposal = await api('/api/disc-mapping?' + query); }
+    catch (error) { element('p', error.message, body).className = 'bad'; return; }
+    const form = element('form', '', body);
+    const disc = proposal.disc || {};
+    const inputs = {};
+    for (const [key, label] of [['series', 'Series'], ['season', 'Season'], ['disc', 'Disc']]) {
+      const item = element('label', label, form); const input = document.createElement('input');
+      input.autocomplete = 'off'; input.value = typed[key] || (disc[key] ?? ''); if (key !== 'series') { input.type = 'number'; input.min = '1'; }
+      input.addEventListener('change', () => { typed[key] = input.value.trim(); load(); });
+      inputs[key] = input; item.appendChild(input);
+    }
+    element('p', proposal.note || '', form).className = proposal.status === 'proposed' ? 'muted' : 'bad';
+    if (proposal.source) element('p', `Proposal from ${proposal.source.kind} ${proposal.source.reference_id}${proposal.source.url ? ' · ' + proposal.source.url : ''}. Not verified against this disc.`, form).className = 'muted';
+    const confirmed = proposal.confirmed || job.evidence.operator_mapping;
+    engramStatus(job, proposal, form, load);
+    const rows = proposal.rows.length ? proposal.rows : (confirmed?.assignments?.filter(a => a.kind !== 'extra') || proposal.playlists.map(p => ({...p, title: '', number: null, versions: {}})));
+    const lines = [];
+    for (const row of rows) {
+      const line = element('div', '', form);
+      element('span', `${row.playlist} · sources ${row.sources.join('/')} · ${Math.round((row.duration_seconds || 0) / 60)} min  `, line);
+      if (proposal.order_basis === 'positional_guess') {
+        element('strong', 'Guessed episode order — check this playlist against the disc before confirming.', line).className = 'bad';
+      }
+      engramVerdict(row.engram, line);
+      const title = document.createElement('input'); title.placeholder = 'Episode title'; title.value = row.title || ''; line.appendChild(title);
+      const number = document.createElement('input'); number.type = 'number'; number.min = '1'; number.placeholder = 'Episode no.'; number.value = row.number ?? ''; line.appendChild(number);
+      const versions = {};
+      for (const source of row.sources) {
+        const version = document.createElement('select'); version.title = `Angle ${source}`;
+        for (const value of proposal.versions) element('option', value, version).value = value;
+        version.value = row.versions?.[String(source)] || 'unverified'; line.appendChild(version); versions[source] = version;
+      }
+      lines.push({row, title, number, versions});
+    }
+    const extras = [];
+    for (const row of (confirmed?.assignments?.filter(a => a.kind === 'extra') || proposal.extra_rows || [])) {
+      const line = element('label', `Special / extra: ${row.title}`, form);
+      const source = document.createElement('select'); source.title = `Source for ${row.title}`;
+      element('option', 'Unassigned — select a scanned source', source).value = '';
+      for (const scanned of proposal.scanned_playlists || []) {
+        element('option', `${scanned.playlist} · sources ${scanned.sources.join('/')} · ${Math.round(scanned.duration_seconds / 60)} min`, source).value = JSON.stringify(scanned.sources);
+      }
+      source.value = row.sources.length ? JSON.stringify(row.sources) : '';
+      line.appendChild(source);
+      extras.push({row, source});
+    }
+    if (extras.length) element('p', 'Unassigned specials are not saved. Select their source to include them in this confirmation.', form).className = 'muted';
+    let override = null;
+    if (rows.some(row => row.engram?.verdict === 'disagree')) {
+      const label = element('label', ' Confirm despite Engram disagreement (I checked these playlists myself)', form);
+      override = document.createElement('input'); override.type = 'checkbox'; label.appendChild(override);
+    }
+    const button = element('button', confirmed ? 'Confirm again' : 'Confirm episodes', form); button.type = 'submit';
+    const message = element('p', confirmed ? `Confirmed ${new Date(confirmed.at).toLocaleString()}. Episode numbers are needed before a title can be published.` : 'Saving does not publish anything. Angle labels are not verified against footage.', form);
+    message.setAttribute('role', 'status');
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      try {
+        const assignments = lines.filter(l => l.title.value.trim()).map(l => ({sources: l.row.sources,
+          title: l.title.value.trim(), number: l.number.value ? Number(l.number.value) : null,
+          versions: Object.fromEntries(Object.entries(l.versions).map(([source, select]) => [source, select.value]))}));
+        for (const {row, source} of extras) if (source.value) assignments.push({
+          kind: 'extra', sources: JSON.parse(source.value), title: row.title, number: null, versions: {},
+        });
+        await api('/api/disc-mapping/confirm', {method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({cycle: job.id, series: inputs.series.value.trim(), season: Number(inputs.season.value),
+            disc: Number(inputs.disc.value), assignments, ...(override?.checked ? {override_engram: true} : {})})});
+        editing = false; await detail(job.id, true); refresh();
+        notice('Disc contents confirmed. Publish each title from its review form.');
+      } catch (error) { message.textContent = error.message; message.className = 'bad'; }
+    });
+  }
+  let started = false;
+  const start = () => { if (!started) { started = true; load(); } };
+  box.addEventListener('toggle', () => { if (box.open) start(); });
+  if (!job.evidence.operator_mapping) { box.open = true; start(); }
+}
+// AILA-378: Engram's independent episode check, shown beside the proposal; it never publishes.
+function engramVerdict(verdict, line) {
+  if (!verdict) return;
+  const confidence = typeof verdict.confidence === 'number' ? ` ${Math.round(verdict.confidence * 100)}%` : '';
+  const text = verdict.verdict === 'agree' ? `Engram agrees (${verdict.code}${confidence})` :
+    verdict.verdict === 'disagree' ? `Engram disagrees: ${verdict.code}${confidence}` :
+    `Engram: no match${verdict.reason ? ' — ' + verdict.reason : ''}`;
+  element('strong', ' ' + text + ' ', line).className = verdict.verdict === 'agree' ? 'good' : verdict.verdict === 'disagree' ? 'bad' : 'muted';
+}
+function engramStatus(job, proposal, form, reload) {
+  const state = proposal.engram?.state;
+  const labels = {requested: 'queued', running: 'running — one playlist at a time', completed: 'finished',
+    failed: 'failed', interrupted: 'interrupted'};
+  const line = element('p', state ? `Engram verification ${labels[state] || state}` +
+    (proposal.engram.finished_at ? ` ${new Date(proposal.engram.finished_at).toLocaleString()}` : '') +
+    (proposal.engram.error ? ` — ${proposal.engram.error}` : '') + '. ' : '', form);
+  line.className = state === 'failed' || state === 'interrupted' ? 'bad' : 'muted';
+  if (!proposal.engram_verify_available) {
+    if (!state) element('span', 'Engram verification is not enabled on the host.', line);
+    return;
+  }
+  if (state === 'requested' || state === 'running') return;
+  const button = element('button', state ? 'Verify with Engram again' : 'Verify with Engram', line); button.type = 'button';
+  button.addEventListener('click', async () => {
+    button.disabled = true;
+    try {
+      await api('/api/engram/verify', {method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({cycle: job.id})});
+      notice('Engram verification queued. It copies one angle per playlist and can take a while; nothing is published.');
+      reload();
+    } catch (error) { button.disabled = false; line.append(' ' + error.message); }
+  });
 }
 function cycleRelease(job, panel) {
   if (job.evidence?.simulated !== false || job.evidence?.execution_mode === 'benchmark' ||
@@ -471,6 +594,13 @@ function review(job, row, wrap) {
   const last = history.at(-1);
   const newer = corrected && (!last || corrected.at > last.at);
   Object.assign(suggested, newer ? {} : corrected?.facts, last?.facts?.facts, newer ? corrected.facts : {});
+  const assigned = (job.evidence?.operator_mapping?.assignments || []).find(item => item.sources.includes(row.source_id));
+  if (assigned && !last) {
+    suggested.series ??= job.evidence.operator_mapping.disc.series; suggested.season ??= job.evidence.operator_mapping.disc.season;
+    if (assigned.number) suggested.episode = assigned.number;
+    const label = assigned.versions?.[String(row.source_id)];
+    if (label && label !== 'unverified') suggested.version = label;
+  }
   const message = element('p', '', form);
   const preview = element('button', 'Preview filename', form); preview.type = 'button';
   const submit = element('button', 'Queue verified host release', form); submit.type = 'submit';
