@@ -50,6 +50,22 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(ConfigurationError, 'camera capture dimensions'):
             load(self.env, environ={})
 
+    def test_local_verification_is_disabled_by_default_and_needs_model_and_url(self):
+        self.env.write_text('')
+        config = load(self.env, environ={})
+        self.assertFalse(config.verify_enabled)
+        self.assertEqual(config.verify_model, '')
+        ollama = {'UARM_OLLAMA_URL': 'http://127.0.0.1:18738', 'UARM_VISION_MODEL_1': 'glm-ocr:q8_0',
+                  'UARM_VISION_MODEL_2': 'minicpm-v:8b-2.6-q8_0'}
+        for environ in ({'UARM_VERIFY_ENABLED': '1', 'UARM_VERIFY_MODEL': 'qwen3.5:9b-q4_K_M'},
+                        {'UARM_VERIFY_ENABLED': '1', 'UARM_VERIFY_MODEL': ''} | ollama):
+            with self.subTest(environ=environ), self.assertRaisesRegex(
+                    ConfigurationError, 'local verification needs'):
+                load(self.env, environ=environ)
+        enabled = load(self.env, environ={'UARM_VERIFY_ENABLED': '1',
+                                          'UARM_VERIFY_MODEL': 'qwen3.5:9b-q4_K_M', **ollama})
+        self.assertTrue(enabled.verify_enabled)
+
     def test_removed_benchmark_mode_and_engram_audio_rejected(self):
         for entry in ('UARM_MODE=benchmark', 'UARM_BENCHMARK_ENABLED=1', 'UARM_ENGRAM_AUDIO=1'):
             self.env.write_text(entry + '\n')
