@@ -50,8 +50,8 @@ class PresentationTests(unittest.TestCase):
         photo.parent.mkdir(exist_ok=True)
         photo.write_bytes(b'fixture photograph; no hardware used')
         observations = [{'engine':engine, 'model':engine, 'fields':{
-            'category':'tv', 'series':'Star Trek TOS', 'season':1, 'disc':6, 'episodes':[1]}}
-            for engine in ('engine_1','engine_2')]
+            'category':'tv', 'series':'Star Trek TOS', 'season':1, 'disc':6, 'episodes':[1]},
+            'ocr':[{'raw_text':'STAR TREK TOS SEASON 1 DISC 6'}]} for engine in ('primary',)]
         cycle = self.store.create('fixture-drive', 'tv', {'simulated':False,
             'scan_reference':str(scan), 'snapshot_reference':str(photo), 'photo_scan_associated':True,
             'disc_format':'bluray', 'recognition':observations,

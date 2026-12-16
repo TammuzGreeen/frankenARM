@@ -117,6 +117,11 @@ class EngramClient:
                                              'confidence': title.get('match_confidence'),
                                              'independent': False,
                                              'reason': 'Engram match provenance not proven independent of disc-derived subtitles'}}
+                    # AILA-396: chunk votes, runner-ups and references decide
+                    # whether the match is strong (see engram_evidence.strength).
+                    match = EngramVerifier.interpret(job, titles, copy.name, stage.name)
+                    if match.get('status') == 'matched':
+                        result['sources'].setdefault(str(source), {})['match'] = match
                     return result
                 self.pause(self.poll_seconds)
             return {'status': 'unavailable', 'job_id': job_id, 'error': 'Engram result deadline exceeded'}

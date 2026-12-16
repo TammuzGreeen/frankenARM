@@ -11,12 +11,15 @@ STATE.mkdir(exist_ok=True)
 
 
 @contextmanager
-def fake_model(content, done=True, done_reason='stop'):
+def fake_model(content, done=True, done_reason='stop', thinking=None, requests=None):
     class Model(BaseHTTPRequestHandler):
         def do_POST(self):
-            self.rfile.read(int(self.headers['Content-Length']))
+            received = self.rfile.read(int(self.headers['Content-Length']))
+            if requests is not None:
+                requests.append(json.loads(received))
+            message = {'content': content, **({'thinking': thinking} if thinking else {})}
             body = json.dumps({'done': done, 'done_reason': done_reason,
-                               'message': {'content': content}}).encode()
+                               'message': message}).encode()
             self.send_response(200); self.send_header('Content-Length', str(len(body)))
             self.end_headers(); self.wfile.write(body)
         def log_message(self, *_):

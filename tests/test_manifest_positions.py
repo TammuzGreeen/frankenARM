@@ -45,7 +45,8 @@ class ManifestPositionTests(unittest.TestCase):
         (scan / 'scan.txt').write_text(raw)
         observations = [{'engine': f'engine_{n}', 'model': f'fixture-{n}', 'fields': {
             'category': 'tv', 'series': 'Star Trek TOS', 'season': 1,
-            'disc': 1, 'episodes': [1, 2, 3, 4]}} for n in (1, 2)]
+            'disc': 1, 'episodes': [1, 2, 3, 4]},
+            'ocr': [{'raw_text': 'STAR TREK TOS SEASON 1 DISC 1'}]} for n in (1,)]
         cycle = self.store.create('/dev/fixture', 'tv', {
             'simulated': False, 'disc_format': 'blu-ray', 'scan_reference': str(scan),
             'snapshot_reference': str(photo), 'photo_scan_associated': True,

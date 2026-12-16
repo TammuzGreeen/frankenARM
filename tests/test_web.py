@@ -1,3 +1,4 @@
+import shutil
 import asyncio
 import base64
 import hashlib
@@ -757,6 +758,16 @@ class WebTests(unittest.TestCase):
         self.assertEqual(error.exception.code, 403)
         error.exception.close()
 
+
+
+class IdentityEvidenceViewTests(unittest.TestCase):
+    """AILA-396: Engram replaces the Engine 2 column; Engine 2 stays in the audit view."""
+    def test_identity_evidence_view(self):
+        if shutil.which('node') is None:
+            self.skipTest('node not installed')
+        run = subprocess.run(['node', str(Path(__file__).with_name('test_identity_evidence_ui.js'))],
+                             capture_output=True, text=True, timeout=20)
+        self.assertEqual(run.returncode, 0, run.stderr)
 
 if __name__ == '__main__':
     unittest.main()

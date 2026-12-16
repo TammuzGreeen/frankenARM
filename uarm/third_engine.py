@@ -1,4 +1,10 @@
-"""Configurable external third vision engine; blind answer is always saved first."""
+"""On-demand identity fallback (AILA-396; formerly the "third engine").
+
+Runs only when UARM's evidence cannot settle an identity. Blind first: the
+photograph and the drive's physical constraints only, saved before any other
+evidence is disclosed. Then the competing evidence is shown and the engine
+reconciles field by field. UARM's deterministic rules decide; no voting.
+"""
 import base64
 import hashlib
 import json
@@ -66,42 +72,42 @@ class ThirdEngine:
                     self.pause(min(2 ** count, 4))
         return {'error': error, 'attempts': self.config.third_retries + 1}
 
-    def verify(self, store, cycle, observations, photos, *, contradiction=False, history=None):
-        blind = self._attempt(PROMPT + '\nIdentify visible disc evidence independently. JSON only.', photos)
-        store.record(cycle, 'third_blind', blind)  # Persist before any prior evidence disclosure.
+    def verify(self, store, cycle, observations, photos, *, constraints=None, evidence=None,
+               history=None, **_legacy):
+        constraints = constraints or {}
+        blind = self._attempt(PROMPT + '\nAuthoritative physical constraints from the optical drive '
+                              '(not an identity): ' + json.dumps(constraints, default=str)[:2000] +
+                              '\nIdentify the visible disc evidence independently. JSON only.', photos)
+        blind = {**blind, 'constraints': constraints}
+        store.record(cycle, 'third_blind', blind)  # Persist before any evidence disclosure.
         if blind.get('error'):
-            return {'status': 'unavailable', 'blind': blind}
-        previous = [o.get('fields', {}) for o in observations[:2] if isinstance(o, dict)]
-        if contradiction or history:
-            def differs(candidate):
-                return any(key in candidate and key in blind['fields'] and
-                    candidate[key] != blind['fields'][key] for key in ('series','season','disc',
-                        'episodes','title','album','artist','book','author'))
-            if len(previous) == 2 and all(differs(candidate) for candidate in previous):
-                return {'status': 'unresolved', 'reason': 'blind answer differs from both',
-                        'blind': blind}
-        context = {'current': observations, 'previous': history}
-        prompt = (PROMPT + '\nReview the following prior claims only now. Explain the visible '
-                  'evidence supporting each decisive field and explicitly reject contradictory '
-                  'claims. Return JSON fields and a reasoning string (minimum 24 characters) '
-                  'naming specific photographed text or markings.\n' + json.dumps(context, default=str)[:20000])
+            return {'status': 'unavailable', 'reason': blind['error'], 'blind': blind,
+                    'model': self.config.third_model, 'provider': self.config.third_provider}
+        primary = [{'fields': o.get('fields'), 'raw': str(o.get('raw') or '')[:4000]}
+                   for o in observations[:1] if isinstance(o, dict)]
+        context = {'your_blind_answer': blind.get('fields'), 'primary_recognition': primary,
+                   'evidence': evidence or {}, 'earlier_cycle': history}
+        prompt = (PROMPT + '\nYou answered blind first (your_blind_answer). Now compare it with the '
+                  'other evidence field by field: primary photo recognition (stage A/B), OCR text, '
+                  'disc metadata, masterlist and Engram content matches. Do not agree merely because '
+                  'a claim was supplied. Keep a field only if visible evidence or a specific content '
+                  'match establishes it; otherwise leave it null. Return the JSON fields plus a '
+                  '"reasoning" string (at least 24 characters) naming the specific evidence for each '
+                  'decisive field.\n' + json.dumps(context, default=str)[:20000])
         final = self._attempt(prompt, photos)
         store.record(cycle, 'third_adjudication', final)
+        base = {'blind': blind, 'adjudication': final, 'model': self.config.third_model,
+                'provider': self.config.third_provider}
         if final.get('error') or not final.get('fields'):
-            return {'status': 'unavailable', 'blind': blind, 'adjudication': final}
-        if any(key in blind['fields'] and key in final['fields'] and
-               blind['fields'][key] != final['fields'][key] for key in
-               ('series','season','disc','episodes','title','album','book','author')):
-            return {'status': 'unresolved', 'reason': 'blind and adjudication disagree',
-                    'blind': blind, 'adjudication': final}
+            return {**base, 'status': 'blind_only', 'fields': {},
+                    'reason': 'reconciliation unavailable; blind findings only'}
         try:
             reasoning = json.loads(final['raw']).get('reasoning')
         except (ValueError, TypeError, AttributeError):
             reasoning = None
         if not isinstance(reasoning, str) or len(reasoning.strip()) < 24:
-            return {'status': 'unresolved', 'reason': 'no explicit visible-evidence explanation',
-                    'blind': blind, 'adjudication': final}
-        return {'status': 'resolved', 'fields': final['fields'],
+            return {**base, 'status': 'blind_only', 'fields': {},
+                    'reason': 'no explicit visible-evidence explanation'}
+        return {**base, 'status': 'resolved', 'fields': final['fields'], 'reasoning': reasoning,
                 'image_sha256': [hashlib.sha256(Path(photo).read_bytes()).hexdigest()
-                                 for photo in photos], 'reasoning': reasoning,
-                'blind': blind, 'adjudication': final}
+                                 for photo in photos]}

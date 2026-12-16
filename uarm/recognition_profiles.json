@@ -1,22 +1,24 @@
 {
   "current-nuc": {
-    "UARM_ENGINE_1_PIPELINE": "multimodal",
+    "UARM_ENGINE_1_PIPELINE": "workflow-e",
     "UARM_VISION_MODEL_1": "qwen3.5:9b-q4_K_M",
-    "UARM_VISION_MODEL_2": "minicpm-v:8b-2.6-q8_0",
-    "UARM_MODEL_TIMEOUT": "900",
+    "UARM_MODEL_TIMEOUT": "1500",
     "UARM_ENGINE_RETRIES": "0",
     "UARM_MODEL_THREADS": "6",
     "UARM_MODEL_GPU_LAYERS": "0",
     "UARM_MODEL_CONTEXT": "16384",
-    "UARM_MODEL_PREDICT": "2048",
+    "UARM_MODEL_PREDICT": "8192",
     "UARM_MODEL_IMAGES": "1",
     "UARM_MODEL_KEEP_ALIVE": "0",
-    "UARM_RECOGNITION_SEQUENTIAL": "1"
+    "UARM_RECOGNITION_SEQUENTIAL": "1",
+    "UARM_OCR_MODEL": "glm-ocr:q8_0",
+    "UARM_PRIMARY_THINKING": "1",
+    "UARM_OCR_ENRICHMENT": "1",
+    "UARM_OCR_TIMEOUT": "600"
   },
   "gpu-performance": {
     "UARM_ENGINE_1_PIPELINE": "glm-ocr-multimodal",
     "UARM_VISION_MODEL_1": "minicpm-v:8b-2.6-q8_0",
-    "UARM_VISION_MODEL_2": "bonsai-2:9b",
     "UARM_OCR_MODEL": "glm-ocr:q8_0",
     "UARM_MODEL_TIMEOUT": "360",
     "UARM_OCR_TIMEOUT": "180",
@@ -29,7 +31,6 @@
   "gpu-qwen-alternative": {
     "UARM_ENGINE_1_PIPELINE": "glm-ocr-multimodal",
     "UARM_VISION_MODEL_1": "minicpm-v:8b-2.6-q8_0",
-    "UARM_VISION_MODEL_2": "qwen3-vl:8b-instruct-q8_0",
     "UARM_OCR_MODEL": "glm-ocr:q8_0",
     "UARM_MODEL_TIMEOUT": "480",
     "UARM_OCR_TIMEOUT": "180",

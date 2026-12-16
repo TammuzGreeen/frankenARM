@@ -256,6 +256,11 @@ async function detail(id, quiet = false) {
       const decision = facts[`policy_source_${row.source_id}`];
       if (decision) {
         element('p', `${decision.confidence || 'unknown'} · ${decision.classification} · ${(decision.blockers || []).join('; ') || 'no blockers'}`, wrap);
+        const engram = decision.field_evidence?.engram;
+        if (engram && (engram.mapping != null || engram.proposal != null))
+          element('p', engram.mapping != null && decision.engram_mapping_accepted != null
+            ? `Engram mapping accepted: episode ${engram.mapping} (confidence ${engram.confidence})`
+            : `Engram proposal: episode ${engram.mapping ?? engram.proposal} — needs your review (${(engram.reasons || []).join('; ') || 'not accepted'})`, wrap);
         const disclosure = element('details', '', wrap);
         element('summary', 'Per-field predictions, provenance and conflicts', disclosure);
         element('pre', JSON.stringify(decision.field_evidence, null, 2), disclosure);
@@ -280,12 +285,91 @@ async function detail(id, quiet = false) {
     if (!quiet) (panel.closest('.cycle-card') || panel).scrollIntoView({behavior:'smooth', block:'start'});
   } catch (err) { notice(err.message, true); }
 }
+// AILA-396: one primary engine (Workflow E stages), Engram in place of Engine 2,
+// the on-demand fallback, and what UARM accepted with its support.
+const primaryEngines = ['primary', 'engine_1', undefined];
+function firstPolicy(facts) {
+  const key = Object.keys(facts).filter(k => k.startsWith('policy_source_')).sort()[0];
+  return key ? facts[key] : null;
+}
+function engramCell(item) {
+  if (!item) return '—';
+  return `${shown(item.value)} (${item.tier >= 2 ? 'strong' : 'weak suggestion'})`;
+}
+function evidenceView(facts, engines, section) {
+  const primary = engines.find(e => primaryEngines.includes(e.engine)) || null;
+  const history = engines.filter(e => e !== primary);
+  const policy = firstPolicy(facts);
+  const decision = policy?.field_evidence || {};
+  const engram = decision.engram || null;
+  const fallback = Object.keys(facts).filter(k => k.startsWith('third_source_')).map(k => facts[k])
+    .find(f => f && f.status !== 'unavailable') || null;
+  if (primary?.error) element('p', `${primary.model}: ${primary.error}`, section).className = 'bad';
+  const stages = primary?.stages || (primary ? {A: primary} : {});
+  const columns = [];
+  if (stages.A) columns.push([`Stage A · ${String(primary.model || 'primary').split(':')[0]} (photo only)`, k => stages.A.fields?.[k]]);
+  if (stages.B) columns.push(['Stage B · with OCR', k => stages.B.fields?.[k]]);
+  columns.push(['Engram (content)', k => engramCell(engram?.identity?.[k])]);
+  if (fallback) columns.push([`Fallback · ${fallback.model || ''}`, k => fallback.fields?.[k] ?? fallback.blind?.fields?.[k]]);
+  columns.push(['Accepted by UARM', k => {
+    const value = decision.fields?.[k]; const support = decision.support?.[k];
+    if (decision.conflicts?.[k]) return 'CONTRADICTED';
+    return informative(value) ? `${shown(value)}${support ? ` · ${support.strength} (${support.sources.join(', ')})` : ''}` : '—';
+  }]);
+  const keys = Object.keys(findingNames).filter(k => columns.some(([, get]) => {
+    const v = get(k); return informative(v) && v !== '—';
+  }));
+  if (keys.length) {
+    const scroll = element('div', '', section); scroll.className = 'table-scroll';
+    const table = element('table', '', scroll); table.textContent = '';
+    const head = element('tr', '', table); head.textContent = '';
+    element('th', 'Field', head);
+    for (const [name] of columns) element('th', name, head);
+    for (const key of keys) {
+      const line = element('tr', '', table); line.textContent = '';
+      element('th', findingNames[key], line);
+      for (const [, get] of columns) { const v = get(key); element('td', informative(v) ? shown(v) : '—', line); }
+    }
+  }
+  const workflow = primary?.workflow_e;
+  if (workflow) {
+    const diff = ['confirmed', 'added', 'corrected', 'contradicted'].map(name => {
+      const items = (workflow[name] || []).map(x => typeof x === 'string' ? x : `${x.field} ${x.stage_a}→${x.stage_b}`);
+      return items.length ? `${name}: ${items.join(', ')}` : null;
+    }).filter(Boolean);
+    element('p', `Workflow E${workflow.thinking ? ' (thinking on)' : ''}: stage B ${workflow.stage_b || 'not run'}` +
+      (diff.length ? ` · ${diff.join(' · ')}` : '') + ' · one model, one vote', section);
+  }
+  if (primary?.ocr?.length) {
+    const box = element('details', '', section);
+    element('summary', `OCR transcription (${primary.ocr[0].ocr || 'OCR'}) — independent support for literal fields`, box);
+    element('pre', primary.ocr.map(r => r.raw_text).join('\n'), box);
+  }
+  if (engram) {
+    const role = {both: 'identity and mapping evidence', identity: 'identity evidence only'}[engram.role] || 'no usable evidence';
+    const details = engram.details || {};
+    element('p', `Engram: ${role} · ${engram.strength} · confidence ${engram.confidence ?? '—'} · chunk votes ` +
+      `${details.vote_count ?? '—'}/${details.target_votes ?? '—'}` +
+      (engram.competitors?.length ? ` · competing ${engram.competitors.join(', ')}` : ' · no competing episode') +
+      (engram.reasons?.length ? ` · ${engram.reasons.join('; ')}` : ''), section);
+  }
+  const unresolved = decision.unresolved || [];
+  if (unresolved.length) element('p', `Remaining contradictions: ${unresolved.join(', ')}`, section).className = 'bad';
+  for (const [field, losers] of Object.entries(decision.overruled || {}))
+    element('p', `${findingNames[field] || field}: ${losers.map(r => `${shown(r.value)} (${r.engine})`).join(', ')} overruled by stronger evidence`, section);
+  if (decision.insufficient?.length) element('p', `Not yet sufficient: ${decision.insufficient.join('; ')}`, section);
+  if (history.length) {
+    const audit = element('details', '', section);
+    element('summary', 'Historical Engine 2 results (audit only; no longer used for decisions)', audit);
+    for (const engine of history) element('p', engine.model ? engineLine({fields: {}, ...engine}) : JSON.stringify(engine), audit);
+  }
+}
 function findings(job, parent) {
   const facts = job.evidence || {};
   const engines = (facts.recognition || []).filter(row => row && typeof row === 'object');
   const corrected = facts.operator_findings;
   const section = element('div', '', parent); section.className = 'findings';
-  element('h3', 'Engine findings', section);
+  element('h3', 'Identity evidence', section);
   const search = facts.video_catalogue_search;
   if (search) {
     const panel = element('details', '', section);
@@ -307,19 +391,7 @@ function findings(job, parent) {
   const catalogue = facts.audio_metadata?.authoritative ? facts.audio_metadata.facts : null;
   if (catalogue) element('p', `MusicBrainz identifies this disc: ${[catalogue.artist, catalogue.album, catalogue.year].filter(Boolean).join(' · ')}. It outranks the vision engines.`, section).className = 'good';
   if (!engines.length) element('p', catalogue ? 'Vision engines were not needed.' : facts.recognition_error || 'No engine findings recorded.', section);
-  for (const engine of engines) if (engine.error) element('p', `${engine.model}: ${engine.error}`, section).className = 'bad';
-  if (engines.some(engine => Object.values(engine.fields || {}).some(informative))) {
-    const table = element('table', '', section); table.textContent = '';
-    const head = element('tr', '', table); head.textContent = '';
-    element('th', 'Field', head);
-    for (const engine of engines) element('th', String(engine.model || 'engine').split(':')[0], head);
-    for (const key of Object.keys(findingNames)) {
-      if (!engines.some(engine => informative(engine.fields?.[key]))) continue;
-      const line = element('tr', '', table); line.textContent = '';
-      element('th', findingNames[key], line);
-      for (const engine of engines) element('td', informative(engine.fields?.[key]) ? shown(engine.fields[key]) : '—', line);
-    }
-  }
+  evidenceView(facts, engines, section);
   if (['captured','scanning','extracting','recognizing'].includes(job.state)) return;
   element('h3', 'Your correction', section);
   const form = element('form', '', section); form.textContent = '';

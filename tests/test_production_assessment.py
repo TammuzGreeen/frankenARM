@@ -82,23 +82,86 @@ class ProductionAssessmentTests(unittest.TestCase):
         self.assertEqual(outcome['classification'], 'REMAIN_DETAINED')
         self.assertTrue(path.exists())
 
-    def test_production_direct_skips_engram_and_conflict_uses_it(self):
+    def strong_match(self, season=1, episode=3, confidence=.93):
+        return {'status': 'complete', 'job_id': 7, 'sources': {'1': {
+            'facts': {'series': 'Show', 'season': season, 'episode': episode, 'source_id': 1},
+            'source_mapping_verified': True,
+            'support': {'kind': 'subtitle-match', 'confidence': confidence, 'independent': False},
+            'match': {'status': 'matched', 'tmdb_name': 'Show', 'season': season, 'episode': episode,
+                      'confidence': confidence, 'match_source': 'engram',
+                      'details': {'vote_count': 9, 'target_votes': 10, 'reference_count': 20,
+                                  'runner_ups': [f'S{season}E{episode}']}}}}}
+
+    def tv_cycle(self, fields, ocr):
+        observed = [{'engine': 'primary', 'model': 'one', 'fields': {'category': 'tv', **fields},
+                     'ocr': [{'raw_text': ocr}]}]
+        cycle, path = self.make_cycle(observed, category='tv')
+        confirm_single(self.store, cycle, 1, category='tv',
+                       identity={'series': 'Show', 'season': 1, 'episode': 3})
+        return cycle, path
+
+    def test_supported_film_skips_engram_and_films_never_import(self):
         class FakeEngram:
             calls = 0
             def analyze(inner, *args):
                 inner.calls += 1
                 return self.engram_result('Second')
         service = FakeEngram()
-        cycle, path = self.make_cycle([self.vision('one', 'Film'), self.vision('two', 'Film')])
+        grounded = {**self.vision('one', 'Film'), 'engine': 'primary', 'ocr': [{'raw_text': 'FILM'}]}
+        cycle, path = self.make_cycle([grounded])
         outcome = self.assess(cycle, engram=service)
         self.assertEqual(outcome['classification'], 'AUTO_PUBLISH', outcome['blockers'])
-        self.assertEqual(service.calls, 0)
         self.assertFalse(path.exists())
-        other, _ = self.make_cycle([self.vision('one', 'Second'), self.vision('two', 'Other')])
+        other, _ = self.make_cycle([self.vision('one', 'Second')])
         outcome = self.assess(other, engram=service)
         self.assertEqual(outcome['classification'], 'REMAIN_DETAINED')
-        self.assertEqual(service.calls, 1)
+        self.assertEqual(service.calls, 0)  # A film title match cannot settle identity.
 
+    def test_engram_supplies_missing_tv_identity_evidence_on_demand(self):
+        class FakeEngram:
+            calls = 0
+            def analyze(inner, *args):
+                inner.calls += 1
+                return self.strong_match()
+        service = FakeEngram()
+        # The label shows the series and disc; the season is only the model's guess.
+        cycle, path = self.tv_cycle({'series': 'Show', 'season': 1, 'disc': 2}, 'SHOW DISC 2')
+        outcome = self.assess(cycle, engram=service)
+        self.assertEqual(service.calls, 1)
+        self.assertEqual(outcome['classification'], 'AUTO_PUBLISH', outcome['blockers'])
+        evidence = outcome['field_evidence']
+        self.assertIn('engram', evidence['support']['season']['sources'])
+        self.assertEqual(outcome['engram_role'], 'both')
+        self.assertEqual(outcome['engram_mapping_accepted'], 3)
+        self.assertIsNone(outcome['third'])
+
+    def test_supported_tv_identity_does_not_run_engram(self):
+        class NeverEngram:
+            def analyze(self, *args):
+                raise AssertionError('Engram cannot improve a supported, mapped identity')
+        cycle, _ = self.tv_cycle({'series': 'Show', 'season': 1, 'disc': 2}, 'SHOW SEASON 1 DISC 2')
+        outcome = self.assess(cycle, engram=NeverEngram())
+        self.assertEqual(outcome['classification'], 'AUTO_PUBLISH', outcome['blockers'])
+
+    def test_strong_engram_contradiction_escalates_and_weak_match_is_only_a_proposal(self):
+        class Contradicting:
+            def analyze(inner, *args):
+                return self.strong_match(season=2)
+        cycle, path = self.tv_cycle({'series': 'Show', 'season': 1, 'disc': 2}, 'SHOW DISC 2 SEASON 1')
+        self.store.record(cycle, 'engram_source_1', self.strong_match(season=2))
+        outcome = self.assess(cycle, engram=Contradicting())
+        self.assertEqual(outcome['classification'], 'REMAIN_DETAINED')
+        self.assertIn('season', outcome['field_evidence']['unresolved'])
+        self.assertTrue(path.exists())
+        class Weak:
+            def analyze(inner, *args):
+                return self.strong_match(confidence=.726)
+        other, path = self.tv_cycle({'series': 'Show', 'season': 1, 'disc': 2}, 'SHOW DISC 2')
+        outcome = self.assess(other, engram=Weak())
+        self.assertEqual(outcome['classification'], 'REMAIN_DETAINED')
+        self.assertIsNone(outcome['engram_mapping_accepted'])
+        self.assertEqual(outcome['field_evidence']['engram']['proposal'], 3)
+        self.assertTrue(path.exists())
 
 if __name__ == '__main__':
     unittest.main()

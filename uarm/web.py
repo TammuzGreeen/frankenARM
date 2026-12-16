@@ -116,13 +116,14 @@ class App(ThreadingHTTPServer):
                 os.close(descriptor)
 
     def model_status(self):
-        if any(getattr(self.config, f'engine_{i}_provider') != 'ollama' for i in (1, 2)):
-            return 'configured (CLI sign-in/model access checked on request): ' + ', '.join(
-                f'{getattr(self.config, f"engine_{i}_provider")}:{getattr(self.config, f"engine_{i}_model")}'
-                for i in (1, 2))
+        if self.config.engine_1_provider != 'ollama':
+            return ('configured (CLI sign-in/model access checked on request): '
+                    f'{self.config.engine_1_provider}:{self.config.engine_1_model}')
         url = self.config.ollama_url.rstrip('/')
-        models = (self.config.vision_model_1, self.config.vision_model_2)
-        if not url or not all(models) or models[0] == models[1]:
+        models = (self.config.vision_model_1,)
+        if self.config.engine_1_pipeline in ('workflow-e', 'glm-ocr-multimodal') and self.config.ocr_enrichment:
+            models += (self.config.ocr_model,)
+        if not url or not all(models):
             return 'not configured'
         with self.lock:
             if time.monotonic() - self._model_checked > 60:
@@ -180,7 +181,7 @@ class App(ThreadingHTTPServer):
                     makemkv=self.hardware_makemkv,
                     makemkv_settings=self.hardware_makemkv_settings, snapshot=snapshot,
                     ollama=self.config.ollama_url,
-                    models=(self.config.vision_model_1, self.config.vision_model_2),
+                    models=(self.config.vision_model_1,),
                     config=self.config))
                 with self.lock:
                     self.hardware_task, self.hardware_loop = task, loop

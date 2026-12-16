@@ -21,7 +21,8 @@ deployment checkpoints do not override those production gates.
    reservation of the devices. Do not use it from a container with a private
    PID namespace.
 3. In `.env`, set the UARM-specific qualified drive/generic/camera nodes,
-   two distinct installed local vision models and their reachable local Ollama
+   the primary local vision model (plus `UARM_OCR_MODEL` for Workflow E) and its
+   reachable local Ollama
     endpoint (`127.0.0.1:18738` only when the optional bridge is deployed).
     Set `UARM_OLLAMA_UPSTREAM` and `UARM_OLLAMA_DOCKER_NETWORK` to the
     verified existing private Ollama service and network before starting
@@ -90,6 +91,40 @@ deployment checkpoints do not override those production gates.
    devices and has hardware explicitly disabled. `docker compose config --quiet`
    validates Compose without starting any service. Set `UARM_WEB_HOST` to an
    explicit trusted interface for LAN access; Basic authentication is not TLS.
+
+## Recognition model roles (AILA-396)
+
+| Role | Keys | Default |
+|---|---|---|
+| `primary_recognition` | `UARM_PRIMARY_RECOGNITION_MODEL` (or `UARM_VISION_MODEL_1`), `UARM_ENGINE_1_PIPELINE`, `UARM_PRIMARY_THINKING` | profile `current-nuc`: `qwen3.5:9b-q4_K_M`, `workflow-e`, thinking on |
+| `ocr_enrichment` | `UARM_OCR_ENRICHMENT`, `UARM_OCR_MODEL`, `UARM_OCR_TIMEOUT` | on, `glm-ocr:q8_0` |
+| `engram_evidence` | `UARM_ENGRAM_ENABLED`, `UARM_ENGRAM_MAPPING_THRESHOLD` | off, 0.85 |
+| `identity_fallback` | `UARM_IDENTITY_FALLBACK_PROVIDER/MODEL/URL/API_KEY_FILE` (old `UARM_THIRD_*` / `UARM_ENGINE_3_*` still work) | `none` |
+
+No model is hard-wired: V12 may select other primary or fallback models through
+these keys or a profile. `UARM_VISION_MODEL_2` and `UARM_ENGINE_2_*` are
+deprecated: they still parse, are ignored, and an explicit value is reported at
+supervisor start (`deprecated_configuration`). The fallback providers are
+`claude-code` (installed Claude Code client with its own sign-in; check that your
+plan's terms allow unattended use), `opencode` with `openai/<model>`, an
+`openai-compatible` HTTPS endpoint with a private key file (a paid API), or a
+stronger self-hosted `ollama` model. With thinking on, Workflow E takes two
+primary passes plus OCR; `current-nuc` allows 1500 s per pass, so
+`UARM_OLLAMA_BRIDGE_TIMEOUT` must be larger (1800 in the production example).
+
+Identity support is field-specific. OCR/metadata title grounding requires the
+complete title line (explicit trailing season/disc labels are allowed); a
+franchise prefix is not a match. Two OCR-supported contradictory stage readings
+remain unresolved. A blind fallback field is supported only if independently
+grounded or corroborated by the primary reading of the same complete value;
+repeating its own blind answer alone is insufficient.
+
+Automatic Engram attempts and the cycle's fallback attempt are persisted before
+execution. Reassessment does not repeat imports or paid inference, including
+after a crash or an unavailable result. Fallback reuse requires matching photo
+content and evidence; changed inputs or an interrupted attempt require manual
+review rather than an automatic retry. Engram can itself establish identity,
+but its mapping must also agree with explicit/presentation episode assignments.
 
 ## Disc safety
 

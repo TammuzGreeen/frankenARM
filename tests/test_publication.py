@@ -40,7 +40,7 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(video_assignments('tv', [3, 7], good,
             explicit={3: 2, 7: 1})[3]['episode'], 2)
 
-    def test_verified_video_publishes_independently_after_two_models(self):
+    def test_verified_video_publishes_with_one_supported_engine(self):
         class FakeExtractor:
             enabled = True
             async def extract(self, disc, source, cycle, folder, *, on_progress, expected_duration):
@@ -58,8 +58,8 @@ class PublicationTests(unittest.TestCase):
             photo = root / 'snapshots' / 'disc-fixture.jpg'
             photo.parent.mkdir()
             photo.write_bytes(b'\xff\xd8' + b'x' * 600 + b'\xff\xd9')
-            observations = [vision('one', category='movie', title='Film'),
-                            vision('two', category='movie', title='Film')]
+            observations = [{**vision('one', category='movie', title='Film'), 'engine': 'primary',
+                             'ocr': [{'raw_text': 'FILM'}]}]  # OCR-supported title (AILA-396)
             async def recognize(_cycle):
                 return observations
             with Store(root / 'uarm.db') as store:
