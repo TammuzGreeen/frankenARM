@@ -8,4 +8,7 @@ services:
       UARM_WEB_HOST: ${UARM_WEB_HOST:?set in state/production.env}
       UARM_OLLAMA_URL: ${UARM_OLLAMA_URL:?set in state/production.env}
       UARM_RECOGNITION_PROFILE: ${UARM_RECOGNITION_PROFILE:?set in state/production.env}
-      UARM_ENGRAM_ENABLED: "0"
+      UARM_ENGRAM_ENABLED: ${UARM_ENGRAM_ENABLED:-1}
+      UARM_ENGRAM_URL: ${UARM_ENGRAM_URL:-http://127.0.0.1:18737}
+      # Container view of the same isolated host staging directory.
+      UARM_ENGRAM_STAGING: /state/engram/staging

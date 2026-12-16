@@ -51,7 +51,7 @@ class ProductionConfigurationTests(unittest.TestCase):
         values = self.example()
         config = load(REPO / '.no-env-for-tests', environ=values, hardware=True)
         self.assertEqual(config.recognition_profile, 'current-nuc')
-        self.assertFalse(config.engram_enabled)
+        self.assertTrue(config.engram_enabled)
         self.assertEqual(config.third_provider, 'none')
         self.assertEqual(config.vision_model_1, 'qwen3.5:9b-q4_K_M')
         self.assertFalse([key for key, value in values.items() if 'benchmark' in value])

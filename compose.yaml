@@ -19,6 +19,7 @@ services:
     environment:
       UARM_STATE: /state
       UARM_HARDWARE_ENABLED: "0"
+      UARM_ENGRAM_STAGING: /state/engram/staging
     volumes:
       - ${UARM_STATE:-./state}:/state
     restart: unless-stopped

@@ -30,7 +30,7 @@ class SupervisorIntegrationTests(unittest.TestCase):
                 self.assertEqual(state['state'], 'waiting_for_optical_drive')
                 self.assertEqual(state['error'], 'Waiting for optical drive')
                 self.assertEqual(state['recognition_profile'], 'custom')
-                self.assertFalse(state['engram_enabled'])
+                self.assertTrue(state['engram_enabled'])
                 self.assertIn('commit', state['software'])
                 raise asyncio.CancelledError()
             with (patch('uarm.benchmark_runner.preflight', return_value=checks),
@@ -194,6 +194,6 @@ class SupervisorIntegrationTests(unittest.TestCase):
             last = json.loads((root / 'runtime' / 'last-disc.json').read_text())
             self.assertEqual((last['outcome'], last['cycle']), ('nothing_extracted', status['cycle']))
             self.assertEqual(last['reason'], status['error'])
-            self.assertFalse(status['engram_enabled'])
+            self.assertTrue(status['engram_enabled'])
             self.assertIn('commit', status['software'])
             self.assertEqual(ejects, [])  # The rip itself owns the normal eject.
