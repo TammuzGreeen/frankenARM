@@ -999,6 +999,45 @@ class Handler(BaseHTTPRequestHandler):
                 loop.call_soon_threadsafe(task.cancel)
             self._send({'cancellation_requested': True}, 202)
             return
+        if self.path in ('/api/manual/preview-corrected', '/api/manual/publish-preview'):
+            from .publication_preview import plan
+            from .manual import request
+            try:
+                publishing = self.path == '/api/manual/publish-preview'
+                expected = {'cycle', 'preview_token'} if publishing else {'cycle'}
+                if set(body) != expected or not isinstance(body['cycle'], str):
+                    raise ValueError('cycle and current preview required')
+                with self.server.lock, self._store() as store:
+                    result, snapshot = plan(store, body['cycle'])
+                    token = self.server.preview_token(body['cycle'], 'saved-identities', None, {}, snapshot)
+                    if publishing:
+                        if not isinstance(body.get('preview_token'), str) or not hmac.compare_digest(
+                                body['preview_token'], token):
+                            raise ValueError('preview is stale; review corrections and preview again')
+                        items = []
+                        for item in result['items']:
+                            if not item['eligible']:
+                                items.append({**item, 'state': 'skipped'})
+                                continue
+                            sid = item['source_id']
+                            intent = next(saved_intent for source, saved_intent in snapshot[2]
+                                          if source['source_id'] == sid)
+                            saved = json.loads(intent['facts'])
+                            try:
+                                pending = request(self.server.state_root, store, body['cycle'], sid,
+                                    'release_corrected', saved['category'], saved['facts'],
+                                    actor=self.server.config.web_auth_user if self.server.password else 'local-operator',
+                                    expected_intent=intent)
+                                items.append({**item, **pending})
+                            except (ValueError, OSError) as exc:
+                                items.append({**item, 'state': 'blocked', 'reason': str(exc)[:180]})
+                        result = {'cycle': body['cycle'], 'items': items}
+                    else:
+                        result['preview_token'] = token
+                self._send(result, 202 if publishing else 200)
+            except (sqlite3.Error, KeyError, OSError, ValueError, TypeError) as exc:
+                self._send({'error': str(exc)[:180]}, 409)
+            return
         if self.path == '/api/manual/release-corrected':
             from .manual import release_corrected
             try:

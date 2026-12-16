@@ -54,7 +54,7 @@ export function SourceReview({ record, source, onChanged }: { record: CycleRecor
   }
   const run = async (fn: () => Promise<void>) => { setBusy(true); try { await fn() } catch (e) { setMsg(e instanceof Error ? e.message : String(e)) } finally { setBusy(false) } }
   const manual = (action: 'detain' | 'correct' | 'publish' | 'delete') => run(async () => {
-    if (action === 'delete' && !window.confirm('Delete this detained file permanently? Its evidence stays recorded.')) return
+    if (action === 'delete' && !window.confirm(`Delete detained source ${source.source_id} from run ${record.id.slice(0, 8)} permanently? Its evidence stays recorded.`)) return
     if (action === 'publish' && !window.confirm('Publish even if this rip is incomplete or technically failed? Missing episodes, versions or streams will NOT be repaired. Your explicit override is audited.')) return
     const body = action === 'detain' ? { cycle: record.id, source_id: source.source_id, action } : { ...payload(), action }
     const r = await api<{ id?: string; state?: string }>('/api/manual/action', { json: body })

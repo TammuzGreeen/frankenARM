@@ -5,7 +5,7 @@ import type { Overview } from '../lib/types'
 import { JobDetails } from './JobDetails'
 import { PublishControl } from './PublishControl'
 import { ReripButton } from './Rerip'
-import { SourceReview, type CycleRecord } from './SourceReview'
+import type { CycleRecord } from './SourceReview'
 import { Badge, Button, Card, cx, Pre } from './ui'
 
 interface Row {
@@ -50,13 +50,11 @@ function Entry({ row }: { row: Row }) {
           {overview?.job && record && (
             <>
               <div className="flex flex-wrap items-center gap-3 px-4 pt-3">
-                {!row.simulated && <PublishControl job={overview.job} onChanged={load} />}
+                {!row.simulated && overview.job.category !== 'tv' && <PublishControl job={overview.job} onChanged={load} />}
                 <ReripButton job={overview.job} armed={overview.rerip} onChanged={load} />
               </div>
               <JobDetails job={overview.job} overview={overview} onChanged={load} />
               <div className="border-t border-border px-4 py-4">
-                <h3 className="mb-3 text-[15px] font-semibold">Source files</h3>
-                <div className="grid gap-3">{record.sources.map(s => <SourceReview key={s.source_id} record={record} source={s} onChanged={load} />)}</div>
                 {record.evidence.no_extraction_reason && <p className="mt-3 text-[13px] text-err">{String(record.evidence.no_extraction_reason)}</p>}
               </div>
               <details className="border-t border-border px-4 py-3 text-[13px]"><summary className="min-h-8 cursor-pointer text-fg-2">Raw evidence</summary>

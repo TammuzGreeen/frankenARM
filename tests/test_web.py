@@ -26,6 +26,59 @@ STATE.mkdir(exist_ok=True)
 
 
 class WebTests(unittest.TestCase):
+    def test_saved_identity_preview_requires_separate_publish_and_rejects_stale_tokens(self):
+        from uarm.workflow import destination
+        with Store(Path(self.tmp.name) / 'uarm.db') as store:
+            cycle = store.create('/dev/fixture', 'tv', {'simulated': False})
+            store.state(cycle, 'review')
+            facts = {'source_id': 0, 'series': 'Fixture', 'season': 1, 'episode': 7}
+            store.reserve(cycle, 0, Path(self.tmp.name) / 'not-mounted.mkv')
+            store.source_state(cycle, 0, 'complete', {'bytes': 1, 'sha256': 'x' * 64})
+            store.set_intent(cycle, 0, 'correct', {'request_id': None, 'category': 'tv', 'facts': facts})
+        preview = self.post('/api/manual/preview-corrected', {'cycle': cycle})
+        self.assertEqual(preview['items'][0]['filename'], str(destination('tv', facts, 0)))
+        self.assertTrue(preview['host_verification_pending'])
+        self.assertFalse((Path(self.tmp.name) / 'manual-requests').exists())
+        with Store(Path(self.tmp.name) / 'uarm.db') as store:
+            newer = {**facts, 'episode': 8}
+            store.set_intent(cycle, 0, 'correct', {'request_id': None, 'category': 'tv', 'facts': newer})
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self.post('/api/manual/publish-preview', {'cycle': cycle, 'preview_token': preview['preview_token']})
+        self.assertEqual(error.exception.code, 409); error.exception.close()
+        self.assertFalse((Path(self.tmp.name) / 'manual-requests').exists())
+        fresh = self.post('/api/manual/preview-corrected', {'cycle': cycle})
+        result = self.post('/api/manual/publish-preview', {'cycle': cycle, 'preview_token': fresh['preview_token']})
+        self.assertEqual(result['items'][0]['state'], 'requested')
+        identifier = result['items'][0]['id']
+        queued = json.loads((Path(self.tmp.name) / 'manual-requests' / (identifier + '.json')).read_text())
+        self.assertEqual(queued['facts']['episode'], 8)
+        self.assertEqual(queued['action'], 'release_corrected')
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self.post('/api/manual/publish-preview', {'cycle': cycle, 'preview_token': fresh['preview_token']})
+        self.assertEqual(error.exception.code, 409); error.exception.close()
+        self.assertEqual(len(list((Path(self.tmp.name) / 'manual-requests').glob('*.json'))), 1)
+
+    def test_saved_identity_preview_excludes_deferred_failed_and_simulated(self):
+        with Store(Path(self.tmp.name) / 'uarm.db') as store:
+            cycle = store.create('/dev/fixture', 'tv', {'simulated': False, 'source_plan': {'deferred': [0]}})
+            store.state(cycle, 'review')
+            for sid in (0, 1):
+                store.reserve(cycle, sid, Path(self.tmp.name) / f'not-mounted-{sid}.mkv')
+                if sid == 0:
+                    store.source_state(cycle, sid, 'complete', {})
+                else:
+                    store.source_state(cycle, sid, 'failed', {'error': 'fixture failure'})
+            simulated = store.create('fixture-simulated', 'tv', {'simulated': True})
+            store.state(simulated, 'review')
+        preview = self.post('/api/manual/preview-corrected', {'cycle': cycle})
+        self.assertFalse(any(i['eligible'] for i in preview['items']))
+        result = self.post('/api/manual/publish-preview', {'cycle': cycle, 'preview_token': preview['preview_token']})
+        self.assertTrue(all(i['state'] == 'skipped' for i in result['items']))
+        self.assertFalse((Path(self.tmp.name) / 'manual-requests').exists())
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self.post('/api/manual/preview-corrected', {'cycle': simulated})
+        self.assertEqual(error.exception.code, 409); error.exception.close()
+
     def test_cycle_exposes_observation_only_video_metadata(self):
         from uarm.video_metadata import KEY, record_recognition, scan_report
         from uarm.scan import Title

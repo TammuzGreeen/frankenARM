@@ -4,6 +4,8 @@ import { buildFacts, CATEGORY_LABEL, toDraft } from '../lib/identity'
 import type { Job, Overview } from '../lib/types'
 import { Button, cx, Pre } from './ui'
 import { TechnicalDetails } from './ui'
+import { DiscContents } from './DiscContents'
+import { SourceReview, type CycleRecord } from './SourceReview'
 
 const FIELD_LABEL: Record<string, string> = {
   title: 'Title', year: 'Year', edition: 'Edition', series: 'Series', season: 'Season', disc: 'Disc', episodes: 'Episodes',
@@ -94,9 +96,20 @@ function Providers({ job }: { job: Job }) {
 }
 
 export function JobDetails({ job, overview, onChanged }: { job: Job; overview: Overview; onChanged: () => void }) {
+  const [record, setRecord] = useState<CycleRecord | null>(null)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    if (!job.sources.length) { setRecord(null); return }
+    let current = true
+    api<CycleRecord>(`/api/cycles/${job.id}`).then(r => { if (current) { setRecord(r); setError('') } })
+      .catch(e => { if (current) setError(e instanceof Error ? e.message : String(e)) })
+    return () => { current = false }
+  }, [job.id, job.sources, onChanged])
   return (
     <div id={`job-details-${job.id}`}>
-      <Group title="Recognition"><Corrections key={job.id} job={job} overview={overview} onSaved={onChanged} /></Group>
+      {job.category === 'tv' && !job.simulated
+        ? <DiscContents key={job.id} job={job} record={record} onChanged={onChanged} />
+        : <Group title="Recognition"><Corrections key={job.id} job={job} overview={overview} onSaved={onChanged} /></Group>}
       <Group title="Provider results"><Providers job={job} />{job.problem && <p className="mt-3 text-[13px] text-err">{job.problem}</p>}</Group>
       <Group title="Extraction">
         {job.sources.length === 0 ? <p className="text-[13px] text-fg-muted">No titles extracted yet.</p> : (
@@ -116,6 +129,10 @@ export function JobDetails({ job, overview, onChanged }: { job: Job; overview: O
         )}
         {!!job.superseded_by?.length && <p className="mt-3 text-[13px] text-wait">Superseded by re-rip job {job.superseded_by.map(c => c.slice(0, 8)).join(', ')}: its reused titles are published from there, not from this job.</p>}
       </Group>
+      {error && <p role="alert" className="p-4 text-[13px] text-err">{error}</p>}
+      {record?.id === job.id && <TechnicalDetails title="Individual source management">
+        <div className="grid gap-3">{record.sources.map(s => <SourceReview key={s.source_id} record={record} source={s} onChanged={onChanged} />)}</div>
+      </TechnicalDetails>}
       <TechnicalDetails title="Technical details"><Pre value={{ id: job.id, state: job.state, identity_origin: job.identity_origin, simulated: job.simulated, created_at: job.created_at, sources: job.sources }} />
         <a className="mt-2 inline-block text-progress underline" href={`/api/cycles/${job.id}`} target="_blank" rel="noreferrer">Full cycle record (JSON)</a></TechnicalDetails>
     </div>

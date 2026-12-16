@@ -69,6 +69,7 @@ export function CurrentJobCard({ status, job, overview, onChanged }: {
 
   const publish = async () => {
     if (!job || publishing) return
+    if (job.category === 'tv') { setOpen(true); return }
     setPublishing(true)
     try {
       const result = job.publish_route === 'publish-all'

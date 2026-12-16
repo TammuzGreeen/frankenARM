@@ -206,7 +206,10 @@ def engram_rows(proposal, record, references):
                      'duration_seconds': group.get('duration_seconds'), 'position': None,
                      'number': number, 'title': titles.get(number, f'Episode {number}') if number else '',
                      'versions': {str(sid): labels[i] for i, sid in enumerate(group['sources'])
-                                  if i < len(labels) and len(group['sources']) > 1}})
+                                   if i < len(labels) and len(group['sources']) > 1},
+                     'field_sources': {'number': 'Engram' if number else None,
+                                       'title': 'Masterlist' if number in titles else None,
+                                       'versions': 'Masterlist' if labels else None}})
     if len({r['number'] for r in rows if r['number']}) != len([r for r in rows if r['number']]):
         return None  # Engram put two playlists on one episode: leave it to the operator.
     return series, rows

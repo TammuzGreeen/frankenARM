@@ -153,7 +153,9 @@ def propose(evidence, references=(), typed=None):
     result['order_basis'] = 'reference_map' if complete_map else 'positional_guess'
     result['rows'] = [{'playlist': p['playlist'], 'sources': p['sources'],
                        'duration_seconds': p['duration_seconds'], 'position': e['position'],
-                       'number': e['number'], 'title': e['title'], 'versions': angles(p['sources'])}
+                        'number': e['number'], 'title': e['title'], 'versions': angles(p['sources']),
+                        'field_sources': {'number': 'Masterlist', 'title': 'Masterlist',
+                                          'versions': 'Masterlist' if entry['angle_versions'] else None}}
                       for p, e in zip(lists, ordered)]
     return {**result, 'status': 'proposed',
             'note': ('Playlist assignments follow the reference map. '
@@ -253,18 +255,29 @@ def save_identities(store, cycle, disc, assignments, *, actor):
     """
     from .workflow import destination
     saved, skipped = [], []
+    def unresolved(sid, reason):
+        # A newly unresolved mapping must not leave the previous mapping's
+        # publishable identity behind. Detention revokes it without touching bytes.
+        previous = store.intent(cycle, sid)
+        if previous and previous['intent'] in ('correct', 'publish', 'release_corrected'):
+            store.set_intent(cycle, sid, 'detain',
+                             {'request_id': None, 'actor': actor, 'reason': reason},
+                             expected_intent=previous)
+        skipped.append({'source_id': sid, 'reason': reason})
+
     for item in assignments:
-        if item.get('kind') == 'extra' or type(item.get('number')) is not int:
-            continue
         labels = {sid: item['versions'].get(str(sid)) for sid in item['sources']}
         multi = len(item['sources']) > 1
         for sid in item['sources']:
             row = store.source(cycle, sid)
             if not row or row['state'] != 'complete':
                 continue  # failed, unread or already published titles keep their state
+            if item.get('kind') == 'extra' or type(item.get('number')) is not int:
+                unresolved(sid, 'saved mapping has no publishable episode number')
+                continue
             version = labels[sid] if labels[sid] in ('enhanced', 'original') else None
             if multi and (version is None or list(labels.values()).count(labels[sid]) > 1):
-                skipped.append({'source_id': sid, 'reason': 'angles need distinct Enhanced/Original labels'})
+                unresolved(sid, 'angles need distinct Enhanced/Original labels')
                 continue
             facts = {'source_id': sid, 'series': disc['series'], 'season': disc['season'],
                      'episode': item['number'], **({'version': version} if version else {})}
@@ -274,5 +287,5 @@ def save_identities(store, cycle, disc, assignments, *, actor):
                                                          'facts': facts, 'actor': actor})
                 saved.append(sid)
             except (ValueError, KeyError) as exc:
-                skipped.append({'source_id': sid, 'reason': str(exc)[:160]})
+                unresolved(sid, str(exc)[:160])
     return {'saved': saved, 'skipped': skipped}

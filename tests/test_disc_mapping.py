@@ -228,6 +228,25 @@ class ConfirmTests(unittest.TestCase):
         saved = json.loads(self.store.cycle(self.cycle)['evidence'])
         self.assertNotIn('episodes', saved['operator_findings']['facts'])
 
+    def test_unresolved_resave_revokes_previous_publishable_identities(self):
+        from uarm.publication_preview import plan
+        for sid in (2, 3):
+            self.store.reserve(self.cycle, sid, Path(self.tmp.name) / f'source-{sid}.mkv')
+            self.store.source_state(self.cycle, sid, 'complete')
+        valid = {**self.body, 'assignments': [self.body['assignments'][1]]}
+        confirm(self.store, self.cycle, valid, self.refs, actor='tester')
+        self.assertEqual(self.store.intent(self.cycle, 2)['intent'], 'correct')
+        unresolved = {**valid, 'assignments': [{**valid['assignments'][0], 'versions': {}}]}
+        result = confirm(self.store, self.cycle, unresolved, self.refs, actor='tester')
+        self.assertEqual(len(result['identities']['skipped']), 2)
+        self.assertEqual(self.store.intent(self.cycle, 2)['intent'], 'detain')
+        self.assertFalse(any(i['eligible'] for i in plan(self.store, self.cycle)[0]['items']))
+        confirm(self.store, self.cycle, valid, self.refs, actor='tester')
+        no_episode = {**valid, 'assignments': [{**valid['assignments'][0], 'number': None}]}
+        confirm(self.store, self.cycle, no_episode, self.refs, actor='tester')
+        self.assertEqual(self.store.intent(self.cycle, 3)['intent'], 'detain')
+        self.assertFalse(any(i['eligible'] for i in plan(self.store, self.cycle)[0]['items']))
+
     def test_one_click_preserves_non_positional_reference_assignments(self):
         ref = s1d4_fixture(episode_names={str(n): f'Episode {n}' for n in range(14, 18)})
         ref['descriptive_disc']['playlist_map'] = {
