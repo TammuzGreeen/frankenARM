@@ -824,8 +824,9 @@ def main():
             await asyncio.sleep(10)
 
     async def serve():
+        background = set()  # asyncio keeps only weak references to tasks
         if verify_client is not None:
-            asyncio.get_running_loop().create_task(engram_verifications())
+            background.add(asyncio.get_running_loop().create_task(engram_verifications()))
         while True:
             selected = await wait_for_readiness(config)
             await run_forever(makemkv=selected.makemkv_path,

@@ -200,8 +200,24 @@ def process_requests(state, client, *, store_factory=None, margin=MARGIN_BYTES, 
     folder = _folder(state)
     if client is None or not folder.is_dir():
         return []
+    import fcntl
+    lock = (folder / '.process.lock').open('a')
+    try:
+        # Supervisor loop and host CLI exclude each other: a second processor would
+        # otherwise take a live "running" request for a crash and delete its stage.
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        lock.close()
+        return []
+    try:
+        return _process_locked(folder, client, store_factory or (lambda: Store(Path(state) / 'uarm.db')),
+                               margin, references)
+    finally:
+        lock.close()
+
+
+def _process_locked(folder, client, open_store, margin, references):
     reports = []
-    open_store = store_factory or (lambda: Store(Path(state) / 'uarm.db'))
     for path in sorted(folder.glob('*.json'), key=lambda p: p.stat().st_mtime):
         if path.is_symlink() or not re.fullmatch(r'[0-9a-f]{32}\.json', path.name):
             continue
@@ -212,6 +228,8 @@ def process_requests(state, client, *, store_factory=None, margin=MARGIN_BYTES, 
         if entry.get('id') != path.stem or entry.get('state') not in OPEN:
             continue
         cycle = entry.get('cycle')
+        if not isinstance(cycle, str) or not re.fullmatch(r'[0-9a-f]{32}', cycle):
+            continue
         with open_store() as store:
             if entry['state'] == 'running':
                 # Crash or restart mid-run: clean what this request staged, never replay it.

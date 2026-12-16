@@ -1074,6 +1074,8 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 if set(body) != {'cycle'}:
                     raise ValueError('cycle required')
+                if not self._engram_verify_available():
+                    raise ValueError('Engram verification is not enabled on the host supervisor')
                 with self._store() as store:
                     self._send(engram_request(self.server.state_root, store, body['cycle'],
                         actor=self.server.config.web_auth_user if self.server.password else 'local-operator'), 202)

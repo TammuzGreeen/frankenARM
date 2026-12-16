@@ -256,6 +256,16 @@ class EngramVerifyTests(unittest.TestCase):
                          'interrupted')
         self.assertFalse(any(c[1] == '/api/import/start' for c in fake.calls))
 
+    def test_second_processor_waits_for_the_lock(self):
+        import fcntl
+        engram_verify.request(self.root, self.store, self.cycle)
+        fake = FakeEngram(self.staging, matches={0: 16})
+        with (self.root / 'engram-requests' / '.process.lock').open('a') as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.assertEqual(engram_verify.process_requests(self.root, self.client(fake),
+                             store_factory=lambda: Store(self.root / 'uarm.db')), [])
+        self.assertEqual(fake.calls, [])
+
     def test_request_validation(self):
         engram_verify.request(self.root, self.store, self.cycle)
         with self.assertRaisesRegex(ValueError, 'already queued'):
@@ -294,6 +304,9 @@ class EngramVerifyWebTests(unittest.TestCase):
         status, proposal = self.call('/api/disc-mapping?cycle=' + cycle)
         self.assertFalse(proposal['engram_verify_available'])
         self.assertIsNone(proposal['engram'])
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self.call('/api/engram/verify', {'cycle': cycle})  # supervisor not offering it
+        self.assertEqual(error.exception.code, 409); error.exception.close()
         durable_json(runtime_dir(Path(self.tmp.name)) / 'monitor-status.json', {'engram_verify': True})
         self.assertTrue(self.call('/api/disc-mapping?cycle=' + cycle)[1]['engram_verify_available'])
         status, queued = self.call('/api/engram/verify', {'cycle': cycle})
