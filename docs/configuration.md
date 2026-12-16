@@ -65,7 +65,13 @@ deployment checkpoints do not override those production gates.
    and the new one is installed with mode `0600`; only the newest three
    backups are kept. Keep the archive private;
    it never belongs in Git, chat or the image.
-5. Only when Engram is enabled, configure its loopback URL and **separate**
+5. Optional local verification model (AILA-394): `UARM_VERIFY_MODEL` names an
+   Ollama tag, and `UARM_VERIFY_ENABLED=1` turns it on (default `0`). It needs
+   `UARM_OLLAMA_URL`. The production example uses `qwen3.5:9b-q4_K_M`, which is
+   already installed locally. Engram names no preferred local model, so this
+   choice was made by the operator. Enabling it does not change recognition
+   decisions.
+6. Only when Engram is enabled, configure its loopback URL and **separate**
    staging path. Verify its persisted fingerprint/DiscDB contribution flags
    are all false; UARM rechecks before import. Default Web Compose mounts no
    devices and has hardware explicitly disabled. `docker compose config --quiet`

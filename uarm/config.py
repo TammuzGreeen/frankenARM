@@ -80,6 +80,8 @@ FIELDS = {
     'UARM_OLLAMA_DOCKER_NETWORK': ('text', ''),
     'UARM_OLLAMA_BRIDGE_PORT': ('port', '18738'),
     'UARM_OLLAMA_BRIDGE_TIMEOUT': ('positive', '1200'),
+    'UARM_VERIFY_ENABLED': ('bool', '0'),
+    'UARM_VERIFY_MODEL': ('text', ''),
     'UARM_VISION_MODEL_1': ('text', ''),
     'UARM_VISION_MODEL_2': ('text', ''),
     'UARM_ENGINE_1_PROVIDER': ('choice:ollama,claude-code,opencode', 'ollama'),
@@ -294,6 +296,8 @@ class Config:
             raise ConfigurationError('Engram must be loopback-only')
         if v['UARM_OLLAMA_UPSTREAM'] and v['UARM_OLLAMA_BRIDGE_TIMEOUT'] <= v['UARM_MODEL_TIMEOUT']:
             raise ConfigurationError('UARM_OLLAMA_BRIDGE_TIMEOUT must exceed the model timeout')
+        if v['UARM_VERIFY_ENABLED'] and (not v['UARM_VERIFY_MODEL'] or not v['UARM_OLLAMA_URL']):
+            raise ConfigurationError('local verification needs a model and an Ollama URL')
         configured = v['UARM_OLLAMA_URL'] or any(
             v[f'UARM_ENGINE_{i}_PROVIDER'] != 'ollama' for i in (1, 2))
         if configured and (not v['UARM_VISION_MODEL_1'] or not v['UARM_VISION_MODEL_2'] or
