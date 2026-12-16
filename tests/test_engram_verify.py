@@ -126,6 +126,7 @@ class EngramVerifyTests(unittest.TestCase):
         imports = [c for c in fake.calls if c[1] == '/api/import/start']
         self.assertEqual(len(imports), 4)
         self.assertIn('/Star Trek Season 1/', imports[0][2]['path'])
+        self.assertEqual(record['playlists'][0]['hint'], {'series': 'Star Trek', 'season': 1})
         # Privacy flags re-checked before every import (once before copying, once before import).
         self.assertEqual(sum(c[1] == '/api/config' for c in fake.calls), 8)
         self.assertFalse(saved['engram_source_0']['authoritative_for_publication'])
@@ -136,6 +137,14 @@ class EngramVerifyTests(unittest.TestCase):
         proposal = engram_verify.annotate({'disc': {'season': 1}, 'rows': [
             {'playlist': p, 'number': n} for p, n in EPISODES.items()]}, saved)
         self.assertEqual({r['engram']['verdict'] for r in proposal['rows']}, {'agree'})
+
+    def test_label_name_is_preferred_over_catalogue_series(self):
+        self.store.record(self.cycle, 'operator_findings', {'facts': {
+            'series': 'Star Trek: The Original Series', 'season': 1, 'disc': 4}})
+        fake = FakeEngram(self.staging, matches={0: 16})
+        self.run_request(fake)
+        path = next(c[2]['path'] for c in fake.calls if c[1] == '/api/import/start')
+        self.assertIn('/Star Trek Season 1/', path)
 
     def test_disagreement_blocks_one_click_confirmation(self):
         _, saved = self.run_request(FakeEngram(self.staging, matches={0: 16, 2: 15, 4: 17, 6: 18}))

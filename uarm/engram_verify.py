@@ -91,13 +91,19 @@ def verify_cycle(store, cycle, client, request_id, *, free_bytes=None, on_progre
     row = store.cycle(cycle)
     evidence = json.loads(row['evidence'])
     disc = disc_identity(evidence)
-    series = disc['series'] if isinstance(disc['series'], str) else None
+    # Engram looks the name up on TMDB. The disc label's name ("Star Trek") is what
+    # Engram is built around; a long catalogue name ("Star Trek: The Original Series")
+    # resolved to a different TMDB entry without subtitles on the live S1D4 run.
+    label = (evidence.get('video_catalogue_search') or {}).get('parsed') or {}
+    series = next((name for name in (label.get('identity'), disc['series']) if isinstance(name, str)
+                   and name.strip()), None)
     season = disc['season'] if type(disc['season']) is int else None
+    hint = {'series': series, 'season': season}
     detention = evidence.get('detention_root')
     free_bytes = free_bytes or (lambda: shutil.disk_usage(client.staging).free)
     results = []
     for group in playlists(evidence):
-        entry = {'playlist': group['playlist'], 'sources': group['sources']}
+        entry = {'playlist': group['playlist'], 'sources': group['sources'], 'hint': hint}
         picked = pick_source(store, cycle, group, detention)
         if picked is None:
             results.append({**entry, 'status': 'no_match',
