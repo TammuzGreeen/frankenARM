@@ -864,7 +864,7 @@ class Handler(BaseHTTPRequestHandler):
                         'monitor': 'a fresh empty close and open is required after photography'})
             return
         if self.path == '/api/masterlists/import':
-            from .masterlists import expand
+            from .masterlists import import_document
             if (set(body) not in ({'document'}, {'text', 'format'}) or
                     ('document' in body and not isinstance(body['document'], dict))):
                 self._send({'error': 'JSON/YAML masterlist document required'}, 400)
@@ -883,20 +883,8 @@ class Handler(BaseHTTPRequestHandler):
                         document = json.loads(body['text'])
                 else:
                     document = body['document']
-                refs = expand(document, 'web-import')
-                if not refs or len(refs) > 100:
-                    raise ValueError('empty or oversized masterlist')
-                # Preserve original provenance losslessly. The importer file
-                # prefix is an explicit unverified policy gate, not approval.
-                record = dict(document)
-                import uuid
-                folder.mkdir(parents=True, exist_ok=True)
-                existing = {ref['id'] for ref in load_references(folder)}
-                if any(ref['id'] in existing for ref in refs):
-                    raise ValueError('masterlist ID already exists; no overwrite')
-                name = 'import-' + uuid.uuid4().hex + '.json'
-                durable_json(folder / name, record)
-                self._send({'file': name, 'references': len(refs),
+                imported = import_document(document, folder)
+                self._send({**imported,
                             'publication_status': 'unverified; no publication authority'}, 201)
             except (ValueError, OSError, TypeError):
                 self._send({'error': 'invalid masterlist'}, 400)
