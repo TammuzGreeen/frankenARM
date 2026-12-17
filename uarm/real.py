@@ -334,7 +334,10 @@ async def run_real(store, state_root, category, inventory, extractor, recognize,
         if category_future is not None:
             try:
                 refined = await category_future()
-                store.technical_category(cycle, refined)
+                if refined is None:
+                    store.record(cycle, 'category_refinement_skipped', 'no usable vision claim')
+                else:
+                    store.technical_category(cycle, refined)
             except Exception as exc:
                 store.record(cycle, 'category_refinement_error', type(exc).__name__)
             store.record(cycle, 'category_pending', False)

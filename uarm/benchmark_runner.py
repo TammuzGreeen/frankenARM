@@ -527,7 +527,11 @@ async def run_forever(*, makemkv, makemkv_settings, ollama, models, engram,
                       isinstance(o.get('fields'), dict)]
             if media == 100:
                 return 'audiobook' if claims and all(c == 'audiobook' for c in claims) else 'music'
-            return 'tv' if claims and all(c == 'tv' for c in claims) else 'movie'
+            if not claims:
+                # No usable vision claim (timeout/error): keep the category the
+                # disc label already established instead of guessing 'movie'.
+                return None
+            return 'tv' if all(c == 'tv' for c in claims) else 'movie'
 
         async def recorded(_cycle):
             observations = await vision()

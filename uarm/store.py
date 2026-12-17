@@ -73,6 +73,25 @@ class Store:
                     ('movie', 'tv') if row['category'] in ('movie', 'tv') else
                     ('music', 'audiobook') if row['category'] in ('music', 'audiobook') else ()):
                 raise ValueError('unsafe category refinement')
+            if row['category'] == 'tv' and category == 'movie':
+                # A season printed on the disc outranks a vision pass that saw
+                # no TV; never let the weaker signal undo the label refinement.
+                evidence = json.loads(self.db.execute(
+                    'SELECT evidence FROM cycles WHERE id=?', (cycle,)).fetchone()['evidence'])
+                if evidence.get('category_refinement') or evidence.get('operator_findings'):
+                    evidence['category_downgrade_refused'] = {'from': 'tv', 'to': 'movie'}
+                    self.db.execute('UPDATE cycles SET evidence=? WHERE id=?',
+                                    (json.dumps(evidence), cycle))
+                    return
+            self.db.execute('UPDATE cycles SET category=? WHERE id=?', (category, cycle))
+
+    def set_video_category(self, cycle, category):
+        """Operator correction of a finished video cycle (movie/tv only, state review)."""
+        with self.db:
+            row = self.db.execute('SELECT category,state FROM cycles WHERE id=?', (cycle,)).fetchone()
+            if (row is None or row['state'] != 'review' or category not in ('movie', 'tv')
+                    or row['category'] not in ('movie', 'tv')):
+                raise ValueError('category can only be changed between movie and tv on a reviewed video cycle')
             self.db.execute('UPDATE cycles SET category=? WHERE id=?', (category, cycle))
 
     def record(self, cycle, key, value):

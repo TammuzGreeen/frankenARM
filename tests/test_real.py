@@ -150,6 +150,37 @@ class RealCoordinatorTests(unittest.TestCase):
         self.assertEqual(json.loads(self.store.cycle(cycle)['evidence'])['detention_root'],
                          str(detention))
 
+    def test_vision_timeout_keeps_tv_established_by_disc_label(self):
+        async def vision(_):
+            return [{'engine': 'primary', 'error': 'TimeoutError: timed out'}]
+        async def category():
+            return None  # identified_category: no usable claim
+        cycle, _ = asyncio.run(run_real(self.store, self.root, 'tv',
+            [Title(2, 7200)], FakeRealExtractor(), vision, drive='/dev/sr0',
+            category_future=category))
+        self.assertEqual(self.store.cycle(cycle)['category'], 'tv')
+        evidence = json.loads(self.store.cycle(cycle)['evidence'])
+        self.assertIn('category_refinement_skipped', evidence)
+
+    def test_late_movie_guess_never_downgrades_label_refined_tv(self):
+        cycle = self.store.create('/dev/sr0', 'tv', {'category_refinement': {'to': 'tv'}})
+        self.store.state(cycle, 'extracting')
+        self.store.technical_category(cycle, 'movie')
+        self.assertEqual(self.store.cycle(cycle)['category'], 'tv')
+        self.assertIn('category_downgrade_refused',
+                      json.loads(self.store.cycle(cycle)['evidence']))
+
+    def test_operator_can_set_video_category_on_reviewed_cycle(self):
+        from uarm.findings import correct
+        cycle = self.store.create('/dev/sr0', 'movie', {})
+        self.store.state(cycle, 'review')
+        correct(self.store, cycle, 'tv', {}, actor='t')
+        self.assertEqual(self.store.cycle(cycle)['category'], 'tv')
+        music = self.store.create('/dev/sr0', 'music', {})
+        self.store.state(music, 'review')
+        with self.assertRaises(ValueError):
+            self.store.set_video_category(music, 'tv')
+
     def test_external_detention_symlink_is_rejected_before_cycle_creation(self):
         alias = self.root / 'redirect'
         alias.symlink_to(self.root, target_is_directory=True)
