@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { driveLight, systemLight } from './readiness'
+import { currentJob, driveLight, emptyMessage, systemLight } from './readiness'
 import type { Job, Status } from './types'
 
 const status = (state: string, over: Partial<Status['host_supervisor']> = {}): Status => ({
@@ -32,6 +32,27 @@ describe('explicit rip_phase from the supervisor', () => {
   it('falls back to inference when the field is absent', () => {
     const done = job('review', { sources: [{ id: 1, state: 'complete', selected: true, percent: 100, error: null }] })
     expect(driveLight(status('monitoring'), done).label).toBe('Ready')
+  })
+})
+
+describe('current job card', () => {
+  const finished = job('review', { sources: [{ id: 1, state: 'complete', selected: true, percent: 100, error: null }] })
+  it('hides a finished previous job while the new disc is being read', () => {
+    expect(currentJob(status('scanning_and_recognizing'), finished)).toBeNull()
+    expect(emptyMessage(status('scanning_and_recognizing'))).toBe('Reading disc…')
+  })
+  it('still shows the stored job in ordinary states, and an active job during scanning', () => {
+    expect(currentJob(status('monitoring'), finished)).toBe(finished)
+    const active = job('extracting', { sources: [{ id: 1, state: 'writing', selected: true, percent: 5, error: null }] })
+    expect(currentJob(status('scanning_and_recognizing'), active)).toBe(active)
+  })
+  it('keeps hiding the previous job in pre-cycle states', () => {
+    expect(currentJob(status('ready_for_disc'), finished)).toBeNull()
+  })
+  it('keeps an interrupted job visible during scanning, so the drive light shows the error', () => {
+    const interrupted = job('interrupted')
+    expect(currentJob(status('scanning_and_recognizing'), interrupted)).toBe(interrupted)
+    expect(driveLight(status('scanning_and_recognizing'), interrupted)).toMatchObject({ tone: 'err', label: 'Job interrupted' })
   })
 })
 
