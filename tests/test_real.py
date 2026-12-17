@@ -181,6 +181,16 @@ class RealCoordinatorTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.store.set_video_category(music, 'tv')
 
+    def test_category_correction_on_non_review_cycle_records_without_error(self):
+        from uarm.findings import correct
+        for state in ('done', 'failed'):
+            cycle = self.store.create('/dev/sr0', 'movie', {})
+            self.store.state(cycle, state)
+            correct(self.store, cycle, 'tv', {}, actor='t')
+            row = self.store.cycle(cycle)
+            self.assertEqual(row['category'], 'movie')
+            self.assertEqual(json.loads(row['evidence'])['operator_findings']['category'], 'tv')
+
     def test_external_detention_symlink_is_rejected_before_cycle_creation(self):
         alias = self.root / 'redirect'
         alias.symlink_to(self.root, target_is_directory=True)

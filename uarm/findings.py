@@ -88,7 +88,8 @@ def correct(store, cycle, category, facts, *, actor, references=()):
     record = {'category': category, 'facts': clean, 'actor': actor,
               'at': datetime.now(timezone.utc).isoformat()}
     store.record(cycle, 'operator_findings', record)
-    if category in ('movie', 'tv') and row['category'] in ('movie', 'tv') and row['category'] != category:
+    if (row['state'] == 'review' and category in ('movie', 'tv')
+            and row['category'] in ('movie', 'tv') and row['category'] != category):
         store.set_video_category(cycle, category)
     if 'video_catalogue_search' in json.loads(row['evidence']):
         from .catalogue_search import record as record_search
