@@ -81,11 +81,16 @@ const PRE_CYCLE = ['calibrating_empty_tray', 'awaiting_empty_tray_reset', 'ready
 /**
  * A stored cycle is the *current* disc only if the supervisor is not reporting a new
  * pre-cycle phase; otherwise the previous disc's identity must not be shown for the new one.
+ * While scanning, a finished (non-active) cycle is treated as the previous disc and hidden,
+ * but failed/interrupted cycles stay visible so an error on the new disc is never masked.
  */
 export function currentJob(status: Status | null, job: Job | null): Job | null {
   if (!job || !status) return null
   if (job.active) return job
-  return PRE_CYCLE.includes(status.host_supervisor.state) ? null : job
+  const state = status.host_supervisor.state
+  if (PRE_CYCLE.includes(state)) return null
+  if (state === 'scanning_and_recognizing' && !BUSY_RECORDS.includes(job.state)) return null
+  return job
 }
 
 export function emptyMessage(status: Status | null): string {
@@ -93,6 +98,7 @@ export function emptyMessage(status: Status | null): string {
     case 'calibrating_empty_tray':
     case 'awaiting_empty_tray_reset': return 'Stabilizing empty tray image.'
     case 'disc_detected_settling': return 'Capturing disc image…'
+    case 'scanning_and_recognizing': return 'Reading disc…'
     default: return 'Waiting for disc'
   }
 }
