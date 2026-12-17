@@ -113,6 +113,42 @@ class ConfigTests(unittest.TestCase):
             checks = preflight(c, check_models=True)
             self.assertTrue(next(x for x in checks if x['check'] == 'Engram staging permissions')['ok'])
 
+    def test_engram_automatic_evidence_enabled_when_unset(self):
+        config = load(self.env, environ={'UARM_STATE': self.temp.name})
+        self.assertTrue(config.engram_enabled)
+        self.assertEqual(config.engram_url, 'http://127.0.0.1:18737')
+        self.assertEqual(config.path('engram_staging'),
+                         Path(self.temp.name) / 'engram' / 'staging')
+        self.assertTrue(config.engram_privacy_required)
+        self.assertFalse(config.engram_verify)
+
+    def test_engram_explicit_zero_disables_automatic_evidence(self):
+        self.env.write_text('UARM_ENGRAM_ENABLED=0\n')
+        self.assertFalse(load(self.env, environ={}).engram_enabled)
+        self.env.write_text('UARM_ENGRAM_ENABLED=1\n')
+        config = load(self.env, environ={'UARM_ENGRAM_ENABLED': '0',
+                                       'UARM_ENGRAM_URL': '', 'UARM_ENGRAM_STAGING': ''})
+        self.assertFalse(config.engram_enabled)
+
+    def test_engram_default_preserves_endpoint_staging_and_privacy_guards(self):
+        for values in ({'UARM_ENGRAM_URL': ''}, {'UARM_ENGRAM_STAGING': ''},
+                       {'UARM_ENGRAM_PRIVACY_REQUIRED': '0'},
+                       {'UARM_ENGRAM_URL': 'https://example.com'}):
+            with self.subTest(values=values), self.assertRaises(ConfigurationError):
+                load(self.env, environ=values)
+
+    def test_shipped_templates_enable_engram_and_allow_opt_out(self):
+        repo = Path(__file__).resolve().parents[1]
+        for template in (repo / '.env.example', repo / 'deploy/production.env.example'):
+            values = parse_env(template)
+            with self.subTest(template=template):
+                self.assertTrue(load(self.env, environ=values).engram_enabled)
+                self.assertFalse(load(self.env, environ={**values,
+                                 'UARM_ENGRAM_ENABLED': '0'}).engram_enabled)
+        overlay = (repo / 'deploy/compose.production.yaml').read_text()
+        self.assertIn('UARM_ENGRAM_ENABLED: ${UARM_ENGRAM_ENABLED:-1}', overlay)
+        self.assertIn('UARM_ENGRAM_STAGING: /state/engram/staging', overlay)
+
     def test_production_requires_explicit_separate_detention_and_publication(self):
         root = Path(self.temp.name)
         values = {'UARM_STATE':str(root), 'UARM_HARDWARE_ENABLED':'1',

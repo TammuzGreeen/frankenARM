@@ -130,9 +130,9 @@ FIELDS = {
     'UARM_RECOGNITION_THRESHOLD': ('positive', '14'),
     'UARM_MASTERLIST_DIR': ('path', ''),
     'UARM_METADATA_PROVIDER': ('choice:local,none,musicbrainz', 'local'),
-    'UARM_ENGRAM_ENABLED': ('bool', '0'),
+    'UARM_ENGRAM_ENABLED': ('bool', '1'),
     'UARM_ENGRAM_VERIFY': ('bool', '0'),
-    'UARM_ENGRAM_URL': ('url', ''),
+    'UARM_ENGRAM_URL': ('url', 'http://127.0.0.1:18737'),
     'UARM_ENGRAM_STAGING': ('path', ''),
     'UARM_ENGRAM_TIMEOUT': ('positive', '1800'),
     'UARM_ENGRAM_POLL_SECONDS': ('positive', '2'),
@@ -375,6 +375,11 @@ def load(path=None, *, environ=None, hardware=False, validate=True):
         source = {**profile_values, **source}
     values = {key: _convert(key, kind, source.get(key, default))
               for key, (kind, default) in FIELDS.items()}
+    # Match the isolated Compose staging mount, including host and /state runners.
+    # An explicit empty path still fails validation when Engram is enabled.
+    if 'UARM_ENGRAM_STAGING' not in source:
+        values['UARM_ENGRAM_STAGING'] = str(
+            Path(values['UARM_STATE']).expanduser().resolve() / 'engram' / 'staging')
     # Role names (AILA-396) override the older engine names they replace.
     if values['UARM_PRIMARY_RECOGNITION_MODEL']:
         values['UARM_ENGINE_1_MODEL'] = values['UARM_PRIMARY_RECOGNITION_MODEL']

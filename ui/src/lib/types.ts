@@ -24,6 +24,8 @@ export interface Deployment {
   camera?: Version | null
   recognition_profile?: string | null
   engram_enabled?: boolean | null
+  /** Host supervisor offers on-demand Engram verification (UARM_ENGRAM_VERIFY). */
+  engram_verify?: boolean | null
 }
 export interface Version { commit?: string; tag?: string; dirty?: boolean }
 
@@ -36,6 +38,8 @@ export interface Status {
   drive: string
   camera: string
   makemkv: string
+  /** Web's summary of Engram, e.g. 'disabled on host supervisor'. */
+  engram?: string
   audio: string
   vision: string
   monitor: string

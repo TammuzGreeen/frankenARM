@@ -7,7 +7,8 @@ deployment checkpoints do not override those production gates.
 1. Copy `.env.example` to `.env`. Keep `.env` private and uncommitted. Configure
    `UARM_STATE` to a private, writable location. All UARM settings are described
    in the template; environment variables override the file. Copying the
-   example leaves Web device access, Engram **disabled**.
+   example leaves Web device access **disabled**. In v1.3, automatic Engram
+   TV evidence is enabled by default; `UARM_ENGRAM_ENABLED=0` opts out.
    The normal operating mode is production; the independent host service in
    `deploy/uarm-hardware.service` supplies the required qualified device and
    storage settings via ignored `state/production.env`.
@@ -72,8 +73,13 @@ deployment checkpoints do not override those production gates.
    already installed locally. Engram names no preferred local model, so this
    choice was made by the operator. Enabling it does not change recognition
    decisions.
-6. Only when Engram is enabled, configure its loopback URL and **separate**
-   staging path. Verify its persisted fingerprint/DiscDB contribution flags
+6. Engram defaults to `http://127.0.0.1:18737` and a **separate** staging path
+   under `<UARM_STATE>/engram/staging` when that key is unset. Templates declare
+   the staging path explicitly; adjust it with the host state root. Compose
+   uses `/state/engram/staging`, the container view of the same directory.
+   Start/configure the optional `engram` Compose profile before using evidence.
+   Enabling evidence does not bypass availability or privacy checks.
+   Verify its persisted fingerprint/DiscDB contribution flags
    are all false; UARM rechecks before import.
    `UARM_ENGRAM_VERIFY=1` (independent of `UARM_ENGRAM_ENABLED`) enables only the
    operator's **Verify with Engram** action on a TV cycle's disc-contents view.
@@ -98,7 +104,7 @@ deployment checkpoints do not override those production gates.
 |---|---|---|
 | `primary_recognition` | `UARM_PRIMARY_RECOGNITION_MODEL` (or `UARM_VISION_MODEL_1`), `UARM_ENGINE_1_PIPELINE`, `UARM_PRIMARY_THINKING` | profile `current-nuc`: `qwen3.5:9b-q4_K_M`, `workflow-e`, thinking on |
 | `ocr_enrichment` | `UARM_OCR_ENRICHMENT`, `UARM_OCR_MODEL`, `UARM_OCR_TIMEOUT` | on, `glm-ocr:q8_0` |
-| `engram_evidence` | `UARM_ENGRAM_ENABLED`, `UARM_ENGRAM_MAPPING_THRESHOLD` | off, 0.85 |
+| `engram_evidence` | `UARM_ENGRAM_ENABLED`, `UARM_ENGRAM_MAPPING_THRESHOLD` | on (explicit `0` opts out), 0.85 |
 | `identity_fallback` | `UARM_IDENTITY_FALLBACK_PROVIDER/MODEL/URL/API_KEY_FILE` (old `UARM_THIRD_*` / `UARM_ENGINE_3_*` still work) | `none` |
 
 No model is hard-wired: V12 may select other primary or fallback models through

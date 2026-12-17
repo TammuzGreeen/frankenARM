@@ -1,5 +1,6 @@
 import { Activity, HardDrive } from 'lucide-react'
 import type { Status } from '../lib/types'
+import { engramEnabledLabel } from '../lib/engram'
 import { Card, Light, Pre, Row, TechnicalDetails } from './ui'
 
 const gb = (bytes: number | null | undefined) => (typeof bytes !== 'number' ? 'Unknown' : `${(bytes / 1e9).toFixed(1)} GB`)
@@ -33,6 +34,7 @@ export function HardwareSupervisorCard({ status }: { status: Status | null }) {
         <div className="mt-2">
           <Row label="Status" value={SUPERVISOR_STATE[host.state] ?? host.state} />
           <Row label="MakeMKV" value={host.makemkv.startsWith('host-run') ? 'Not verified' : host.makemkv} />
+          <Row label="Engram" value={engramEnabledLabel(status.deployment.engram_enabled)} />
           <Row label="Release" value={<span className={consistent ? '' : 'text-err'}>{consistent ? 'Consistent' : 'Services differ'}</span>} />
         </div>
         {status.production_blockers.length > 0 && (
@@ -45,6 +47,7 @@ export function HardwareSupervisorCard({ status }: { status: Status | null }) {
           <Row label="Free: detention / state" value={`${gb(host.free_bytes?.detention)} / ${gb(host.free_bytes?.state)}`} />
           <Row label="Recognition profile" value={status.deployment.recognition_profile ?? 'unknown'} />
           <Row label="Vision" value={status.vision} />
+          <Row label="Engram" value={`${status.engram ?? 'unknown'}${status.deployment.engram_verify ? ' · verification available' : ''}`} />
           <Row label="Audio" value={status.audio} />
           <Row label="Mode" value={status.mode} />
           <Pre value={status} />
